@@ -17,7 +17,7 @@ The CLI is the `freebubbles` command. Install it once per computer with one of t
 | [Homebrew](#homebrew) | The numbered release in the `whyyagswhy/tap` tap | `brew upgrade freebubbles` |
 | [Release archive](#release-archive) | A fixed, checksummed release from GitHub | Download the next release |
 
-After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`.
+After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0` or `brew list --versions freebubbles`.
 
 ### Shell installer
 
