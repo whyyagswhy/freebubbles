@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { once } from 'node:events'
+import { lstatSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
@@ -16,9 +17,13 @@ function live(t) {
   return provider
 }
 
-function emit(owner, id, sender = 'peer') {
+function message(id, sender = 'peer') {
   const frame = { event: 'message', id, sender, members: ['peer'], time: new Date().toISOString(), text: '' }
-  owner.engine.child.stdout.push(Buffer.from(JSON.stringify(frame) + '\n'))
+  return JSON.stringify(frame) + '\n'
+}
+
+function emit(owner, id, sender) {
+  owner.engine.child.stdout.push(Buffer.from(message(id, sender)))
 }
 
 test('a bad event and a duplicate do not disconnect or wake a follower', { timeout: 10000 }, async t => {
@@ -111,17 +116,140 @@ test('a long multibyte store path still shares one private engine', async t => {
   process.env.FREEBUBBLES_HOME = join(home, 'ü'.repeat(90))
   const runtime = join(home, 'run')
   mkdirSync(runtime, { mode: 0o700 })
+  const terminal = join(home, 'tty')
+  mkdirSync(terminal, { mode: 0o700 })
+  const previous = process.env.XDG_RUNTIME_DIR
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_RUNTIME_DIR
+    else process.env.XDG_RUNTIME_DIR = previous
+  })
   process.env.XDG_RUNTIME_DIR = runtime
-  t.after(() => delete process.env.XDG_RUNTIME_DIR)
   const owner = live(t)
   await owner.connect()
   await owner.engine.share(owner.handles)
+  process.env.XDG_RUNTIME_DIR = terminal
   const peer = live(t)
   await peer.connect()
-  assert.equal(peer.engine.child, undefined)
+  assert.equal(peer.engine.socket, owner.engine.socket)
+  assert.ok(!peer.engine.child)
   assert.equal(peer.status().connected, true)
   assert.ok(Buffer.byteLength(owner.engine.socket) < 104)
-  assert.ok(owner.engine.socket.startsWith(runtime + '/'))
+  const dir = lstatSync(dirname(owner.engine.socket))
+  assert.ok(dir.isDirectory())
+  assert.equal(dir.uid, process.getuid())
+  assert.equal(dir.mode & 0o077, 0)
+})
+
+test('control replies pass a full queue and sends wait only for preceding messages', async () => {
+  const engine = new Engine()
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const held = Promise.withResolvers()
+  const later = Promise.withResolvers()
+  const ids = Array.from({ length: 320 }, (_, i) => String(i))
+  const saved = []
+  engine.attach(input, output, async frame => {
+    await (frame.id === 'later' ? later.promise : held.promise)
+    saved.push(frame.id)
+  })
+  const control = engine.call('handles')
+  const { id } = JSON.parse(output.read())
+  input.write(ids.map(id => message(id)).join('') + JSON.stringify({ id, result: true }) + '\n')
+  const responsive = await Promise.race([control, sleep(1000, false, { ref: false })])
+  if (!responsive) held.resolve()
+  await control
+  assert.equal(responsive, true)
+  assert.deepEqual(saved, [])
+  const send = engine.call('send')
+  const reply = { id: JSON.parse(output.read()).id, result: true }
+  input.write(JSON.stringify(reply) + '\n' + message('later'))
+  await yieldTurn()
+  held.resolve()
+  await yieldTurn()
+  const replaying = saved.length > 0 && saved.length < ids.length
+  const sent = await Promise.race([send, sleep(1000, false, { ref: false })])
+  const before = saved.slice()
+  later.resolve()
+  await engine.received
+  input.end()
+  assert.equal(sent, true)
+  assert.ok(replaying)
+  assert.deepEqual(before, ids)
+  assert.deepEqual(saved, [...ids, 'later'])
+  assert.equal(engine.skipped, 0)
+})
+
+test('startup messages stay pending until the store accepts the account', async t => {
+  const home = liveFixture(t)
+  const owner = live(t)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  owner.engine.start = async (_, receive) => { owner.engine.attach(input, output, receive) }
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
+  t.after(() => lock.close())
+  lock.exec('BEGIN IMMEDIATE')
+  const request = once(output, 'data')
+  const connected = owner.connect()
+  const { id } = JSON.parse((await request)[0])
+  const ids = Array.from({ length: 260 }, (_, i) => String(i))
+  const status = { id, result: { connected: true, handles: ['one'] } }
+  input.write(ids.map(id => message(id)).join('') + JSON.stringify(status) + '\n')
+  await yieldTurn()
+  let drained = false
+  owner.engine.received.then(() => { drained = true })
+  await yieldTurn()
+  const early = drained
+  assert.equal(owner.status().messages, 0)
+  lock.exec('COMMIT')
+  await connected
+  assert.equal(early, false)
+  assert.equal(drained, true)
+  assert.deepEqual(owner.messages({ after: 0, limit: ids.length }).messages.map(m => m.id), ids)
+  input.end()
+})
+
+test('an unrelated account cannot publish its startup messages', async t => {
+  liveFixture(t)
+  const owner = live(t)
+  owner.db.exec("CREATE TABLE session (id INTEGER PRIMARY KEY, account TEXT); INSERT INTO session VALUES (1, 'other')")
+  await assert.rejects(owner.connect(), { code: 'session_changed' })
+  await owner.engine.received
+  assert.equal(owner.status().messages, 0)
+})
+
+test('closing the engine cancels busy account binding before the writer releases', async t => {
+  const home = liveFixture(t)
+  const owner = live(t)
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
+  t.after(() => lock.close())
+  lock.exec('BEGIN IMMEDIATE')
+  owner.engine.start = async () => {}
+  owner.engine.call = async () => ({ connected: true, handles: ['one'] })
+  const outcome = owner.connect().then(() => 'connected', e => e.code)
+  await yieldTurn()
+  owner.engine.close()
+  const result = await Promise.race([outcome, sleep(1000, 'still waiting', { ref: false })])
+  lock.exec('COMMIT')
+  await outcome
+  assert.equal(result, 'engine_closed')
+  assert.equal(owner.account, undefined)
+})
+
+test('closing the engine cancels a blocked write without recording it later', async t => {
+  const home = liveFixture(t)
+  const owner = live(t)
+  await owner.connect()
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
+  t.after(() => lock.close())
+  lock.exec('BEGIN IMMEDIATE')
+  emit(owner, 'blocked')
+  await owner.engine.call('handles')
+  owner.engine.close()
+  const stopped = await Promise.race([owner.engine.received.then(() => true), sleep(1000, false, { ref: false })])
+  lock.exec('COMMIT')
+  await owner.engine.received
+  assert.equal(stopped, true)
+  assert.equal(owner.messages({ after: 0, limit: 10 }).messages.length, 1)
 })
 
 test('a send waiting on storage times out as uncertain without disconnecting the receiver', async t => {

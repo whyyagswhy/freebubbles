@@ -4,8 +4,10 @@ import { once } from 'node:events'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
+import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
 
@@ -88,9 +90,9 @@ export function saveSession(state) {
 function receiverSocket() {
   const store = realpathSync(directory('openbubbles'))
   const name = `fb-${createHash('sha256').update(store).digest('base64url').slice(0, 24)}.sock`
-  const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`
+  const runtime = `/run/user/${process.getuid()}`
   const path = join(runtime, name)
-  if (isAbsolute(runtime) && Buffer.byteLength(path) < 104) {
+  if (Buffer.byteLength(path) < 104) {
     const info = lstatSync(runtime, { throwIfNoEntry: false })
     if (info?.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077)) return path
   }
@@ -106,13 +108,76 @@ function receiverSocket() {
   return join(dir, name)
 }
 
+function openBacklog() {
+  const db = new DatabaseSync('')
+  try {
+    db.exec(`PRAGMA page_size=4096; PRAGMA max_page_count=16384; PRAGMA cache_size=-1024;
+      CREATE TABLE backlog (seq INTEGER PRIMARY KEY, line TEXT)`)
+    const put = db.prepare('INSERT INTO backlog VALUES (?, ?)')
+    const take = db.prepare('DELETE FROM backlog WHERE seq=? RETURNING line')
+    return { db, put, take }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+class MessageQueue {
+  memory = []
+  accepted = 0
+  completed = 0
+  checkpoints = new Map()
+
+  get busy() { return this.completed < this.accepted }
+
+  get received() {
+    if (!this.busy) return Promise.resolve()
+    if (!this.checkpoints.has(this.accepted)) this.checkpoints.set(this.accepted, Promise.withResolvers())
+    return this.checkpoints.get(this.accepted).promise
+  }
+
+  push(frame, line) {
+    if (!this.spill && this.accepted - this.completed < 128) {
+      this.memory.push(frame)
+    } else {
+      this.spill ??= openBacklog()
+      this.spill.put.run(this.accepted + 1, line)
+    }
+    this.accepted++
+  }
+
+  async drain(receive, engine) {
+    while (this.busy && !engine.failure) {
+      const seq = this.completed + 1
+      try {
+        const event = this.memory.shift() ?? JSON.parse(this.spill.take.get(seq).line)
+        await receive(event)
+      } catch {
+        if (!engine.failure) engine.skipEvent()
+      }
+      this.completed = seq
+      this.checkpoints.get(seq)?.resolve()
+      this.checkpoints.delete(seq)
+      if (this.busy && seq % 32 === 0) await yieldTurn()
+    }
+    this.spill?.db.close()
+    this.spill = undefined
+    this.memory.length = 0
+    this.completed = this.accepted
+    for (const checkpoint of this.checkpoints.values()) checkpoint.resolve()
+    this.checkpoints.clear()
+  }
+}
+
 export class Engine {
   closed = Promise.withResolvers()
   pending = new Map()
   peers = new Set()
-  received = Promise.resolve()
+  messages = new MessageQueue()
   skipped = 0
   serial = 0
+
+  get received() { return this.messages.received }
 
   async start(state, receive, { allowEmpty = false } = {}) {
     if (this.child && this.child.exitCode === null) return
@@ -153,9 +218,9 @@ export class Engine {
     output.on('error', () => this.close())
     input.on('error', () => this.close())
     const lines = createInterface({ input })
-    this.queued = 0
     try {
       for await (const line of lines) {
+        if (this.failure) return
         let frame
         try {
           frame = JSON.parse(line)
@@ -164,10 +229,14 @@ export class Engine {
         }
         if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
         if (frame.event === 'message') {
-          this.queued++
-          this.received = this.received.then(() => receive(frame))
-            .catch(() => this.skipEvent()).finally(() => this.queued--)
-          if (this.queued >= 128) await this.received
+          const busy = this.messages.busy
+          try {
+            this.messages.push(frame, line)
+          } catch {
+            this.skipEvent()
+            continue
+          }
+          if (!busy) this.messages.drain(receive, this)
           continue
         }
         if (frame.event === 'change') { this.wake(); continue }
@@ -217,7 +286,7 @@ export class Engine {
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'send' ? 'unconfirmed' : 'engine_closed')
-      if (this.queued) pending.reject(error)
+      if (this.messages.busy) pending.reject(error)
       else this.close(error)
     }, slow ? 300000 : 60000)
     try {

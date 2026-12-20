@@ -78,15 +78,19 @@ test('status uses a fast count for each table and a sequence lookup', t => {
 
 test('a second local reader sees committed rows during an exclusive write', t => {
   const store = archive(t)
+  const { journal_mode } = store.db.prepare('PRAGMA journal_mode').get()
   if (process.versions.sqlite.localeCompare('3.51.3', 'en', { numeric: true }) < 0) {
-    assert.equal(store.db.prepare('PRAGMA journal_mode').get().journal_mode, 'delete')
-    return
+    assert.equal(journal_mode, 'delete')
   }
   const other = openProvider('offline')
   t.after(() => other.db.close())
   other.db.exec('PRAGMA busy_timeout=0')
   store.db.exec('BEGIN EXCLUSIVE; DELETE FROM messages')
-  assert.equal(other.status().messages, 6)
+  if (journal_mode === 'wal') assert.equal(other.status().messages, 6)
+  else {
+    assert.equal(journal_mode, 'delete')
+    assert.throws(() => other.status(), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+  }
   store.db.exec('COMMIT')
   assert.equal(other.status().messages, 0)
 })
