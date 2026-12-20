@@ -2,9 +2,20 @@
 
 Get the owner's approval before changing visibility, pushing a tag, creating a tap, or publishing a release or package. CI only tests builds.
 
+## Published releases
+
+### [v0.5.0](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.5.0)
+
+- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/e4ff32d4082f9620b71992e2bfd30553d700668d): `e4ff32d`
+- [freebubbles-0.5.0.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz) SHA-256: `60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb`
+- [npm: freebubbles@0.5.0](https://www.npmjs.com/package/freebubbles/v/0.5.0) tarball SHA-256: `68ad0b48b02046ab4834d5179d6c2145609fccb0dd9f6a8125ec37caa5b4fa15`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/b6fab4d2df12718a109bff98082570e89dc34593/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+
+Version 0.5.0 supports `freebubbles --help` but not `--version`. Check the installed `package.json`, `npm list -g freebubbles --depth=0`, or `brew list --versions freebubbles`.
+
 ## Check the release
 
-1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Remove private-only instructions from the public docs.
+1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Keep private-only instructions out of the public docs.
 2. Check the npm name and version with `npm view freebubbles versions`. A 404 does not reserve the name. Keep `package.json` and `package-lock.json` in sync with `npm version --no-git-tag-version VERSION` when you bump the version.
 3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials.
 
@@ -33,4 +44,4 @@ cmp engine/daemon.jar "$build/daemon.jar"
 
 ## Choose the update channel
 
-The shell installer tracks `main` by commit, not the last tag. Every merge can reach Linux users who enabled `freebubbles update --auto`. For private previews, see [the authenticated installer](docs/live.md#shell-installer). Use `npm install -g freebubbles@latest` or `brew upgrade freebubbles` for package installs. Run `freebubbles update` on Linux to refresh the engine.
+The shell installer tracks `main` by commit, not the last tag. Every merge can reach Linux users who enabled `freebubbles update --auto`. Use `npm install -g freebubbles@latest` or `brew upgrade freebubbles` for package installs. Run `freebubbles update` on Linux to refresh the engine.

@@ -1,42 +1,27 @@
 # Use live messages on Linux
 
-You need Node.js 24.13 or later on Linux x64 or ARM64. On Windows, use Ubuntu inside WSL2. Run all commands in that Linux shell. Native Windows is not supported. `freebubbles doctor` reports the detected platform, architecture, and `wsl2` flag.
+You need Node.js 24.13 or later on Linux x64 or ARM64. Signed-in sessions are tested on Ubuntu, Debian, and Arch. On Windows, use Ubuntu inside WSL2. Run all commands in that Linux shell. Native Windows is not supported. `freebubbles doctor` reports the detected platform, architecture, and `wsl2` flag.
 
-The project has tested signed-in sessions on Linux x64 and ARM64. Tests simulate WSL detection. A full Windows sign-in is still unverified.
+Windows through WSL2 is experimental. Tests simulate WSL detection, but a full Windows sign-in hasn't been tested. WSL2 usually stops Ubuntu, including its systemd services, shortly after the last Ubuntu window closes. Nothing is received until Ubuntu runs again.
 
-For a first sign-in, follow [Start on Linux](../README.md#start-on-linux) or [Start on Mac](../README.md#start-on-mac). This guide covers other installation methods, optional imports, and everyday commands.
+For a first sign-in, [get the code on a Mac](../README.md#get-the-code-on-a-mac), then [connect on Linux](../README.md#connect-on-linux). This guide covers other installation methods, optional imports, and everyday commands.
 
 ## Install the CLI
 
-The CLI is the `freebubbles` command. Install it once per computer. Choose one method. For a private repository, use [private preview](#private-preview). The public installer, npm package, and Homebrew tap each require a separate release step.
+The CLI is the `freebubbles` command. Install it once per computer with one of these methods. Don't mix them on one computer.
 
-### Private preview
+| Method | What you get | Upgrade |
+| --- | --- | --- |
+| [Shell installer](#shell-installer) | The latest `main` branch | `freebubbles update` on Linux, or rerun the installer |
+| [npm](#npm) | The numbered release on npm, currently 0.5.0 | `npm install -g --ignore-scripts freebubbles@latest` |
+| [Homebrew](#homebrew) | The numbered release in the `whyyagswhy/tap` tap | `brew upgrade freebubbles` |
+| [Release archive](#release-archive) | A fixed, checksummed release from GitHub | Download the next release |
 
-Use a GitHub account with access to this repository. Install the [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login` if needed. Choose GitHub.com and sign in through your browser. Never put a token in a URL.
-
-Download the installer into a new temporary folder. Check the script before running it. Press **q** to close the preview.
-
-```sh
-folder=$(mktemp -d) &&
-gh api repos/whyyagswhy/freebubbles/contents/install.sh -H 'Accept: application/vnd.github.raw+json' > "$folder/install.sh" &&
-less "$folder/install.sh"
-```
-
-If the download succeeded and you trust the script, run this in the same window:
-
-```sh
-bash "$folder/install.sh"
-```
-
-Wait for **Installed freebubbles**. Open a new terminal and run `freebubbles demo`. If GitHub says `404`, check that the signed-in account can open the repository. Don't install an unrelated package as a workaround.
-
-### npm
-
-Once the project announces the npm release, use `npm install -g --ignore-scripts freebubbles@latest`. Repeat to upgrade the CLI. Then run `freebubbles update` on Linux to refresh the engine.
+After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0`, `brew list --versions freebubbles`, or the `version` field in the `package.json` of a release archive or shell install.
 
 ### Shell installer
 
-Once the repository is public, use [the README installer](../README.md#install-freebubbles) or download the script for inspection:
+[The README installer](../README.md#install-freebubbles) runs this script. To read it before running it, download it first:
 
 ```sh
 folder=$(mktemp -d) &&
@@ -44,15 +29,50 @@ curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install
 less "$folder/install.sh"
 ```
 
-Press **q** to exit. If you trust the script, run `bash "$folder/install.sh"`. Both this method and the private preview install the `main` branch, not a numbered release.
+Press **q** to exit. If you trust the script, run `bash "$folder/install.sh"`. It installs the `main` branch, not a numbered release.
 
-The installer uses `~/.freebubbles/cli` and links `freebubbles` in `~/.local/bin`. Open a new shell or run `export PATH="$HOME/.local/bin:$PATH"` in this one. Check with `freebubbles --help`.
+The installer uses `~/.freebubbles/cli` and links `freebubbles` in `~/.local/bin`. If `~/.local/bin` isn't on your `PATH`, it adds one line under a `# freebubbles` comment to your shell's startup file: `~/.zshrc` for zsh, `~/.bashrc` for bash on Linux, `~/.bash_profile` for bash on macOS, a `conf.d` file for fish, or `~/.profile` otherwise. Open a new shell, or run `export PATH="$HOME/.local/bin:$PATH"` in this one. Check with `freebubbles --help`.
 
-To remove the shell install, stop any foreground commands. If you enabled the timer or receiver, run `freebubbles update --no-auto` or `freebubbles service uninstall` respectively. Then run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. This keeps your data, the Linux engine, and the shared `~/.local/bin` PATH entry.
+To remove the shell install, stop any foreground commands. If you enabled the timer or receiver, run `freebubbles update --no-auto` or `freebubbles service uninstall` respectively. Then run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. This keeps your data, the Linux engine, and the `PATH` line. To delete those too, see [Sign out and remove everything](../README.md#sign-out-and-remove-everything).
+
+### npm
+
+```sh
+npm install -g --ignore-scripts freebubbles
+```
+
+The package is [freebubbles on npm](https://www.npmjs.com/package/freebubbles). `--ignore-scripts` skips dependency install scripts, which freebubbles doesn't need. Remove it with `npm uninstall -g freebubbles`.
 
 ### Homebrew
 
-Once the project announces its Homebrew tap, run `brew install --formula whyyagswhy/tap/freebubbles`. Use `brew upgrade freebubbles` to upgrade. On Linux, run `freebubbles update` afterwards to refresh the engine.
+```sh
+brew install --formula whyyagswhy/tap/freebubbles
+```
+
+The formula lives in [whyyagswhy/homebrew-tap](https://github.com/whyyagswhy/homebrew-tap) and installs the same release archive. Remove it with `brew uninstall freebubbles`.
+
+### Release archive
+
+Each [GitHub release](https://github.com/whyyagswhy/freebubbles/releases) has a `freebubbles-VERSION.tar.gz` file. The release page lists its SHA-256 checksum. For 0.5.0:
+
+```sh
+folder=$(mktemp -d) && cd "$folder" &&
+curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz &&
+echo "60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb  freebubbles-0.5.0.tar.gz" | shasum -a 256 -c -
+```
+
+Look for `OK`. On Linux without `shasum`, use `sha256sum -c -` instead. In the same window, unpack it into a permanent folder, install its locked dependencies, and link the command:
+
+```sh
+mkdir -p ~/.local/opt ~/.local/bin &&
+tar xzf "$folder/freebubbles-0.5.0.tar.gz" -C ~/.local/opt &&
+cd ~/.local/opt/freebubbles &&
+npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
+ln -sf ~/.local/opt/freebubbles/bin/freebubbles ~/.local/bin/freebubbles &&
+freebubbles --help
+```
+
+If `freebubbles` isn't found, add `~/.local/bin` to your `PATH`. To remove an archive install, run `rm -rf ~/.local/opt/freebubbles ~/.local/bin/freebubbles`.
 
 ## Update the CLI and engine
 
@@ -74,7 +94,7 @@ The reader is freebubbles' own code in `src/mac-hardware.mjs`. It runs on the Ma
 - Node.js 24.13 or later.
 - `/usr/bin/python3`, which comes with Apple's Command Line Tools. Run `xcode-select --install` to add them. Without Python, setup returns `hardware_failed`.
 
-The code identifies this Mac's hardware. Treat it like a password.
+The code contains this Mac's hardware identifiers, including its serial number, hardware UUID, and network (MAC) address. The Linux engine registers with Apple as this Mac, so tell the Mac's owner before you use it. Treat the code like a password. To remove freebubbles from the Mac afterwards, see [Remove freebubbles from a Mac](../README.md#remove-freebubbles-from-a-mac).
 
 ### Resume an existing Linux session
 
@@ -127,7 +147,32 @@ Your shell history and process list can expose the recipient and text. To test, 
 freebubbles send --address "you@example.com" --text "Test from Linux"
 ```
 
-Review the destination and text in your terminal. Type the displayed request ID to confirm, or press **Enter** to cancel confirmation. You can use an email, an international number beginning with `+`, or a `mailto:` or `tel:` address. For an existing conversation, replace `CHAT_ID` in `freebubbles send --chat "CHAT_ID" --text "Test from Linux"`.
+Review the destination and text in your terminal. The request looks like this, with your own addresses and a new ID each time:
+
+```text
+{
+  "mode": "live",
+  "id": "7e349d94-91cc-4ea4-b8fa-cdbe1eea0ae7",
+  "action": {
+    "kind": "direct",
+    "address": "you@example.com",
+    "text": "Test from Linux",
+    "account": "471f4b92…",
+    "sender": "mailto:you@example.com",
+    "destination": {
+      "members": [
+        "mailto:you@example.com"
+      ]
+    }
+  },
+  "expires": 1797734766559,
+  "state": "pending",
+  "result": null
+}
+Type the exact request ID to confirm, or press Enter to cancel:
+```
+
+Check `destination` and `text`. To send, type the `id` value exactly, here `7e349d94-91cc-4ea4-b8fa-cdbe1eea0ae7`, and press **Enter**. You can copy and paste it. To skip sending now, press **Enter** on an empty line. Nothing is sent, but the request stays pending until it expires. To reject it now, run `freebubbles deny ID` with the same `id`. `expires` is the deadline in milliseconds since 1970, five minutes after the request. You can use an email, an international number beginning with `+`, or a `mailto:` or `tel:` address. For an existing conversation, replace `CHAT_ID` in `freebubbles send --chat "CHAT_ID" --text "Test from Linux"`.
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
@@ -135,6 +180,6 @@ Group sends, files, replies, and reactions are unavailable in live mode.
 
 ## Protect local data
 
-The default session is in `~/.freebubbles/state`. The unencrypted message database and MCP credentials live under `~/.local/share/freebubbles`, or `FREEBUBBLES_HOME` if set. Keep both folders on a private, encrypted disk and out of shared backups. Use a separate `FREEBUBBLES_HOME` if the session or its registered addresses change.
+The default session is in `~/.freebubbles/state`. The unencrypted message database and MCP credentials live under `~/.local/share/freebubbles`, or `FREEBUBBLES_HOME` if set. Keep both folders on a private, encrypted disk and out of shared backups. To sign out and delete them, see [Sign out and remove everything](../README.md#sign-out-and-remove-everything). Use a separate `FREEBUBBLES_HOME` if the session or its registered addresses change.
 
 Live MCP stays on loopback. For [remote access](connect.md#connect-to-live-messages-over-https), set both `--mode live` and `--origin` on a separate server behind an HTTPS proxy. Omitting the explicit mode still returns `local_only` after setup. The receiver service never starts a tunnel or an MCP listener.
