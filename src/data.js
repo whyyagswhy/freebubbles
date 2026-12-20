@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, mkdirSync, openSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 
 export class Problem extends Error {
@@ -41,6 +43,20 @@ export function transaction(db, change) {
   }
 }
 
+export async function retryBusy(db, write, { worker = false } = {}) {
+  for (;;) {
+    if (!worker) db.exec('PRAGMA busy_timeout=0')
+    try {
+      return write()
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR' || (error.errcode & 255) !== 5) throw error
+    } finally {
+      if (!worker) db.exec('PRAGMA busy_timeout=5000')
+    }
+    await sleep(100)
+  }
+}
+
 export const id = z.string().trim().min(1).max(512)
 const contact = z.strictObject({ handle: id, name: id })
 const chat = z.strictObject({ id, title: id, members: z.array(id).max(256) })
@@ -52,6 +68,22 @@ const message = z.strictObject({
   reaction: id.optional()
 })
 const archive = z.strictObject({ chats: z.array(chat).min(1), messages: z.array(message) })
+
+export const handles = z.array(z.string().min(1)).min(1)
+export const incoming = z.object({
+  id: z.string().min(1), members: handles, sender: z.string().min(1),
+  title: z.string().nullish(), conversation: z.string().nullish(), isGroup: z.boolean().optional(),
+  time: z.iso.datetime(), text: z.string()
+})
+export const memberGroup = members => 'group:' + createHash('sha256').update(members).digest('hex')
+
+export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
+  CASE WHEN substr(time,20,1)='.' THEN
+    rtrim(substr(time,21,length(time)-iif(substr(time,-1)='Z',21,26)),'0')
+  ELSE '' END`
+
+const indexes = `CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, seq);
+  CREATE INDEX IF NOT EXISTS by_chat_time ON messages(chat, ${messageTime}, seq)`
 
 function messageTable(mode) {
   return `CREATE TABLE IF NOT EXISTS messages (
@@ -69,19 +101,29 @@ function preserveChatLinks(db) {
     ${messageTable('offline')};
     INSERT INTO messages SELECT * FROM old_messages;
     DROP TABLE old_messages;
-    CREATE INDEX by_chat ON messages(chat, seq)`)
+    ${indexes}`)
+}
+
+function canUseWal(path) {
+  const [major, minor, patch] = process.versions.sqlite.split('.').map(Number)
+  if (major * 1000000 + minor * 1000 + patch < 3051003) return false
+  const { type } = statfsSync(path)
+  if (process.platform === 'darwin') return type === 26
+  const local = { ext: 0xef53, xfs: 0x58465342, btrfs: 0x9123683e, tmpfs: 0x01021994, overlay: 0x794c7630 }
+  return process.platform === 'linux' && Object.values(local).includes(type)
 }
 
 export function openDatabase(mode) {
   const path = join(directory(mode), 'store.sqlite')
   closeSync(openSync(path, 'a', 0o600))
   const db = new DatabaseSync(path, { timeout: 5000 })
+  if (canUseWal(path)) db.exec('PRAGMA journal_mode=WAL')
   db.exec(`
     PRAGMA trusted_schema = OFF;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
     ${messageTable(mode)};
-    CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, seq);
+    ${indexes};
     CREATE TABLE IF NOT EXISTS contacts (handle TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, action TEXT, expires INTEGER, state TEXT, result TEXT
@@ -160,27 +202,95 @@ const imsgRow = z.object({
   reply_to_guid: id.optional(), attachments: z.array(z.object({ transfer_name: z.string().optional() })).default([])
 })
 
-export function importImsg(db, path) {
-  const chats = new Map()
-  const messages = []
-  const lines = readFileSync(path, 'utf8').split(/\r?\n/)
-  for (const [index, line] of lines.entries()) {
-    if (!line.trim()) continue
-    let row
-    try {
-      row = imsgRow.parse(JSON.parse(line))
-    } catch {
-      throw new Problem('invalid_export', `Expected imsg history --json on line ${index + 1}.`)
+function* imsgLines(path) {
+  const chunk = Buffer.allocUnsafe(64 * 1024)
+  const pending = Buffer.allocUnsafe(4 * 1024 * 1024)
+  const fd = openSync(path, 'r')
+  let length = 0
+  let line = 1
+  try {
+    let size
+    while ((size = readSync(fd, chunk)) > 0) {
+      const bytes = chunk.subarray(0, size)
+      for (let start = 0; start < size;) {
+        const newline = bytes.indexOf(10, start)
+        const end = newline < 0 ? size : newline
+        if (length || newline < 0) {
+          check(length + end - start <= pending.length,
+            'invalid_export', `Line ${line} of the imsg export exceeds 4 MiB.`)
+          bytes.copy(pending, length, start, end)
+          length += end - start
+        }
+        if (newline < 0) break
+        yield [line++, length ? pending.toString('utf8', 0, length) : bytes.toString('utf8', start, end)]
+        length = 0
+        start = end + 1
+      }
     }
-    const chat = row.chat_guid
-    chats.set(chat, { id: chat, title: row.chat_name?.trim() || chat, members: row.participants })
-    messages.push({
-      id: row.guid, chat, sender: row.is_from_me ? 'me' : row.sender || 'unknown',
-      text: row.text, time: row.created_at, reply_to: row.reply_to_guid,
-      files: row.attachments.map(a => a.transfer_name || '[attachment]')
-    })
+    if (length) yield [line, pending.toString('utf8', 0, length)]
+  } finally {
+    closeSync(fd)
   }
-  return importData(db, { chats: [...chats.values()], messages })
+}
+
+export function importImsg(db, path) {
+  db.exec('BEGIN')
+  let attached = false
+  try {
+    db.exec("ATTACH DATABASE '' AS imsg_export")
+    attached = true
+    db.exec(`
+      CREATE TABLE imsg_export.chats (id TEXT PRIMARY KEY, title TEXT, members TEXT, invalid_line INTEGER);
+      CREATE TABLE imsg_export.messages (
+        line INTEGER PRIMARY KEY, id TEXT UNIQUE, chat TEXT, sender TEXT, time TEXT,
+        text TEXT, reply_to TEXT, files TEXT
+      );
+      CREATE INDEX imsg_export.message_order ON messages(${messageTime})
+    `)
+    const putChat = db.prepare(`INSERT INTO imsg_export.chats VALUES (?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, members=excluded.members, invalid_line=excluded.invalid_line`)
+    const putMessage = db.prepare(`INSERT INTO imsg_export.messages VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO NOTHING`)
+    for (const [line, raw] of imsgLines(path)) {
+      if (!raw.trim()) continue
+      let row, msg
+      try {
+        row = imsgRow.parse(JSON.parse(raw))
+        msg = message.parse({
+          id: row.guid, chat: row.chat_guid, sender: row.is_from_me ? 'me' : row.sender || 'unknown',
+          text: row.text, time: row.created_at, reply_to: row.reply_to_guid,
+          files: row.attachments.map(a => a.transfer_name || '[attachment]')
+        })
+      } catch {
+        throw new Problem('invalid_export', `Expected imsg history --json on line ${line}.`)
+      }
+      const title = row.chat_name?.trim() || msg.chat
+      const members = row.participants
+      const validChat = chat.safeParse({ id: msg.chat, title, members }).success
+      putChat.run(msg.chat, title, JSON.stringify(members), validChat ? null : line)
+      const { changes } = putMessage.run(line, msg.id, msg.chat, msg.sender, msg.time,
+        msg.text, msg.reply_to ?? null, JSON.stringify(msg.files))
+      check(changes, 'invalid_archive', `Duplicate message ID on line ${line}. Use unique IDs.`)
+    }
+    const { chats, invalid_line } = db.prepare(`SELECT count(*) AS chats, min(invalid_line) AS invalid_line
+      FROM imsg_export.chats`).get()
+    check(chats, 'invalid_input', 'Choose a nonempty imsg history --json export.')
+    check(invalid_line === null, 'invalid_export', `Expected imsg history --json on line ${invalid_line}.`)
+    db.exec(`INSERT INTO main.chats (id,title,members)
+      SELECT id,title,members FROM imsg_export.chats ORDER BY rowid
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, members=excluded.members`)
+    const { changes: inserted } = db.prepare(`INSERT INTO main.messages
+      (id,chat,sender,time,text,reply_to,files,reaction)
+      SELECT id,chat,sender,time,text,reply_to,files,NULL FROM imsg_export.messages
+      ORDER BY ${messageTime},line ON CONFLICT DO NOTHING`).run()
+    db.exec('COMMIT')
+    return { chats, inserted }
+  } catch (err) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw err
+  } finally {
+    if (attached) db.exec('DETACH DATABASE imsg_export')
+  }
 }
 
 const typedHeader = Buffer.from('\x04\x0bstreamtyped', 'latin1')

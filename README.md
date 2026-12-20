@@ -56,7 +56,7 @@ After [installation](#install-freebubbles), this takes about 60 seconds. No Mac 
 2. Search that chat:
 
    ```sh
-   freebubbles --mode demo search --query pears
+   freebubbles --mode demo --json search --query pears
    ```
 
    Look for `Bring pears?` and `"mode": "demo"`. Nothing went to Apple. Keep `--mode demo` on practice commands even after you sign in.
@@ -155,7 +155,7 @@ Windows usually shuts Ubuntu down shortly after you close its last Ubuntu window
 | No six-digit code, or Apple rejected it | Check that your trusted device is online and signed in to the same Apple ID. Run `freebubbles setup` again and use the newest code. Approve only a sign-in you started. |
 | `history_locked` | You're still signed in. Old messages need Messages in iCloud and access to iCloud Keychain. [Check the requirements](docs/live.md#choose-what-to-import) or continue with new messages. |
 | Windows shows WSL version 1 | Back up your Ubuntu files. In PowerShell run `wsl --set-version Ubuntu 2`, using the exact name from the list. [Microsoft's WSL guide](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) covers conversion. |
-| The service isn't running | Run `freebubbles service install` again. If Linux lacks systemd, the program that starts background services, leave `freebubbles watch --follow` open instead. It waits silently for new messages. Press **Ctrl + C** to stop. |
+| The service isn't running | Run `freebubbles service install` again. If Linux lacks systemd, the program that starts background services, leave `freebubbles watch --follow` open instead. It waits for new messages. Press **Ctrl + C** to stop. |
 
 Still stuck? Run `freebubbles doctor` privately. When asking for help, share the error code, your install method, and the output of `freebubbles --version`, not the full doctor output. Version 0.5.0 doesn't have `--version`. There, [check the version another way](docs/live.md#install-the-cli). [Report a security issue privately](SECURITY.md).
 
@@ -171,19 +171,28 @@ Still stuck? Run `freebubbles doctor` privately. When asking for help, share the
    freebubbles update --no-auto
    ```
 
-3. Remove the app. If you used the installer, run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. For npm, run `npm uninstall -g freebubbles`. For Homebrew, run `brew uninstall freebubbles`. For the release archive, run `rm -rf ~/.local/opt/freebubbles ~/.local/bin/freebubbles`.
-4. Delete your saved session, the engine, and your messages. This can't be undone:
+3. Remove the app with the method you used to install it:
+   - Shell installer: `bash ~/.freebubbles/cli/current/install.sh --uninstall`
+   - npm: `npm uninstall -g freebubbles`
+   - Homebrew: `brew uninstall freebubbles`
+   - Release archive: inspect `~/.local/bin/freebubbles` with `ls -l`. Remove that link only if it points to your installation. Remove the extracted files in `~/.local/opt/freebubbles` only if they belong to this installation.
+4. **Back up anything you want to keep.** Removing the saved session or message store cannot be undone. Preview the default locations first:
 
    ```sh
-   rm -rf ~/.freebubbles ~/.local/share/freebubbles
+   ls -la ~/.freebubbles ~/.local/share/freebubbles
    ```
 
-   If you set `FREEBUBBLES_HOME` or used `--state`, delete those folders too.
+   Check inside each folder before removing anything. Leave unrelated files and anything you don't recognize alone. Use `rmdir` for empty folders.
+
+   - Under `~/.freebubbles`, check `engine`, `locks`, `state`, and any remaining `cli` files.
+   - `FREEBUBBLES_HOME` is a **parent** folder. The default is `~/.local/share/freebubbles`. Inspect `demo`, `offline`, and `openbubbles` inside it. They can contain `store.sqlite`, its `-wal` and `-shm` files, local access tokens, and `session.json`. Remove only the stores you mean to erase. Never delete the parent just because you configured it.
+   - A custom `--state` path can be an existing private folder. It holds the messaging session, not the message store. Remove only files you can identify as belonging to that session. If unsure, leave them in place and revoke the device below.
+   - If you set up assistant access, check the default data folder for `review.mjs` and `review-*.json`. Remove only your freebubbles reviewer and profiles. Check separately for client configuration files you saved elsewhere.
 5. On Apple's side, sign in at [account.apple.com](https://account.apple.com), open **Devices**, and remove the entry for this sign-in if you see one. It may look like the Mac you used, because Apple sees Linux as that Mac. We haven't confirmed how it appears, so follow [Apple's guide to reviewing and removing devices](https://support.apple.com/en-us/102649). If you think someone copied your session or code, also [follow Apple's account security steps](https://support.apple.com/en-us/102560).
 
 ### Remove freebubbles from a Mac
 
-The Mac step saves no account or message data. Remove the app the same way you installed it, as in step 3 above, then run `rm -rf ~/.freebubbles`. If the installer added a `# freebubbles` line to your shell's startup file, you can delete those two lines.
+The Mac step alone saves no account or message data. Uninstall the app as in step 3 above. If you also tried the demo or imported an archive, review step 4 before removing any data. If the installer added a `# freebubbles` line to your shell's startup file, you can delete that line and the `PATH` entry it added.
 
 <a id="connect-to-chatgpt-or-claude"></a>
 

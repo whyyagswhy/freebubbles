@@ -21,7 +21,7 @@ Usage: install.sh [--branch NAME | --update | --check-update | --uninstall | --h
   (no option)      Install the freebubbles CLI from GitHub main.
   --branch NAME    Install and track another branch instead of main.
   --update         Refresh the installed CLI from its tracked branch.
-                   On Linux, also refresh the live engine.
+                   On Linux, also update an installed live engine.
   --check-update   Like --update, but exit 10 without changes when the branch
                    has not moved since the installed release.
   --uninstall      Remove the CLI. Keep the engine, user data and PATH.
@@ -229,14 +229,15 @@ main() {
   "$stage/bin/freebubbles" --help >/dev/null ||
     die 'The downloaded CLI does not start. The installed CLI was not changed.'
 
-  if [[ $mode != install && $(uname -s) == Linux ]]; then
-    say 'Refreshing the live engine'
-    bash "$stage/engine/build.sh" --refresh "${FREEBUBBLES_ENGINE:-$HOME/.freebubbles/engine}" >&2 ||
-      die 'Engine refresh failed. The installed CLI was not changed.'
-  fi
-
   printf '%s\n' "$sha" > "$stage/.freebubbles-commit"
   printf '%s\n' "$branch" > "$stage/.freebubbles-branch"
+  local engine=${FREEBUBBLES_ENGINE:-$HOME/.freebubbles/engine}
+  if [[ $mode != install && $(uname -s) == Linux && -f $engine/OpenBubbles/.archive-sha256 ]]; then
+    say 'Updating the live engine'
+    bash "$stage/engine/build.sh" "$engine" >&2 ||
+      die 'Engine update failed. The installed CLI was not changed.'
+  fi
+
   local previous='' name=${stage##*/}
   [[ ! -L $cli/current ]] || previous=$(basename -- "$(readlink -- "$cli/current")")
   swap_link "releases/$name" "$cli/current"
