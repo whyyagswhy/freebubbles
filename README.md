@@ -157,7 +157,7 @@ Windows usually shuts Ubuntu down shortly after you close its last Ubuntu window
 | Windows shows WSL version 1 | Back up your Ubuntu files. In PowerShell run `wsl --set-version Ubuntu 2`, using the exact name from the list. [Microsoft's WSL guide](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) covers conversion. |
 | The service isn't running | Run `freebubbles service install` again. If Linux lacks systemd, the program that starts background services, leave `freebubbles watch --follow` open instead. It waits silently for new messages. Press **Ctrl + C** to stop. |
 
-Still stuck? Run `freebubbles doctor` privately. When asking for help, share the error code and the output of `freebubbles --version`, not the full doctor output. [Report a security issue privately](SECURITY.md).
+Still stuck? Run `freebubbles doctor` privately. When asking for help, share the error code, your install method, and the output of `freebubbles --version`, not the full doctor output. Version 0.5.0 doesn't have `--version`. There, [check the version another way](docs/live.md#install-the-cli). [Report a security issue privately](SECURITY.md).
 
 ## Sign out and remove everything
 
@@ -171,7 +171,7 @@ Still stuck? Run `freebubbles doctor` privately. When asking for help, share the
    freebubbles update --no-auto
    ```
 
-3. Remove the app. If you used the installer, run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. For npm, run `npm uninstall -g freebubbles`. For Homebrew, run `brew uninstall freebubbles`.
+3. Remove the app. If you used the installer, run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. For npm, run `npm uninstall -g freebubbles`. For Homebrew, run `brew uninstall freebubbles`. For the release archive, run `rm -rf ~/.local/opt/freebubbles ~/.local/bin/freebubbles`.
 4. Delete your saved session, the engine, and your messages. This can't be undone:
 
    ```sh
@@ -183,7 +183,7 @@ Still stuck? Run `freebubbles doctor` privately. When asking for help, share the
 
 ### Remove freebubbles from a Mac
 
-The Mac step saves no account or message data. Run `bash ~/.freebubbles/cli/current/install.sh --uninstall`, then `rm -rf ~/.freebubbles`. If the installer added a `# freebubbles` line to your shell's startup file, you can delete those two lines.
+The Mac step saves no account or message data. Remove the app the same way you installed it, as in step 3 above, then run `rm -rf ~/.freebubbles`. If the installer added a `# freebubbles` line to your shell's startup file, you can delete those two lines.
 
 <a id="connect-to-chatgpt-or-claude"></a>
 
@@ -195,7 +195,7 @@ This is optional. freebubbles works fine in Terminal with no assistant.
 
 **The risk:** An assistant that can read can copy everything it sees, including your whole history and contacts. Cloud assistants send what they read to their company's servers. To reach ChatGPT or Claude on the web, your Linux computer also needs a secure public address, and a mistake there can expose your messages. An assistant can never send a text by itself. You approve each text in your own terminal within five minutes.
 
-1. **Practice with made-up messages.** Follow [Local terminal client](docs/connect.md#local-terminal-client). Nothing real is shared, and nothing leaves your computer.
+1. **Practice with made-up messages.** Follow [Local terminal client](docs/connect.md#local-terminal-client). freebubbles serves made-up messages on your computer only. If you connect a cloud assistant, it still sends what it reads to its company.
 2. **Choose how the assistant reaches you.** For ChatGPT or a Claude web connector, you need a secure address, for example through Tailscale or Cloudflare. [Compare the options](docs/connect.md#choose-who-can-reach-the-server). Ask whoever runs the computer before you open anything to the internet.
 3. **Connect, review, and approve.** Follow [Connect to live messages over HTTPS](docs/connect.md#connect-to-live-messages-over-https). You approve the connection in your own terminal. To end access later, [revoke it](docs/connect.md#restart-revoke-and-recover).
 
