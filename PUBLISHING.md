@@ -8,6 +8,7 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/dc8e88bf5caa9bf1e95b6fc32ab66833296598e9): `dc8e88b`
 - [freebubbles-0.5.1.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.1/freebubbles-0.5.1.tar.gz) SHA-256: `c032267239bf46b6fa40c659b83a73587d2133c48f13fc49415fd97418df59d9`
+- [npm: freebubbles@0.5.1](https://www.npmjs.com/package/freebubbles/v/0.5.1) tarball SHA-256: `cfe814b3907345bc6ceb5368a7e12e881c4012b8ae990162aca5d1688a18b8e2`
 - [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/fcdd34d7714631a83cbe191a559530dc23de78e8/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
 Starting with 0.5.1, run `freebubbles --version` to check the installed version.
