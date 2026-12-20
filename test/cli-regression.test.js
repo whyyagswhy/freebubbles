@@ -58,9 +58,10 @@ function runTerminal(init, ...args) {
 test('terminal reads show rows and cursors, escaping controls without altering JSON', t => {
   const path = join(isolate(t), 'archive.json')
   const text = 'Été\u001b[31m\u202e'
+  const id = 'target\u001b[32m'
   writeFileSync(path, JSON.stringify({
     chats: [{ id: 'a', title: text, members: [] }],
-    messages: [{ id: 'm', chat: 'a', sender: 'a', time: '2026-01-01T00:00:00Z', text }]
+    messages: [{ id, chat: 'a', sender: 'a', time: '2026-01-01T00:00:00Z', text }]
   }))
   assert.equal(cli('import', path).inserted, 1)
   for (const args of [['chats'], ['history', '--chat', 'a'], ['search', '--query', 'É'], ['watch', '--after', '0']]) {
@@ -68,11 +69,16 @@ test('terminal reads show rows and cursors, escaping controls without altering J
     assert.equal(result.status, 0)
     assert.doesNotMatch(result.stdout, /^\s*{|[\u001b\u202e]/)
     assert.match(result.stdout, /Été\\u001b\[31m\\u202e/)
-    if (args[0] !== 'chats') assert.match(result.stdout, /Cursor: 1/)
+    if (args[0] !== 'chats') {
+      assert.match(result.stdout, /#1 .*target\\u001b\[32m/)
+      assert.match(result.stdout, /Cursor: 1/)
+    }
   }
   assert.match(runTerminal('', 'status').stdout, /Messages: 1/)
   assert.match(runTerminal('', 'doctor').stdout, /Database: ok/)
-  assert.equal(JSON.parse(runTerminal('', '--json', 'history', '--chat', 'a').stdout).messages[0].text, text)
+  const [row] = JSON.parse(runTerminal('', '--json', 'history', '--chat', 'a').stdout).messages
+  assert.equal(row.text, text)
+  assert.equal(row.id, id)
 })
 
 test('follow waits for drain before it reads the next page', t => {

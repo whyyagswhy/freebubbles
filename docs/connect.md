@@ -35,7 +35,9 @@ Use the file locally in a client that supports this format. Never paste it into 
 
 For practice only, add `--allow-write` to the demo `serve`, `probe` and `client-config` commands. A reader cannot propose actions. A writer can request review, never grant it. Keep the agent on the MCP side. Do not give an untrusted agent shell access to the owner's account.
 
-In demo and live modes, `get_request` shows the state and expiry of a known request ID. It never returns a draft or its destination, even to a writer. The owner can inspect the full proposal with `freebubbles request --request-id ID` in a private terminal. For repeated reads, use the tools on the running MCP server rather than starting a CLI process for each page.
+In demo and live modes, `get_request` shows the state and expiry of a known request ID. It never returns a draft or its destination, even to a writer. To inspect the full proposal in a private terminal, use the mode that created it: `freebubbles --mode demo request --request-id ID` or `freebubbles --mode live request --request-id ID`.
+
+For repeated reads, use the tools on the running MCP server rather than starting a CLI process for each page.
 
 ## Connect to live messages over HTTPS
 

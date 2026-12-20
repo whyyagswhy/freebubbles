@@ -20,7 +20,7 @@ function formatMessage(m, includeChat = false) {
     parts.push(`[files: ${names.join(', ')}]`)
   }
   const body = parts.join(' ') || '[no text]'
-  return `#${m.seq}  ${time}${chat}  ${who}: ${body}`
+  return `#${m.seq}  ${clean(m.id)}  ${time}${chat}  ${who}: ${body}`
 }
 
 function formatChat(c) {

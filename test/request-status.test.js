@@ -6,6 +6,22 @@ import test from 'node:test'
 import { accessSummary } from '../src/review.mjs'
 import { cli, connect, liveFixture, service } from './support.js'
 
+test('documented owner commands inspect the proposal in its original store', t => {
+  liveFixture(t)
+  assert.equal(cli('setup').connected, true)
+  const guide = readFileSync('docs/connect.md', 'utf8')
+  for (const mode of ['demo', 'live']) {
+    const run = (...args) => cli('--mode', mode, ...args)
+    const draft = run('send', '--chat', run('chats').chats[0].id, '--text', 'fixture')
+    assert.equal(draft.state, 'pending')
+    const command = `--mode ${mode} request --request-id ID`
+    assert.ok(guide.includes(`freebubbles ${command}`))
+    const result = cli(...command.replace('ID', draft.id).split(' '))
+    assert.equal(result.mode, mode)
+    assert.deepEqual(result.action, draft.action)
+  }
+})
+
 test('MCP request lookups show status, not drafts, even with a known request ID', async t => {
   const home = liveFixture(t)
   assert.equal(cli('setup').connected, true)

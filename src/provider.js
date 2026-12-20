@@ -224,19 +224,34 @@ export class OpenBubbles extends Reviewed {
   }
 
   async connect(state = sessionPath(), enroll) {
-    let queue = []
-    await this.engine.start(state, event => queue ? queue.push(event) : this.receive(event), { allowEmpty: Boolean(enroll) })
-    if (enroll) await enroll(this.engine)
-    const status = await this.engine.call('status')
-    check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
-    this.handles = handles.parse(status.handles)
-    this.account = await retryBusy(this.db, () => bindAccount(this.db, this.handles))
-    for (const event of queue) await this.receive(event).catch(() => this.engine.skipEvent())
-    queue = null
+    const ready = Promise.withResolvers()
+    try {
+      await this.engine.start(state, async event => {
+        if (await ready.promise) await this.receive(event)
+      }, { allowEmpty: Boolean(enroll) })
+      if (enroll) await enroll(this.engine)
+      const status = await this.engine.call('status')
+      check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
+      this.handles = handles.parse(status.handles)
+      this.account = await this.write(() => bindAccount(this.db, this.handles))
+    } catch (error) {
+      ready.resolve(false)
+      throw error
+    }
+    ready.resolve(true)
+    await this.engine.received
+    if (this.engine.failure) throw this.engine.failure
+  }
+
+  write(change) {
+    return retryBusy(this.db, () => {
+      if (this.engine.failure) throw this.engine.failure
+      return change()
+    })
   }
 
   async receive(event) {
-    if (await retryBusy(this.db, () => this.record(event))) this.engine.notifyChange()
+    if (await this.write(() => this.record(event))) this.engine.notifyChange()
   }
 
   record(event) {
