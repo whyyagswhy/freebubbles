@@ -1,6 +1,6 @@
 # Protocol and provider notes
 
-[Start on Linux](../README.md#start-on-linux) · [Using the CLI](usage.md) · [Connecting an MCP client](connect.md)
+[Connect on Linux](../README.md#connect-on-linux) · [Using the CLI](usage.md) · [Connecting an MCP client](connect.md)
 
 ## Provider boundary
 

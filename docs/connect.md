@@ -1,10 +1,10 @@
 # Connect an MCP client
 
-Model Context Protocol (MCP) lets an assistant call freebubbles tools. Start with a [read-only demo on this computer](#local-terminal-client). For [ChatGPT or Claude](#connect-to-live-messages-over-https), you'll also need a secure connection to the computer running freebubbles. No assistant is required for [messaging in Terminal](../README.md#start-on-linux).
+Model Context Protocol (MCP) lets an assistant call freebubbles tools. Start with a [read-only demo on this computer](#local-terminal-client). For [ChatGPT or Claude](#connect-to-live-messages-over-https), you'll also need a secure connection to the computer running freebubbles. No assistant is required for [messaging in Terminal](../README.md#connect-on-linux). This guide is for the person who runs the server. For a short overview, read [Connect an assistant](../README.md#connect-an-assistant).
 
 ## Local terminal client
 
-These examples use only made-up messages, even after sign-in. To use a [local archive](usage.md), replace `--mode demo` with `--mode offline` in every command. For live messages, finish [Linux setup](../README.md#start-on-linux) and replace `--mode demo` with `--mode live`. A reader can see real chats and contacts. `--allow-write` lets a writer queue proposals, not approve them.
+These examples use only made-up messages, even after sign-in. To use a [local archive](usage.md), replace `--mode demo` with `--mode offline` in every command. For live messages, finish [Linux setup](../README.md#connect-on-linux) and replace `--mode demo` with `--mode live`. A reader can see real chats and contacts. `--allow-write` lets a writer queue proposals, not approve them.
 
 Keep the local server on the same machine as your client. Starting it creates a private access token. In the first terminal, run:
 

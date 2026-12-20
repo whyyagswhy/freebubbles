@@ -4,7 +4,7 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 
 ## Check the release
 
-1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Remove private-only instructions from the public docs.
+1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Keep private-only instructions out of the public docs.
 2. Check the npm name and version with `npm view freebubbles versions`. A 404 does not reserve the name. Keep `package.json` and `package-lock.json` in sync with `npm version --no-git-tag-version VERSION` when you bump the version.
 3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials.
 
@@ -33,4 +33,4 @@ cmp engine/daemon.jar "$build/daemon.jar"
 
 ## Choose the update channel
 
-The shell installer tracks `main` by commit, not the last tag. Every merge can reach Linux users who enabled `freebubbles update --auto`. For private previews, see [the authenticated installer](docs/live.md#shell-installer). Use `npm install -g freebubbles@latest` or `brew upgrade freebubbles` for package installs. Run `freebubbles update` on Linux to refresh the engine.
+The shell installer tracks `main` by commit, not the last tag. Every merge can reach Linux users who enabled `freebubbles update --auto`. Use `npm install -g freebubbles@latest` or `brew upgrade freebubbles` for package installs. Run `freebubbles update` on Linux to refresh the engine.

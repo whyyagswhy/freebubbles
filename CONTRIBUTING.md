@@ -59,7 +59,7 @@ Use `isolate(t)` in [test/support.js](test/support.js) for a temporary home. For
 Match the surrounding JavaScript: ES modules, two spaces, single quotes, and no trailing semicolons. Validate input at the boundary. Return stable error codes without including raw input or engine output.
 
 1. Start with a test for the result a user sees. Include invalid input and a mode or permission that must refuse the operation.
-2. **For a terminal-only command**, follow `doctor` in [src/cli.js](src/cli.js). Add any new option to the parser, update `help()`, check arguments with `expect()`, and use `print()` for structured output. Test the CLI with [test/first-run.test.js](test/first-run.test.js) or the closest command test.
+2. **For a terminal-only command**, follow the `doctor` branch inside `main()` in [src/cli.js](src/cli.js). Add any new option to the parser, update `help()`, check arguments with `expect()`, and use `print()` for structured output. Test the CLI with [test/first-run.test.js](test/first-run.test.js) or the closest command test.
 3. **For a shared command and MCP tool**, follow `search` and `search_messages` in [src/tools.js](src/tools.js). Define a strict input shape, a unique tool name, and a provider method. Register reads with `read()` and reviewed actions with `proposal()`. Set a mode restriction when needed. The CLI and server both use this registry. Update CLI help and argument parsing too.
 4. Check discovery and calls in [test/local.test.js](test/local.test.js). Test remote permissions in [test/remote.test.js](test/remote.test.js) if they change. Keep owner decisions in the terminal. Never let an MCP tool approve a proposal or open an arbitrary local path.
 5. Run the relevant test file, then the whole suite. Update [the user guides](docs/) for any new behavior.
@@ -73,6 +73,6 @@ Match the surrounding JavaScript: ES modules, two spaces, single quotes, and no 
 
 Keep each change focused. Use a short commit subject such as `docs: explain the demo` or `fix(cli): reject an empty query`. Push your branch and open a pull request against `main`. Explain the user problem, what changed, and how you checked it. Link the issue if there is one. For a docs change, run the examples with invented data and check the links.
 
-[Continuous integration](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It runs the Node 24 tests on Ubuntu x64, Ubuntu ARM64, and macOS. Ubuntu x64 also installs the packed CLI. A separate Linux job rebuilds the daemon with JDK 21 and compares it byte for byte with `engine/daemon.jar`.
+[Continuous integration](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It runs the Node 24 tests on Ubuntu x64, Ubuntu ARM64, and macOS. Ubuntu x64 also installs the packed CLI. A separate Linux job rebuilds the daemon with JDK 21 and compares it byte for byte with `engine/daemon.jar`. [test/HistoryTest.kt](test/HistoryTest.kt) checks the Kotlin history conversions, but neither `npm test` nor CI runs it yet.
 
 If you need to reproduce that build, follow [the release checks](PUBLISHING.md#check-the-release). Use `TZ=America/Toronto` exactly as CI does. A UTC build can write different ZIP timestamps. CI doesn't publish releases.

@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement through an existing private channel with a project maintainer. If you need a channel, ask [the maintainer](https://github.com/whyyagswhy) in a repository issue for a private conversation without posting names or incident details. To report abuse on GitHub directly, use [GitHub Support](https://support.github.com/contact/report-abuse). All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement through an existing private channel with a project maintainer. The project doesn't have a dedicated conduct email address yet. If you need a channel, ask [the maintainer](https://github.com/whyyagswhy) in a repository issue for a private conversation without posting names or incident details. GitHub's private vulnerability form is for security problems only. To report abuse on GitHub directly, use [GitHub Support](https://support.github.com/contact/report-abuse). All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
