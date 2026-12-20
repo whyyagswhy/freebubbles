@@ -17,7 +17,7 @@ The CLI is the `freebubbles` command. Install it once per computer with one of t
 | [Homebrew](#homebrew) | The numbered release in the `whyyagswhy/tap` tap | `brew upgrade freebubbles` |
 | [Release archive](#release-archive) | A fixed, checksummed release from GitHub | Download the next release |
 
-After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0` or `brew list --versions freebubbles`.
+After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0`, `brew list --versions freebubbles`, or the `version` field in the `package.json` of a release archive or shell install.
 
 ### Shell installer
 
@@ -61,15 +61,18 @@ curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/f
 echo "60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb  freebubbles-0.5.0.tar.gz" | shasum -a 256 -c -
 ```
 
-Look for `OK`. On Linux without `shasum`, use `sha256sum -c -` instead. Then unpack it in a permanent folder and install its locked dependencies:
+Look for `OK`. On Linux without `shasum`, use `sha256sum -c -` instead. In the same window, unpack it into a permanent folder, install its locked dependencies, and link the command:
 
 ```sh
-tar xzf freebubbles-0.5.0.tar.gz && cd freebubbles &&
+mkdir -p ~/.local/opt ~/.local/bin &&
+tar xzf "$folder/freebubbles-0.5.0.tar.gz" -C ~/.local/opt &&
+cd ~/.local/opt/freebubbles &&
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
-bin/freebubbles --help
+ln -sf ~/.local/opt/freebubbles/bin/freebubbles ~/.local/bin/freebubbles &&
+freebubbles --help
 ```
 
-Link `bin/freebubbles` into a folder on your `PATH`, for example `ln -s "$PWD/bin/freebubbles" ~/.local/bin/freebubbles`.
+If `freebubbles` isn't found, add `~/.local/bin` to your `PATH`. To remove an archive install, run `rm -rf ~/.local/opt/freebubbles ~/.local/bin/freebubbles`.
 
 ## Update the CLI and engine
 
@@ -169,7 +172,7 @@ Review the destination and text in your terminal. The request looks like this, w
 Type the exact request ID to confirm, or press Enter to cancel:
 ```
 
-Check `destination` and `text`. To send, type the `id` value exactly, here `7e349d94-91cc-4ea4-b8fa-cdbe1eea0ae7`, and press **Enter**. You can copy and paste it. Press **Enter** on an empty line to cancel. `expires` is the deadline in milliseconds since 1970, five minutes after the request. You can use an email, an international number beginning with `+`, or a `mailto:` or `tel:` address. For an existing conversation, replace `CHAT_ID` in `freebubbles send --chat "CHAT_ID" --text "Test from Linux"`.
+Check `destination` and `text`. To send, type the `id` value exactly, here `7e349d94-91cc-4ea4-b8fa-cdbe1eea0ae7`, and press **Enter**. You can copy and paste it. To skip sending now, press **Enter** on an empty line. Nothing is sent, but the request stays pending until it expires. To reject it now, run `freebubbles deny ID` with the same `id`. `expires` is the deadline in milliseconds since 1970, five minutes after the request. You can use an email, an international number beginning with `+`, or a `mailto:` or `tel:` address. For an existing conversation, replace `CHAT_ID` in `freebubbles send --chat "CHAT_ID" --text "Test from Linux"`.
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
