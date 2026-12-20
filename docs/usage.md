@@ -1,6 +1,6 @@
 # Read an archive or try the simulator
 
-For live iMessage, follow [Start on Linux](../README.md#start-on-linux). For a practice chat, [try the demo](../README.md#try-it-without-an-account). For an archive, [install freebubbles](../README.md#install-freebubbles) first. Always pass `--mode offline` so a signed-in account stays separate. Keep the same account and data directory in each terminal. `--json` emits one JSON object per result. A failed command exits nonzero with `error.code` and `error.message`.
+For live iMessage, [get the code on a Mac](../README.md#get-the-code-on-a-mac) and [connect on Linux](../README.md#connect-on-linux). For a practice chat, [try the demo](../README.md#try-it-without-an-account). For an archive, [install freebubbles](../README.md#install-freebubbles) first. Always pass `--mode offline` so a signed-in account stays separate. Keep the same account and data directory in each terminal. `--json` emits one JSON object per result. A failed command exits nonzero with `error.code` and `error.message`.
 
 [Import a file](#import-a-private-archive) · [Find messages](#find-messages) · [Practice a reply](#review-a-simulated-action) · [Connect MCP](connect.md)
 
@@ -62,7 +62,7 @@ Choose one input. Set `export_path` in the terminal to the trusted file on Linux
 
 The source files stay unchanged. Reimport adds unseen message IDs and refreshes chat names and members. It does not merge edits, removals or retractions. Use a fresh data directory for a replacement snapshot. Keep a single account per directory.
 
-Snapshot imports preserve nanosecond timestamps. If plain text is missing, the importer reads the first length-prefixed UTF-8 string in recognized Apple `streamtyped` attributed bodies. It does not render formatting, run object decoders or parse every possible binary format. A lone object replacement character (`U+FFFC`) represents an attachment, not a missing word. `decoded_bodies` counts recovered strings, including placeholders. `without_text` counts unresolved rows. Both counts describe the source, not just new inserts. To recover rows previously imported by 0.4.0, import into a fresh `FREEBUBBLES_HOME` rather than deleting the old store.
+Snapshot imports preserve nanosecond timestamps. If plain text is missing, the importer reads the first length-prefixed UTF-8 string in recognized Apple `streamtyped` attributed bodies. It does not render formatting, run object decoders or parse every possible binary format. A lone object replacement character (`U+FFFC`) represents an attachment, not a missing word. `decoded_bodies` counts recovered strings, including placeholders. `without_text` counts unresolved rows. Both counts describe the source, not just new inserts. To recover rows that older builds imported without text, import into a fresh `FREEBUBBLES_HOME` rather than deleting the old store.
 
 For contacts, save a UTF-8 JSON array like `[{"handle":"lee","name":"Lee Doe"}]` in a private file. Match handles exactly to the archive. Set `contacts_path` to that file and run `freebubbles --mode offline import-contacts "$contacts_path"`. A repeat import replaces names by handle.
 

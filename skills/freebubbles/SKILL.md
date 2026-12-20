@@ -1,6 +1,6 @@
 ---
 name: freebubbles
-description: Set up freebubbles (iMessage on Linux with no Mac left on), then read, search, watch, and send iMessages through its CLI or MCP server.
+description: Set up freebubbles (iMessages on Linux after one visit to a Mac), then read, search, watch, and send iMessages through its CLI or MCP server.
 ---
 
 # freebubbles
@@ -9,7 +9,7 @@ For installation and setup, follow [llms.txt](../../llms.txt) in the checkout or
 
 The owner runs `freebubbles setup --hardware-only` privately on a Mac, which prints the activation code, then pastes it into `freebubbles setup` on Linux. Never request, read, or log their credentials or codes. Keep them out of command arguments and agent sessions.
 
-Get permission for the data and task first. For live messages, check `freebubbles --json status` or call `get_status`. Report only the mode and connection state, not addresses. If it is not live and connected, stop and point the user to [Linux setup](../../README.md#start-on-linux). Use `--mode demo` for practice and `--mode offline` for archives. Never substitute demo data for real messages.
+Get permission for the data and task first. For live messages, check `freebubbles --json status` or call `get_status`. Report only the mode and connection state, not addresses. If it is not live and connected, stop and point the user to [Linux setup](../../README.md#connect-on-linux). Use `--mode demo` for practice and `--mode offline` for archives. Never substitute demo data for real messages.
 
 - **Find a conversation.** Run `chats` and confirm the exact chat ID. If two chats share a name, ask which one. Use `search --query` to find text and `history --chat` for context. Pass the returned cursor as `--before` for older rows. History covers messages received since setup, plus iCloud history if the user imported it with `setup --history`.
 - **Follow new messages.** Run `watch --follow`. Keep the last cursor and pass it as `--after` to resume.
