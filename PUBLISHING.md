@@ -25,16 +25,19 @@ Version 0.5.0 supports `freebubbles --help` but not `--version`. Check the insta
 ## Check the release
 
 1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Keep private-only instructions out of the public docs.
-2. Check the npm name and version with `npm view freebubbles versions`. A 404 does not reserve the name. Keep `package.json` and `package-lock.json` in sync with `npm version --no-git-tag-version VERSION` when you bump the version.
-3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials.
+2. Check the npm name and version with `npm view freebubbles versions`. A 404 does not reserve the name. When you bump the version, update `package.json`, `package-lock.json`, and `npm-shrinkwrap.json` together so both lockfiles remain identical. Keep the formula and install guide pinned to the latest published archive until the new release is uploaded.
+3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials. Verify that `npm test` (including any docs tests) runs cleanly inside an unpacked `freebubbles-VERSION.tar.gz` source archive as well as a git checkout.
 
 ```sh
 npm ci --ignore-scripts
 npm test
+node --test scripts/packaging.test.mjs
 npm pack --dry-run
 npm pack
 python3 scripts/package.py
 ```
+
+After changing the bundled JAR, update `adapter_sha` in `engine/build.sh` and run the update tests.
 
 To reproduce the committed JAR on Linux with JDK 21, use the same time zone as CI. Kotlin uses the start of 1980 UTC for ZIP entries. In Toronto that instant falls in 1979, so Java adds a timestamp field that a UTC build omits.
 
@@ -47,7 +50,7 @@ cmp engine/daemon.jar "$build/daemon.jar"
 ## Publish the approved commit
 
 1. Make the repository public. Confirm that `curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh -o install.sh` works without GitHub credentials in a temporary directory. Inspect the script before running `bash install.sh`.
-2. Tag the tested commit `vVERSION`. Create a GitHub release for that tag and attach the exact `freebubbles-VERSION.tar.gz` from `scripts/package.py`. Record its SHA-256. Do not substitute GitHub's automatic source archive.
+2. Tag the tested commit `vVERSION`. Create a GitHub release for that tag and attach the exact `freebubbles-VERSION.tar.gz` from `scripts/package.py`. Add its SHA-256 and release links at the top of Published releases. Update `docs/live.md` and `Formula/freebubbles.rb` together, then rerun the packaging tests. Do not substitute GitHub's automatic source archive.
 3. Confirm `npm whoami` and the target registry. Publish the inspected npm archive with `npm publish ./freebubbles-VERSION.tgz --access public`. Verify a fresh `npm install -g --ignore-scripts freebubbles@VERSION` and `freebubbles --help`.
 4. Create the `whyyagswhy/homebrew-tap` repository once. Copy `Formula/freebubbles.rb` there. Set the URL and SHA-256 to the **uploaded** release archive, even if the version did not change during testing. Test `brew install --formula whyyagswhy/tap/freebubbles` and `brew test whyyagswhy/tap/freebubbles` before announcing the tap.
 

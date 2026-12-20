@@ -1,9 +1,11 @@
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
+import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
@@ -20,16 +22,17 @@ const options = {
 const args = process.argv.slice(2)
 const json = args.includes('--json')
 let mode = 'offline'
+let currentCommand
 let engine
 
 function print(value) {
-  const line = JSON.stringify({ mode, ...value }, null, json ? 0 : 2)
-  console.log(json ? line : printable(line))
+  const result = { mode, ...value }
+  const line = json ? JSON.stringify(result) : process.stdout.isTTY && formatOutput(currentCommand, result)
+  return process.stdout.write((line || printable(JSON.stringify(result, null, 2))) + '\n')
 }
 
-function printable(line) {
-  return line.replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
-    ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
+function parseNumberOption(raw) {
+  return typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
 }
 
 function versionInfo() {
@@ -158,6 +161,7 @@ async function confirm(details) {
 
 async function main() {
   const { values: v, positionals: [command, ...rest], tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true })
+  currentCommand = command
   if (v.version || command === 'version') {
     const info = versionInfo()
     return console.log(json ? JSON.stringify(info) : ['freebubbles', info.version, info.commit].filter(Boolean).join(' '))
@@ -285,18 +289,26 @@ async function main() {
     for (const key of fields) {
       if (key === 'follow' && command === 'watch') continue
       const name = key === 'member' ? 'members' : key.replace('-', '_')
-      input[name] = ['limit', 'offset', 'before', 'after'].includes(key) ? Number(v[key]) : v[key]
+      input[name] = ['limit', 'offset', 'before', 'after'].includes(key) ? parseNumberOption(v[key]) : v[key]
     }
     expect(0, fields)
     const tail = command === 'watch' && v.follow && input.after === undefined
     if (tail) input.after = 0
     if (tool.write) input.request_id ??= randomUUID()
-    if (engine && command !== 'request') {
+    if (engine && (command === 'status' || tool.write || v.follow)) {
       check(!tool.mode || tool.mode === mode, 'unsupported_action', `Use ${tool.mode} mode for this command.`)
       tool.schema.parse(input)
       await connect()
     }
-    if (tail) input.after = (await provider.status()).cursor
+    if (tail) input.after = db.prepare('SELECT coalesce(max(seq),0) cursor FROM messages').get().cursor
+    if (v.follow) {
+      process.stdout.on('error', error => {
+        if (error.code !== 'EPIPE') throw error
+        engine?.close()
+        process.exit(0)
+      })
+      if (!json && process.stdout.isTTY) console.error('Watching for messages. Press Ctrl+C to stop.')
+    }
     do {
       const change = v.follow && engine?.nextChange()
       let result = await invoke(provider, tool, input)
@@ -305,8 +317,8 @@ async function main() {
         await confirm(item)
         result = await provider.decide(item, true)
       }
-      if (!v.follow || result.messages.length) print(result)
-      if (!v.follow) return
+      if (!v.follow) return print(result)
+      if (result.messages.length && !print(result)) await once(process.stdout, 'drain')
       if (result.cursor !== null) input.after = result.cursor
       else await (change ?? sleep(1000))
     } while (true)

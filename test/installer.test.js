@@ -130,8 +130,15 @@ test('install leaves an unrelated freebubbles command and PATH setup alone', t =
   assert.equal(existsSync(join(f.home, '.zshrc')), false)
 })
 
+function installedEngine(f) {
+  const runtime = join(f.env.FREEBUBBLES_ENGINE, 'OpenBubbles')
+  mkdirSync(runtime, { recursive: true })
+  writeFileSync(join(runtime, '.archive-sha256'), 'a'.repeat(64))
+}
+
 test('Linux update refreshes the engine from the new release before publishing it', t => {
   const f = fixture(t)
+  installedEngine(f)
   f.publish(commit('a'))
   f.install()
   const first = f.current()
@@ -141,7 +148,7 @@ test('Linux update refreshes the engine from the new release before publishing i
   const second = f.current()
   assert.match(second, new RegExp(`^releases/${commit('b')}\\.`))
   const build = updated.log.match(/^build (.*) current=(.*) script=(.*)$/m)
-  assert.deepEqual(build.slice(1), ['--refresh ' + f.env.FREEBUBBLES_ENGINE, first, join(f.cli, second, 'engine/build.sh')])
+  assert.deepEqual(build.slice(1), [f.env.FREEBUBBLES_ENGINE, first, join(f.cli, second, 'engine/build.sh')])
 
   f.publish(commit('c'))
   assert.equal(f.update(['--update'], { FAKE_OS: 'Linux' }).status, 0)
@@ -150,6 +157,7 @@ test('Linux update refreshes the engine from the new release before publishing i
 
 test('failed engine refresh or npm ci keeps the installed release', t => {
   const f = fixture(t)
+  installedEngine(f)
   f.publish(commit('a'))
   f.install()
   const installed = f.current()
@@ -177,6 +185,7 @@ test('macOS update refreshes the CLI without building the engine', t => {
 
 test('check-update exits 10 without downloading when main is unchanged', t => {
   const f = fixture(t)
+  installedEngine(f)
   f.publish(commit('a'))
   f.install()
   const installed = f.current()
@@ -188,7 +197,18 @@ test('check-update exits 10 without downloading when main is unchanged', t => {
   f.publish(commit('b'))
   const changed = f.update(['--check-update'], { FAKE_OS: 'Linux' })
   assert.equal(changed.status, 0, changed.stderr)
-  assert.match(changed.log, /^build --refresh /m)
+  assert.ok(changed.log.includes(`build ${f.env.FREEBUBBLES_ENGINE} current=${installed} `))
+  assert.match(f.current(), new RegExp(`^releases/${commit('b')}\\.`))
+})
+
+test('an archive-only Linux upgrade does not install a live engine', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  f.install()
+  f.publish(commit('b'))
+  const changed = f.update(['--update'], { FAKE_OS: 'Linux' })
+  assert.equal(changed.status, 0, changed.stderr)
+  assert.doesNotMatch(changed.log, /^build /m)
   assert.match(f.current(), new RegExp(`^releases/${commit('b')}\\.`))
 })
 

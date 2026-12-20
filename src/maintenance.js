@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, release } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -99,6 +99,44 @@ WantedBy=default.target
 `
 }
 
+function receiverActive() {
+  return systemctl('show', service, '--property=ActiveState', '--value') === 'active'
+}
+
+function receiverInvocation() {
+  return systemctl('show', service, '--property=InvocationID', '--value')
+}
+
+function installReceiver(present) {
+  check(configured(), 'no_live_provider', 'Run freebubbles setup first.')
+  const previous = present ? readFileSync(join(units, service), 'utf8') : null
+  const body = receiver()
+  const changed = previous !== marker + body
+  const restart = changed && present && receiverActive()
+  const invocation = restart && receiverInvocation()
+  if (changed) writeUnit(service, body)
+  try {
+    if (changed) systemctl('daemon-reload')
+    if (restart) {
+      systemctl('enable', service)
+      systemctl('restart', service)
+      const next = receiverInvocation()
+      check(next && next !== invocation, 'service_not_restarted', 'The receiver did not restart. Check the user service and retry.')
+    } else {
+      systemctl('enable', '--now', service)
+    }
+    check(receiverActive(), 'service_inactive', 'The receiver is not active. Check the user service and retry.')
+  } catch (error) {
+    if (changed && present) {
+      writeUnit(service, previous.slice(marker.length))
+      systemctl('daemon-reload')
+      if (restart && (!receiverActive() || receiverInvocation() !== invocation)) systemctl('restart', service)
+    }
+    throw error
+  }
+  return { unit: service, enabled: true, ...(restart && { next: 'Reconnect any dependent watch or serve commands.' }) }
+}
+
 function unitsFor(name, enable) {
   systemctl('show', '--property=Version')
   const present = owned(name)
@@ -120,8 +158,7 @@ Persistent=true
 WantedBy=timers.target
 `)
   } else if (enable) {
-    check(configured(), 'no_live_provider', 'Run freebubbles setup first.')
-    writeUnit(service, receiver())
+    return installReceiver(present)
   } else {
     if (present) systemctl('disable', '--now', name)
     rmSync(join(units, name), { force: true })
@@ -139,7 +176,7 @@ export function manageService(action) {
   const installed = owned(service)
   return {
     installed,
-    active: installed && systemctl('show', service, '--property=ActiveState', '--value') === 'active',
+    active: installed && receiverActive(),
     auto_update: owned(timer) && systemctl('show', timer, '--property=ActiveState', '--value') === 'active'
   }
 }
@@ -154,12 +191,20 @@ export function update(options) {
   check(!scheduled || (managed && owned(timer)), 'auto_disabled', 'Enable automatic updates first.')
   check(managed || linux, 'unsupported_platform', 'Update the CLI with your package manager. The engine runs on Linux.')
   const restart = linux && owned(service)
+  const unit = restart ? readFileSync(join(units, service), 'utf8') : undefined
+  const setting = unit?.match(/^Environment=("FREEBUBBLES_ENGINE=.*")$/m)?.[1]
+  const custom = setting ? JSON.parse(setting).slice('FREEBUBBLES_ENGINE='.length).replaceAll('%%', '%') :
+    process.env.FREEBUBBLES_ENGINE
+  const dest = resolve(custom || join(home, '.freebubbles/engine'))
+  const engine = linux && Boolean(statSync(join(dest, 'OpenBubbles/.archive-sha256'), { throwIfNoEntry: false })?.isFile())
   const args = managed
     ? [join(root, 'install.sh'), scheduled ? '--check-update' : '--update']
-    : [join(root, 'engine/build.sh'), '--refresh', process.env.FREEBUBBLES_ENGINE || join(home, '.freebubbles/engine')]
-  const child = spawnSync('bash', args, { stdio: ['ignore', 2, 2] })
-  if (scheduled && child.status === 10) return { updated: false }
-  check(child.status === 0, 'update_failed', 'Update failed. Check network access and the installation directory.')
+    : [join(root, 'engine/build.sh'), dest]
+  if (managed || engine) {
+    const child = spawnSync('bash', args, { stdio: ['ignore', 2, 2], env: { ...process.env, FREEBUBBLES_ENGINE: dest } })
+    if (scheduled && child.status === 10) return { updated: false }
+    check(child.status === 0, 'update_failed', 'Update failed. Check network access and the installation directory.')
+  }
   if (restart && owned(service)) {
     const previous = readFileSync(join(units, service), 'utf8')
     const body = receiver(previous)
@@ -170,7 +215,7 @@ export function update(options) {
     systemctl('try-restart', service)
   }
   return {
-    updated: true, cli: managed, engine: linux,
+    updated: Boolean(managed || engine || restart), cli: managed, engine,
     next: managed ? 'Restart any foreground watch or serve commands.' : 'Use your package manager to update the CLI.'
   }
 }

@@ -6,10 +6,15 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
+adapter_sha=3fc5162bc33221cabc2aced002d6f73678e9d32173c8aa4c195b289985916b63
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
   exit 1
+}
+
+verify() {
+  [[ $(sha256sum < "$1") == "$2  -" ]] || die "SHA-256 mismatch for ${1##*/}."
 }
 
 fetch() {
@@ -21,7 +26,11 @@ const response = await fetch(process.argv[2])
 if (!response.ok || !response.url.startsWith('https:')) throw Error(`Download failed: ${response.status}`)
 await pipeline(response.body, createWriteStream(process.argv[3], { flags: 'wx' }))
 JS
-  [[ $(sha256sum < "$3") == "$2  -" ]] || die "SHA-256 mismatch for ${1##*/}."
+  verify "$3" "$2"
+}
+
+complete() {
+  [[ -f $1/lib/app/backend-jvm.jar && -x $1/lib/runtime/bin/java ]]
 }
 
 if [[ ${1:-} == --help ]]; then
@@ -50,12 +59,19 @@ dest=${1:-"$HOME/.freebubbles/engine"}
 mkdir -p -- "$dest"
 dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
-exec {lock}<"$dest"
-flock "$lock"
+exec 9<"$dest"
+flock 9
 work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
+replacing=false
+published=false
 cleanup() {
-  if [[ -d $work/previous && ! -e $dest/OpenBubbles ]]; then
-    mv -T -- "$work/previous" "$dest/OpenBubbles" || return
+  if $replacing && ! $published && [[ -f $work/daemon.jar ]]; then
+    if [[ ! -d $work/OpenBubbles && -d $dest/OpenBubbles ]]; then
+      mv -T -- "$dest/OpenBubbles" "$work/OpenBubbles" || return
+    fi
+    if [[ -d $work/previous ]]; then
+      mv -T -- "$work/previous" "$dest/OpenBubbles" || return
+    fi
   fi
   rm -rf -- "$work"
 }
@@ -63,12 +79,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if ! $compile; then
+  cp -- "$src/daemon.jar" "$work/daemon.jar"
+  verify "$work/daemon.jar" "$adapter_sha"
+fi
+
 ob=$dest/OpenBubbles
 if [[ -e $ob || -L $ob ]]; then
   [[ ! -L $ob && -f $ob/.archive-sha256 && $(<"$ob/.archive-sha256") =~ ^[0-9a-f]{64}$ ]] ||
     die "Existing engine files are not managed by this installer. Use a fresh destination."
 fi
-if $refresh || [[ ! -d $ob || $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
+if $refresh || ! complete "$ob" || [[ $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
   fetch "$ob_url" "$ob_sha" "$work/openbubbles.tar.gz"
   tar -xzf "$work/openbubbles.tar.gz" -C "$work" \
     --exclude='OpenBubbles/lib/app/javafx-web-*.jar' \
@@ -77,8 +98,7 @@ if $refresh || [[ ! -d $ob || $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
   ob=$work/OpenBubbles
   printf '%s\n' "$ob_sha" > "$ob/.archive-sha256"
 fi
-[[ -f $ob/lib/app/backend-jvm.jar && -x $ob/lib/runtime/bin/java ]] ||
-  die "Incomplete OpenBubbles install. Use a fresh destination."
+complete "$ob" || die 'The OpenBubbles archive is incomplete.'
 
 if $compile; then
   if [[ -z ${JAVA_HOME:-} ]]; then
@@ -101,27 +121,27 @@ if $compile; then
     -Xfriend-paths="$ob/lib/app/ui-jvm.jar" \
     -d "$work/daemon.jar" "$src"/*.kt
   [[ ! -d $work/kotlinc ]] || mv -T -- "$work/kotlinc" "$kt_home"
-else
-  cp -- "$src/daemon.jar" "$work/daemon.jar"
 fi
 
 if [[ -d $work/OpenBubbles ]]; then
+  replacing=true
   [[ ! -d $dest/OpenBubbles ]] || mv -T -- "$dest/OpenBubbles" "$work/previous"
   mv -T -- "$work/OpenBubbles" "$dest/OpenBubbles"
 fi
 cmp -s -- "$work/daemon.jar" "$dest/daemon.jar" ||
   mv -fT -- "$work/daemon.jar" "$dest/daemon.jar"
+published=true
 
 lib=$dest/OpenBubbles/lib
 archive=$lib/runtime/lib/server/classes.jsa
 if [[ ! -f $archive || $dest/daemon.jar -nt $archive ]]; then
   java=(timeout 30 "$lib/runtime/bin/java" -XX:+UseSerialGC -cp "$dest/daemon.jar:$lib/app/*")
-  mkdir "$work/empty"
-  if "${java[@]}" -Xshare:off -XX:DumpLoadedClassList="$work/classes" -Djna.library.path="$lib/app/resources" \
+  if mkdir "$work/empty" &&
+     "${java[@]}" -Xshare:off -XX:DumpLoadedClassList="$work/classes" -Djna.library.path="$lib/app/resources" \
         DaemonKt "$work/empty" "$work/lock" </dev/null >/dev/null 2>&1 &&
      "${java[@]}" -Xshare:dump -XX:SharedClassListFile="$work/classes" -XX:SharedArchiveFile="$work/classes.jsa" \
         >/dev/null 2>&1; then
-    mv -fT -- "$work/classes.jsa" "$archive"
+    mv -fT -- "$work/classes.jsa" "$archive" || true
   fi
 fi
 printf '%s\n' "$dest/daemon.jar"

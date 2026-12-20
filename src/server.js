@@ -40,6 +40,10 @@ export function createServer(provider, oauthOrigin = false, write = false, canWr
       check(!tool.write || canWrite, 'insufficient_scope', 'Proposals require messages:write.')
       result = await invoke(provider, tool, params.arguments ?? {})
       if (tool.name === 'get_status') result.writable = canWrite
+      if (tool.name === 'get_request') {
+        const { mode, id, state, expires } = result
+        result = { mode, id, state, expires }
+      }
       if (provider.mode === 'live') {
         delete result.handles
         if (result.action) {

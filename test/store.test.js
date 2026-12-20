@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { append } from '../src/data.js'
+import { openProvider } from '../src/provider.js'
+import { isolate } from './support.js'
+
+function archive(t) {
+  isolate(t)
+  const store = openProvider('offline')
+  t.after(() => store.db.close())
+  append(store.db, {
+    chats: ['z', 'b', 'a', 'c'].map(id => ({ id, title: id, members: [] })),
+    messages: [
+      ['c', '2026-01-01T00:00:00.000000001Z'],
+      ['a', '2026-02-01T00:00:00Z'],
+      ['c', '2026-01-01T00:00:00Z'],
+      ['c', '2026-01-01T01:00:00+01:00'],
+      ['c', null],
+      ['c', '2025-12-31T23:59:59.999999999Z']
+    ].map(([chat, time], i) => ({ id: String(i), sender: 'peer', chat, time, text: 'a%_' }))
+  })
+  return store
+}
+
+test('history and literal search page by instant, including ties and missing dates, without changing watch', t => {
+  const store = archive(t)
+  function pages(filter) {
+    const seq = []
+    let before
+    do {
+      const page = store.messages({ ...filter, before, limit: 2 })
+      seq.push(...page.messages.map(m => m.seq))
+      before = page.cursor
+      assert.ok(seq.length <= 6)
+    } while (before)
+    return seq
+  }
+  assert.deepEqual(pages({ chat: 'c' }), [1, 4, 3, 6, 5])
+  assert.deepEqual(pages({ query: 'A%_' }), [2, 1, 4, 3, 6, 5])
+  assert.deepEqual(pages({ query: '_', chat: 'c' }), [1, 4, 3, 6, 5])
+  assert.deepEqual(store.messages({ before: 999, limit: 2 }).messages.map(m => m.seq), [2, 1])
+  assert.deepEqual(store.messages({ after: 2, limit: 5 }).messages.map(m => m.seq), [3, 4, 5, 6])
+})
+
+function explain(t, store, query) {
+  const prepare = store.db.prepare.bind(store.db)
+  let statement
+  t.mock.method(store.db, 'prepare', sql => statement = prepare(sql))
+  const result = query()
+  return { result, plan: prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`).all().map(r => r.detail).join('\n'),
+    opcodes: prepare(`EXPLAIN ${statement.sourceSQL}`).all().map(r => r.opcode) }
+}
+
+for (const [command, args] of [['history', {}], ['watch', { after: 1 }]]) {
+  test(`${command} seeks to the requested chat instead of scanning unrelated rows`, t => {
+    const store = archive(t)
+    const { plan, result } = explain(t, store, () => store.messages({ chat: 'a', limit: 10, ...args }))
+    assert.deepEqual(result.messages.map(m => m.seq), [2])
+    assert.match(plan, /SEARCH m USING INDEX .*chat=\?/)
+    assert.doesNotMatch(plan, /TEMP B-TREE/)
+  })
+}
+
+test('chat pagination counts the selected page and keeps empty chats in ID order', t => {
+  const store = archive(t)
+  const { plan, result } = explain(t, store, () => store.listChats({ limit: 3, offset: 1 }))
+  assert.deepEqual(result.chats.map(c => [c.id, c.messages, c.last_seq]), [['a', 1, 2], ['b', 0, null], ['z', 0, null]])
+  assert.doesNotMatch(plan, /LEFT-JOIN|SCAN messages/)
+  assert.match(plan, /SEARCH .* USING COVERING INDEX .*chat=\?/)
+})
+
+test('status uses a fast count for each table and a sequence lookup', t => {
+  const store = archive(t)
+  const { opcodes, result } = explain(t, store, () => store.status())
+  assert.deepEqual(result, { live: false, writable: false, chats: 4, contacts: 0, messages: 6, cursor: 6 })
+  assert.equal(opcodes.filter(op => op === 'Count').length, 3)
+})
+
+test('a second local reader sees committed rows during an exclusive write', t => {
+  const store = archive(t)
+  if (process.versions.sqlite.localeCompare('3.51.3', 'en', { numeric: true }) < 0) {
+    assert.equal(store.db.prepare('PRAGMA journal_mode').get().journal_mode, 'delete')
+    return
+  }
+  const other = openProvider('offline')
+  t.after(() => other.db.close())
+  other.db.exec('PRAGMA busy_timeout=0')
+  store.db.exec('BEGIN EXCLUSIVE; DELETE FROM messages')
+  assert.equal(other.status().messages, 6)
+  store.db.exec('COMMIT')
+  assert.equal(other.status().messages, 0)
+})
