@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -61,6 +61,39 @@ test('snapshot preserves nanoseconds without rounding, including before the Appl
   assert.equal(times.nano, '2026-01-01T00:00:00.123456789Z')
   assert.equal(times.before, '2000-12-31T23:26:40.000000001Z')
   assert.equal(times.legacy, '2001-01-01T00:01:40Z')
+})
+
+test('a single snapshot message can belong to two chats without doubling on reimport', t => {
+  const { add, cli, load } = sample(t)
+  add('shared', null, 'fixture')
+  const db = new DatabaseSync(join(process.env.FREEBUBBLES_HOME, 'chat.db'))
+  db.exec(`INSERT INTO chat VALUES ('other','Other','other');
+           INSERT INTO chat_message_join VALUES (2,1)`)
+  db.close()
+  assert.equal(load().inserted, 2)
+  assert.equal(load().inserted, 0)
+  for (const chat of ['sample', 'other']) {
+    const messages = cli('history', '--chat', chat).messages
+    assert.deepEqual(messages.map(m => m.id), ['shared'])
+  }
+})
+
+test('snapshot import preserves existing cursors in a pre-0.5.1 offline store', t => {
+  const { add, cli, load } = sample(t)
+  const dir = join(process.env.FREEBUBBLES_HOME, 'offline')
+  mkdirSync(dir, { mode: 0o700 })
+  const previous = new DatabaseSync(join(dir, 'store.sqlite'))
+  previous.exec(`CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
+    CREATE TABLE messages (seq INTEGER PRIMARY KEY, id TEXT UNIQUE, chat TEXT REFERENCES chats(id),
+      sender TEXT, time TEXT, text TEXT, reply_to TEXT, files TEXT, reaction TEXT);
+    INSERT INTO chats VALUES ('other','Other','[]');
+    INSERT INTO messages VALUES (42,'shared','other','me',NULL,NULL,NULL,'[]',NULL)`)
+  previous.close()
+  add('shared', null, 'fixture')
+  assert.equal(load().inserted, 1)
+  assert.equal(cli('watch', '--after', '42').cursor, 43)
+  assert.equal(cli('history', '--chat', 'other').cursor, 42)
+  assert.equal(load().inserted, 0)
 })
 
 test('snapshot decodes length-prefixed body text without scanning unrelated bytes or replacing plain text', async t => {

@@ -262,6 +262,29 @@ test('private repo without GitHub CLI access fails closed', t => {
   assert.deepEqual(readdirSync(f.cli).sort(), ['releases'])
 })
 
+test('download failures do not claim the public repository is private or return a second SHA error', t => {
+  const f = fixture(t)
+  const failed = f.run([], { FAKE_GH_LOGGED_OUT: '1' })
+  assert.equal(failed.status, 1)
+  assert.doesNotMatch(failed.stderr, /it is private|invalid commit/i)
+  assert.match(failed.stderr, /404/)
+})
+
+test('a missing downloader is diagnosed before attempting a download', t => {
+  const f = fixture(t)
+  const path = join(f.home, 'tools')
+  mkdirSync(path)
+  for (const name of ['bash', 'tar', 'mkdir', 'rm']) {
+    symlinkSync(existsSync('/bin/' + name) ? '/bin/' + name : '/usr/bin/' + name, join(path, name))
+  }
+  symlinkSync(process.execPath, join(path, 'node'))
+  symlinkSync(join(f.env.FAKE_ROOT, 'fake/npm'), join(path, 'npm'))
+  const failed = f.run([], { PATH: path })
+  assert.equal(failed.status, 1)
+  assert.match(failed.stderr, /install curl/i)
+  assert.doesNotMatch(failed.stderr, /private/i)
+})
+
 test('piped install without SHELL still installs and adds one PATH line', t => {
   const f = fixture(t)
   f.publish(commit('a'))

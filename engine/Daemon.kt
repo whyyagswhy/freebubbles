@@ -22,6 +22,9 @@ private fun emit(vararg fields: Pair<String, Any?>) {
     protocol.flush()
 }
 
+internal fun ConversationData.isGroupChat(): Boolean =
+    participants.distinct().size > 2 || !cvName.isNullOrBlank()
+
 private class Session(
     val handle: SharedPushStateHandle,
     val handles: List<String>
@@ -51,6 +54,7 @@ private class Session(
         emit("event" to "message", "id" to instance.id, "members" to members,
             "sender" to if (sender in handles) "me" else sender, "time" to time.toString(),
             "text" to text, "title" to instance.conversation?.cvName,
+            "isGroup" to (instance.conversation?.isGroupChat() == true),
             "conversation" to instance.conversation?.senderGuid)
     }
 

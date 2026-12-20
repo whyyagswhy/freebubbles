@@ -1,10 +1,66 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { cli, isolate } from './support.js'
+
+test('version and doctor report the package version and optional installed revision', t => {
+  const home = isolate(t)
+  const { version } = JSON.parse(readFileSync('package.json'))
+  const run = (...args) => spawnSync('bin/freebubbles', args, { encoding: 'utf8' }).stdout.trim()
+  assert.equal(run('--version'), `freebubbles ${version}`)
+  assert.equal(cli('version').version, version)
+  assert.equal(cli('doctor').version, version)
+  for (const path of ['bin', 'src', 'package.json']) cpSync(path, join(home, path), { recursive: true })
+  const revision = 'd'.repeat(40)
+  writeFileSync(join(home, '.freebubbles-commit'), revision + '\n')
+  const installed = spawnSync(process.execPath, [join(home, 'bin/freebubbles'), '--version', '--json'], { encoding: 'utf8' })
+  assert.equal(JSON.parse(installed.stdout).commit, revision)
+})
+
+test('help explains history imports, watch cursors and direct sends', () => {
+  const help = spawnSync('bin/freebubbles', ['--help'], { encoding: 'utf8' }).stdout
+  assert.match(help, /setup .*--history .*--no-history/)
+  assert.match(help, /watch --after N/)
+  assert.match(help, /watch --follow/)
+  assert.match(help, /send --address .*Live only/i)
+})
+
+test('old Node gets a usable download link', () => {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process.versions, 'node', { value: '24.12.0' })
+    process.argv = ['node', 'bin/freebubbles', '--json', 'doctor']
+    await import('./bin/freebubbles')
+  `], { encoding: 'utf8' })
+  assert.match(JSON.parse(child.stdout).error.message, /https:\/\/nodejs\.org\//)
+})
+
+test('plain output preserves readable Unicode and escapes terminal controls', t => {
+  const home = isolate(t)
+  const path = join(home, 'data.json')
+  const visible = 'Été 你好 👩‍💻'
+  writeFileSync(path, JSON.stringify({ chats: [{ id: 'a', title: visible + '\u009b\u202e\u2028.', members: [] }], messages: [] }))
+  assert.equal(cli('import', path).chats, 1)
+  const result = spawnSync('bin/freebubbles', ['chats'], { encoding: 'utf8' })
+  assert.ok(result.stdout.includes(visible))
+  assert.match(result.stdout, /\\u009b\\u202e\\u2028/)
+  assert.equal(JSON.parse(result.stdout).chats[0].title, cli('chats').chats[0].title)
+})
+
+test('client preview and serve agree about callbacks, and config never overwrites a file', t => {
+  const home = isolate(t)
+  const args = ['--mode', 'demo', '--origin', 'https://demo.invalid', '--callback', 'http://client.invalid/callback']
+  assert.equal(cli('client-config', ...args).error?.code, 'invalid_callback')
+  assert.equal(cli('serve', ...args).error.code, 'invalid_callback')
+  const file = join(home, 'existing')
+  writeFileSync(file, 'keep')
+  const error = cli('client-config', '--output', file).error
+  assert.equal(error.code, 'file_exists')
+  assert.match(error.message, /overwrite/)
+  assert.equal(readFileSync(file, 'utf8'), 'keep')
+})
 
 test('rejects unsupported Node before loading the CLI', t => {
   const home = isolate(t)

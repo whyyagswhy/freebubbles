@@ -2,15 +2,19 @@ import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
   'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state']
-const flags = ['json', 'help', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
+const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
   'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
   member: { type: 'string', multiple: true }
 }
 const args = process.argv.slice(2)
@@ -24,9 +28,16 @@ function print(value) {
 }
 
 function printable(line) {
-  return line.replace(/[\u007f-\uffff]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
+  return line.replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
+    ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
 }
 
+function versionInfo() {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
+  const file = new URL('../.freebubbles-commit', import.meta.url)
+  const commit = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+  return /^[a-f0-9]{40}$/.test(commit) ? { version, commit } : { version }
+}
 
 async function askLine(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -58,12 +69,41 @@ async function askHidden(question) {
   })
 }
 
+async function enroll(client, activation) {
+  const { check } = await import('./data.js')
+  const email = await askLine('Apple ID email: ')
+  const password = await askHidden('Apple ID password (hidden): ')
+  let result = await client.enroll(activation, email, password)
+  while (result?.state === 'needs_code' || result?.state === 'needs_sms_code') {
+    const source = result.state === 'needs_sms_code' ? 'SMS' : 'your Apple devices'
+    result = await client.enrollCode(await askHidden(`6-digit code from ${source} (hidden): `))
+  }
+  const sms = 'Apple requires SMS verification. Check your trusted numbers and sign-in options at account.apple.com, then run freebubbles setup again.'
+  const states = {
+    invalid_code: 'That activation code was not accepted. Run freebubbles setup --hardware-only on a Mac.',
+    auth_error: 'Apple did not accept that Apple ID and password. Run freebubbles setup again.',
+    bad_code: 'That code was not accepted. Run freebubbles setup again to request a new one.',
+    needs_sms: sms,
+    needs_2fa: sms,
+    needs_extra: 'Complete the required step at account.apple.com, then run freebubbles setup again.',
+    register_error: 'Sign-in worked but registering with iMessage failed. Try again in a minute.',
+    session_error: 'Sign-in worked but the messaging session could not start. Try again in a minute.',
+    icloud_error: 'Could not connect to iCloud. Check your network and try freebubbles setup again.',
+    engine_error: 'The messaging engine could not start. Check network access and run freebubbles setup again.',
+    not_enrolling: 'The sign-in session ended. Run freebubbles setup again.',
+    needs_support: 'Apple needs attention on this account at account.apple.com. Then run freebubbles setup again.'
+  }
+  check(result?.state === 'done', 'enroll_failed', states[result?.state] ?? 'Sign-in did not finish. Run freebubbles setup again.')
+}
+
 function help() {
   console.log(`freebubbles [--mode offline|demo|live] [--json] COMMAND
+  --version              Print the installed version and commit when available
   demo                   Try a fictional chat without a Mac or account
   doctor [--origin HTTPS_ORIGIN --port 7332] | status | handles
-  setup [--state PATH] [--contacts | --no-contacts]  Mac-free live iMessage on Linux x64 or ARM64
-  setup --hardware-only                              Run on any Mac once: print the activation code
+  setup [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
+                         Sign in on Linux x64 or ARM64 after the one-time Mac step
+  setup --hardware-only  Run privately on a Mac to print its activation code
   service install | uninstall | status              Linux systemd user service
   update [--auto | --no-auto]                      Refresh or manage the daily check
   setup --mode demo|offline --origin HTTPS_ORIGIN [--until ISO_TIME]   Prepare owner review only
@@ -76,7 +116,8 @@ function help() {
   chats | contacts [--query TEXT]                    [--offset N] [--limit N]
   history --chat ID                                [--before N] [--limit N]
   search --query TEXT [--chat ID]                  [--before N] [--limit N]
-  watch [--after N] [--chat ID] [--follow]         [--limit N]
+  watch --after N [--chat ID] [--limit N]
+  watch --follow [--after N] [--chat ID] [--limit N]
   serve [--port 7331] [--allow-write]               Loopback only by default
   --mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
   tunnel [--port 7332]                              Print proxy commands only. Never starts a tunnel.
@@ -89,7 +130,8 @@ Demo simulates. Live sends only after owner approval. Use --request-id ID for re
   group --title TEXT --member HANDLE --member HANDLE   Demo only
   chat --chat ID                                    Live only
   direct --address HANDLE --text TEXT                 Live only
-  send (--chat ID | --address HANDLE) --text TEXT
+  send --chat ID --text TEXT
+  send --address HANDLE --text TEXT                   Live only
 Demo only:
   reply --chat ID --target MESSAGE --text TEXT
   tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question
@@ -116,6 +158,10 @@ async function confirm(details) {
 
 async function main() {
   const { values: v, positionals: [command, ...rest], tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true })
+  if (v.version || command === 'version') {
+    const info = versionInfo()
+    return console.log(json ? JSON.stringify(info) : ['freebubbles', info.version, info.commit].filter(Boolean).join(' '))
+  }
   if (v.help || !command || command === 'help') return help()
   if (command === 'review' || (command === 'setup' && (v.origin || v.mode === 'demo' || v.mode === 'offline'))) {
     const { runReview } = await import('./review.mjs')
@@ -159,120 +205,67 @@ async function main() {
     expect(0, ['state', 'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only'])
     check(mode === 'live' && !(v.history && v['no-history']) && !(v.contacts && v['no-contacts']),
       'usage', 'Choose one setting for each import.')
-    const { existsSync } = await import('node:fs')
-    const { join } = await import('node:path')
-    const { readMacHardware } = await import('./mac-hardware.mjs')
-    const readHardware = () => {
-      let line
-      try {
-        line = readMacHardware()
-      } catch {
-        line = null
-      }
-      check(typeof line === 'string' && /^[A-Za-z0-9+/=_-]+$/.test(line) &&
-        Buffer.from(line, 'base64').subarray(0, 4).toString('ascii') === 'OABS',
-      'hardware_failed', 'Could not read this Mac hardware. Use a real Mac, not a VM. If Python 3 is missing, run xcode-select --install and try again.')
-      return line
-    }
     if (v['hardware-only']) {
+      expect(0, ['hardware-only'])
       check(process.platform === 'darwin', 'unsupported_platform', 'Run setup --hardware-only on a Mac once to get your activation code.')
-      const code = readHardware()
-      if (json) return print({ code })
-      console.log(code)
-      return
+      const { readMacHardware } = await import('./mac-hardware.mjs')
+      let code
+      try { code = readMacHardware() } catch {}
+      check(typeof code === 'string' && /^[A-Za-z0-9+/=_-]+$/.test(code) &&
+        Buffer.from(code, 'base64').subarray(0, 4).toString('ascii') === 'OABS',
+      'hardware_failed', 'Could not read this Mac hardware. Use a real Mac, not a VM. If Python 3 is missing, run xcode-select --install and try again.')
+      return json ? print({ code }) : console.log(code)
     }
-    const macCommand = 'npx --yes --ignore-scripts git+https://github.com/whyyagswhy/freebubbles.git setup'
     const path = v.state ?? sessionPath()
-    const darwin = process.platform === 'darwin'
     const signedIn = existsSync(join(path, 'account.plist'))
-    let activation = ''
+    const macStep = 'In a private terminal on the Mac, run freebubbles setup --hardware-only.'
+    if (process.platform === 'darwin' && !signedIn) {
+      return print({ next: macStep + ' Then run freebubbles setup on Linux.' })
+    }
+    const interactive = process.stdin.isTTY && !json
+    check(signedIn || interactive, 'usage', 'Run freebubbles setup in a terminal to answer the sign-in questions.')
+    let activation
     let contacts = v.contacts
     let history = v.history
-    const interactive = process.stdin.isTTY && !json
-    let enrolled = false
-    if (!signedIn && darwin) {
-      activation = readHardware()
-      console.log(`\nActivation code for your Linux machine:\n\n  ${activation}\n`)
-      console.log(`On Linux, run:\n\n  ${macCommand}\n`)
-      if (!interactive) {
-        if (json) return print({ code: activation, next: 'Run setup on your Linux machine and paste this activation code.' })
-        return
+    if (interactive) {
+      if (!signedIn) {
+        console.log('\nInstall freebubbles on the Mac first: https://github.com/whyyagswhy/freebubbles#start-on-mac')
+        console.log(macStep + ' Copy the code privately and paste it here.\n')
       }
-      console.log('You can continue setup on this Mac now by pressing Enter, or copy the code and stop here with Ctrl+C.')
-    }
-    if (!signedIn && !darwin) {
-      check(interactive, 'usage', 'Run freebubbles setup in a terminal to answer the sign-in questions.')
-      console.log('\nWelcome to freebubbles.\nYou need one Mac, once, to create an activation code. Everything else happens here.\n')
-      console.log('On any Mac, run this one command and copy the code it prints:\n\n  ' + macCommand + '\n')
       const rl = createInterface({ input: process.stdin, output: process.stdout })
       try {
-        activation = (await rl.question('Paste the activation code from your Mac: ')).trim()
-        check(activation, 'usage', 'An activation code is required. Run setup on a Mac to get one: ' + macCommand)
-        if (!contacts && !v['no-contacts']) contacts = /^(y|yes)$/i.test((await rl.question('Import names and addresses from iCloud Contacts? [y/N] ')).trim())
-        if (history === undefined && !v['no-history']) history = /^(y|yes)$/i.test((await rl.question('Import your old iMessage history from iCloud? [y/N] ')).trim())
-      } finally { rl.close() }
-      enrolled = true
-    } else if (interactive) {
-      const rl = createInterface({ input: process.stdin, output: process.stdout })
-      try {
-        if (!signedIn && darwin) {
-          const given = (await rl.question('Activation code [press Enter to use the code above]: ')).trim()
-          if (given) activation = given
+        if (!signedIn) {
+          activation = (await rl.question('Paste the activation code from your Mac: ')).trim()
+          check(activation, 'usage', macStep)
         }
-        if (!contacts && !v['no-contacts']) contacts = /^(y|yes)$/i.test((await rl.question('Import names and addresses from iCloud Contacts? [y/N] ')).trim())
-        if (history === undefined && !v['no-history']) history = /^(y|yes)$/i.test((await rl.question('Import your old iMessage history from iCloud? [y/N] ')).trim())
+        const yes = async prompt => /^(y|yes)$/i.test((await rl.question(prompt)).trim())
+        if (!contacts && !v['no-contacts']) contacts = await yes('Import names and addresses from iCloud Contacts? [y/N] ')
+        if (!history && !v['no-history']) history = await yes('Import your old iMessage history from iCloud? [y/N] ')
       } finally { rl.close() }
-      enrolled = darwin
     }
-    if (enrolled) {
-      const { mkdirSync } = await import('node:fs')
-      mkdirSync(path, { recursive: true, mode: 0o700 })
-    }
-    const state = await install(path, { allowEmpty: enrolled })
+    if (!signedIn) mkdirSync(path, { recursive: true, mode: 0o700 })
+    const state = await install(path, { allowEmpty: !signedIn })
     const live = new OpenBubbles()
     engine = live.engine
-    if (enrolled) {
-      const email = await askLine('Apple ID email: ')
-      const password = await askHidden('Apple ID password (hidden): ')
-      await engine.start(state, () => {}, { allowEmpty: true })
-      let result = await engine.enroll(activation, email, password)
-      while (result?.state === 'needs_code' || result?.state === 'needs_sms_code') {
-        const code = await askHidden('6-digit code from your Apple devices (hidden): ')
-        result = await engine.enrollCode(code)
-      }
-      const states = {
-        invalid_code: 'That activation code was not accepted. Get a fresh one from setup --hardware-only on a Mac.',
-        auth_error: 'Apple did not accept that Apple ID and password. Run setup again.',
-        bad_code: 'That code was not accepted. Run setup again to request a new one.',
-        needs_sms: 'Apple wants an SMS verification code. Approve the sign-in on your iPhone or add a trusted number, then run setup again.',
-        needs_extra: 'Apple needs another step in the account.apple.com website, then run setup again.',
-        register_error: 'Sign-in worked but registering with iMessage failed. Try again in a minute.',
-        session_error: 'Sign-in worked but the messaging session could not start. Try again in a minute.',
-        needs_support: 'Apple needs attention on this account at account.apple.com. Then run setup again.'
-      }
-      check(result?.state === 'done', 'enroll_failed', states[result?.state] ?? 'Sign-in did not finish. Run setup again.')
-      await live.connect(state)
-      saveSession(state)
-      const imported_contacts = contacts ? await live.syncContacts() : 0
-      const imported = history ? await live.syncHistory() : {}
-      return print({ ...live.status(), imported_contacts, ...imported, next: 'Use freebubbles service install to keep it running in the background, or freebubbles watch --follow.' })
-    }
-    await live.connect(state)
+    await live.connect(state, signedIn ? undefined : client => enroll(client, activation))
     saveSession(state)
     const imported_contacts = contacts ? await live.syncContacts() : 0
     const imported = history ? await live.syncHistory() : {}
-    return print({ ...live.status(), imported_contacts, ...imported, next: 'Use watch --follow or serve to keep receiving messages.' })
+    return print({ ...live.status(), imported_contacts, ...imported,
+      next: 'Use freebubbles service install to keep receiving messages, or freebubbles watch --follow.' })
   }
   const provider = openProvider(mode)
   const db = provider.db
-  if (provider.engine && !['client-config', 'probe', 'grants', 'revoke'].includes(command)) {
-    engine = provider.engine
+  engine = provider.engine
+  async function connect() {
+    if (!engine) return
     await provider.connect()
-    if (command === 'serve' || (command === 'watch' && v.follow)) await engine.share(provider.handles)
+    if (v.follow || command === 'serve') await engine.share(provider.handles)
   }
   if (command === 'handles') {
     expect(0)
     check(engine, 'unsupported_action', 'Run setup for OpenBubbles first.')
+    await connect()
     return print(await engine.call('handles'))
   }
   const direct = command === 'send' && v.address !== undefined
@@ -295,8 +288,15 @@ async function main() {
       input[name] = ['limit', 'offset', 'before', 'after'].includes(key) ? Number(v[key]) : v[key]
     }
     expect(0, fields)
-    if (command === 'watch' && v.follow && input.after === undefined) input.after = (await provider.status()).cursor
+    const tail = command === 'watch' && v.follow && input.after === undefined
+    if (tail) input.after = 0
     if (tool.write) input.request_id ??= randomUUID()
+    if (engine && command !== 'request') {
+      check(!tool.mode || tool.mode === mode, 'unsupported_action', `Use ${tool.mode} mode for this command.`)
+      tool.schema.parse(input)
+      await connect()
+    }
+    if (tail) input.after = (await provider.status()).cursor
     do {
       const change = v.follow && engine?.nextChange()
       let result = await invoke(provider, tool, input)
@@ -317,9 +317,10 @@ async function main() {
     const { remoteStatus } = await import('./tunnel.js')
     const database = db.prepare('PRAGMA quick_check(1)').get().quick_check
     check(database === 'ok', 'database_check_failed', 'The local store failed SQLite quick_check. Preserve it and check your backups.')
-    return print({ ...await provider.status(), node: process.version, platform: process.platform,
-      arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database,
-      remote: await remoteStatus(v.origin, v.port),
+    const remote = await remoteStatus(v.origin, v.port)
+    await connect()
+    return print({ ...versionInfo(), ...await provider.status(), node: process.version, platform: process.platform,
+      arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database, remote,
       next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or watch --follow.' : 'Use import, import-db or chats.' })
   }
   const imports = new Map([
@@ -341,6 +342,7 @@ async function main() {
     const item = provider.proposal(rest[0])
     check(item.state === 'pending', 'not_pending', 'Request expired or already reviewed.')
     await confirm({ ...item, decision: command })
+    if (command === 'approve') await connect()
     return print(await provider.decide(item, command === 'approve'))
   }
   if (command === 'grants' || command === 'revoke') {
@@ -357,8 +359,7 @@ async function main() {
   expect(0, ['port', 'allow-write', ...(command === 'probe' ? ['modern'] :
     ['origin', 'callback', 'chatgpt', 'api-key', command === 'serve' ? 'json-only' : 'output'])])
   const { runNetwork } = await import('./server.js')
-  await runNetwork(command, provider, v, print)
-  if (command === 'serve') engine = undefined
+  await runNetwork(command, provider, v, print, connect)
 }
 
 main().catch(async error => {

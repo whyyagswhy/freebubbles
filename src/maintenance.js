@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, release } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { check } from './data.js'
 import { configured } from './engine.js'
@@ -15,7 +15,7 @@ const home = homedir()
 const current = join(home, '.freebubbles/cli/current')
 const root = fileURLToPath(new URL('..', import.meta.url))
 const managed = existsSync(current) && realpathSync(current) === realpathSync(root)
-const units = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'systemd/user')
+const units = resolve(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'systemd/user')
 const service = 'freebubbles.service'
 const timer = 'freebubbles-update.timer'
 const updater = 'freebubbles-update.service'
@@ -50,18 +50,53 @@ function quote(value) {
   return JSON.stringify(value.replaceAll('%', '%%'))
 }
 
-function command(args) {
-  const environment = { PATH: `${dirname(process.execPath)}:${home}/.local/bin:/usr/local/bin:/usr/bin:/bin` }
-  for (const key of ['FREEBUBBLES_HOME', 'FREEBUBBLES_ENGINE', 'XDG_CONFIG_HOME']) {
-    if (process.env[key]) environment[key] = process.env[key]
+function executablePaths() {
+  const target = join(root, 'bin/freebubbles')
+  const entry = resolve(process.argv[1])
+  const cli = managed ? join(current, 'bin/freebubbles') :
+    realpathSync(entry) === realpathSync(target) ? entry : target
+  const bin = process.env.PATH?.split(delimiter).find(dir => {
+    if (!isAbsolute(dir)) return false
+    try { return realpathSync(join(dir, 'node')) === process.execPath } catch { return false }
+  }) ?? dirname(process.execPath)
+  const nvm = process.env.NVM_DIR && resolve(process.env.NVM_DIR)
+  const path = `${home}/.local/bin:/usr/local/bin:/usr/bin:/bin`
+  if (nvm && bin.startsWith(join(nvm, 'versions/node') + '/') && existsSync(join(nvm, 'nvm-exec'))) {
+    const executable = dirname(cli) === bin ? ['freebubbles'] : ['node', cli]
+    return { environment: { PATH: path, NVM_DIR: nvm, NODE_VERSION: 'default' },
+      argv: [join(nvm, 'nvm-exec'), ...executable] }
   }
-  const cli = join(managed ? current : root, 'bin/freebubbles')
+  return { environment: { PATH: `${bin}:${path}` }, argv: [join(bin, 'node'), cli] }
+}
+
+function command(args, previous) {
+  const { environment, argv } = executablePaths()
+  const lines = Object.entries(environment).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`)
+  if (previous) {
+    lines.push(...previous.split('\n').filter(line => /^Environment="(FREEBUBBLES_HOME|FREEBUBBLES_ENGINE|XDG_CONFIG_HOME)=/.test(line)))
+  } else {
+    for (const key of ['FREEBUBBLES_HOME', 'FREEBUBBLES_ENGINE', 'XDG_CONFIG_HOME']) {
+      if (process.env[key]) lines.push(`Environment=${quote(`${key}=${resolve(process.env[key])}`)}`)
+    }
+  }
   return `[Service]
-${Object.entries(environment).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`).join('\n')}
-ExecStart=:${quote(process.execPath)} ${quote(cli)} ${args}
+${lines.join('\n')}
+ExecStart=:${argv.map(quote).join(' ')} ${args}
 UMask=0077
 StandardOutput=null
 StandardError=null`
+}
+
+function receiver(previous) {
+  return `Description=Receive live messages with freebubbles
+StartLimitIntervalSec=300
+StartLimitBurst=5
+${command('--mode live watch --follow --json', previous)}
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target
+`
 }
 
 function unitsFor(name, enable) {
@@ -86,13 +121,7 @@ WantedBy=timers.target
 `)
   } else if (enable) {
     check(configured(), 'no_live_provider', 'Run freebubbles setup first.')
-    writeUnit(service, `Description=Receive live messages with freebubbles
-${command('--mode live watch --follow --json')}
-Restart=always
-RestartSec=10
-[Install]
-WantedBy=default.target
-`)
+    writeUnit(service, receiver())
   } else {
     if (present) systemctl('disable', '--now', name)
     rmSync(join(units, name), { force: true })
@@ -131,7 +160,15 @@ export function update(options) {
   const child = spawnSync('bash', args, { stdio: ['ignore', 2, 2] })
   if (scheduled && child.status === 10) return { updated: false }
   check(child.status === 0, 'update_failed', 'Update failed. Check network access and the installation directory.')
-  if (restart) systemctl('try-restart', service)
+  if (restart && owned(service)) {
+    const previous = readFileSync(join(units, service), 'utf8')
+    const body = receiver(previous)
+    if (previous !== marker + body) {
+      writeUnit(service, body)
+      systemctl('daemon-reload')
+    }
+    systemctl('try-restart', service)
+  }
   return {
     updated: true, cli: managed, engine: linux,
     next: managed ? 'Restart any foreground watch or serve commands.' : 'Use your package manager to update the CLI.'
