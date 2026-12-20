@@ -31,13 +31,16 @@ function registerClient(ctx) {
   return randomUUID()
 }
 
+export function validateCallback(callback) {
+  if (callback === undefined) return
+  const redirect = URL.parse(callback)
+  check(redirect?.protocol === 'https:' && !redirect.hash && !redirect.username && !redirect.password,
+    'invalid_callback', 'Use the exact HTTPS callback from your client.')
+}
+
 export function mountOAuth(app, provider, origin, callback, write, chatgpt) {
+  validateCallback(callback)
   const dynamic = callback === undefined
-  if (!dynamic) {
-    const redirect = URL.parse(callback)
-    check(redirect?.protocol === 'https:' && !redirect.hash && !redirect.username && !redirect.password,
-      'invalid_callback', 'Use the exact HTTPS callback from your client.')
-  }
   const resource = origin + '/mcp'
   const supported = write ? [readScope, writeScope] : [readScope]
   const { db, mode } = provider

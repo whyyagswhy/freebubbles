@@ -34,21 +34,15 @@ use_gh() {
   command -v gh >/dev/null 2>&1 && gh auth status --hostname github.com >/dev/null 2>&1
 }
 
-private_hint() {
-  if command -v gh >/dev/null 2>&1; then
-    die "Cannot read $repo. It is private: run 'gh auth login' with an account that has access, then retry."
-  fi
-  die "Cannot read $repo. It is private: install the GitHub CLI (https://cli.github.com), run 'gh auth login', then retry."
-}
-
 github() {
   local path=$1 accept=$2
   if $gh; then
-    gh api --hostname github.com -H "Accept: $accept" "$path" || private_hint
+    gh api --hostname github.com -H "Accept: $accept" "$path" ||
+      die "GitHub request failed. Check the error above, network access and GitHub rate limits."
   else
     curl -q --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
       -H "Accept: $accept" -H 'X-GitHub-Api-Version: 2022-11-28' "$api/$path" ||
-      private_hint
+      die "GitHub request failed. Check the error above, network access and GitHub rate limits. Only if the repository is private: run 'gh auth login' with an account that has access."
   fi
 }
 
@@ -57,7 +51,7 @@ remote_commit() {
   if [[ $branch != main ]]; then
     ref=$(node -p 'encodeURIComponent(process.argv[1])' "refs/heads/$branch")
   fi
-  sha=$(github "repos/$repo/commits/$ref" application/vnd.github.sha)
+  sha=$(github "repos/$repo/commits/$ref" application/vnd.github.sha) || return 1
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "GitHub returned an invalid commit for $repo $branch."
   printf '%s\n' "$sha"
 }
@@ -210,7 +204,7 @@ main() {
   if use_gh; then
     gh=true
   elif ! command -v curl >/dev/null 2>&1; then
-    private_hint
+    die "Install curl or sign in with the GitHub CLI (gh) to download freebubbles."
   fi
 
   sha=$(remote_commit)

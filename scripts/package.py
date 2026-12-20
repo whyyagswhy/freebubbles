@@ -8,14 +8,14 @@ import tarfile
 
 root = Path(__file__).resolve().parents[1]
 files = """
-.gitignore LICENSE README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md llms.txt package.json package-lock.json install.sh
+.gitignore LICENSE README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md llms.txt package.json package-lock.json npm-shrinkwrap.json install.sh
 bin/freebubbles docs/connect.md docs/demo.svg docs/design.md docs/usage.md docs/live.md
 docs/assets/hero.webp docs/assets/icon.webp docs/assets/privacy.webp docs/assets/social.png docs/assets/terminal.webp
 engine/Daemon.kt engine/History.kt engine/build.sh engine/daemon.jar
 scripts/package.py skills/freebubbles/SKILL.md
 src/engine.js src/cli.js src/data.js src/grants.js src/mac-hardware.mjs src/maintenance.js src/oauth.js src/provider.js src/review.mjs src/server.js src/tools.js src/tunnel.js
 test/HistoryTest.kt test/archive.test.js test/first-run.test.js test/issuer.js test/engine.test.js test/fake-engine.mjs test/local.test.js test/mac-hardware.test.js test/oauth.test.js test/remote.test.js
-test/installer.test.js test/maintenance.test.js test/review-terminal.py test/review.test.js test/service.test.js test/snapshot.test.js test/support.js test/terminal.py
+test/installer.test.js test/maintenance.test.js test/review-terminal.py test/review.test.js test/service.test.js test/setup.test.js test/snapshot.test.js test/support.js test/terminal.py
 """.split()
 archive = io.BytesIO()
 with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0, compresslevel=9) as gz:
