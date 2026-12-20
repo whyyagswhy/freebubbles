@@ -1,8 +1,8 @@
 class Freebubbles < Formula
-  desc "Read live iMessages on Linux or search local message archives"
+  desc "Send and receive iMessages on Linux after a one-time Mac step"
   homepage "https://github.com/whyyagswhy/freebubbles"
   url "https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz"
-  sha256 "d5f3e9971b2404926ef935a47eeb57bf58981b7d372f7551750ecc7f930656c6"
+  sha256 "60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb"
   license "MIT"
 
   depends_on "node"

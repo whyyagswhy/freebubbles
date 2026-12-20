@@ -53,6 +53,25 @@ const message = z.strictObject({
 })
 const archive = z.strictObject({ chats: z.array(chat).min(1), messages: z.array(message) })
 
+function messageTable(mode) {
+  return `CREATE TABLE IF NOT EXISTS messages (
+    seq INTEGER PRIMARY KEY, id TEXT, chat TEXT REFERENCES chats(id),
+    sender TEXT, time TEXT, text TEXT, reply_to TEXT, files TEXT, reaction TEXT,
+    UNIQUE(${mode === 'offline' ? 'id, chat' : 'id'})
+  )`
+}
+
+function preserveChatLinks(db) {
+  const legacy = db.prepare(`SELECT 1 FROM pragma_index_list('messages') i
+    WHERE i.origin='u' AND (SELECT group_concat(name) FROM pragma_index_info(i.name))='id'`).get()
+  if (!legacy) return
+  db.exec(`ALTER TABLE messages RENAME TO old_messages;
+    ${messageTable('offline')};
+    INSERT INTO messages SELECT * FROM old_messages;
+    DROP TABLE old_messages;
+    CREATE INDEX by_chat ON messages(chat, seq)`)
+}
+
 export function openDatabase(mode) {
   const path = join(directory(mode), 'store.sqlite')
   closeSync(openSync(path, 'a', 0o600))
@@ -61,10 +80,7 @@ export function openDatabase(mode) {
     PRAGMA trusted_schema = OFF;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
-    CREATE TABLE IF NOT EXISTS messages (
-      seq INTEGER PRIMARY KEY, id TEXT UNIQUE, chat TEXT REFERENCES chats(id),
-      sender TEXT, time TEXT, text TEXT, reply_to TEXT, files TEXT, reaction TEXT
-    );
+    ${messageTable(mode)};
     CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, seq);
     CREATE TABLE IF NOT EXISTS contacts (handle TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS proposals (
@@ -95,7 +111,7 @@ export function append(db, data) {
     ON CONFLICT(id) DO UPDATE SET title=excluded.title, members=excluded.members`)
   const putMessage = db.prepare(`INSERT INTO messages
     (id,chat,sender,time,text,reply_to,files,reaction) VALUES (?,?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO NOTHING`)
+    ON CONFLICT DO NOTHING`)
   let inserted = 0
   for (const c of data.chats) putChat.run(c.id, c.title, JSON.stringify(c.members))
   for (const m of data.messages) {
@@ -254,9 +270,12 @@ export function importMessagesDB(db, path) {
       }
     }
     importing = true
-    const result = transaction(db, () => append(db, {
-      chats: chats.map(c => ({ ...c, members: JSON.parse(c.members) })), messages: messages()
-    }))
+    const result = transaction(db, () => {
+      preserveChatLinks(db)
+      return append(db, {
+        chats: chats.map(c => ({ ...c, members: JSON.parse(c.members) })), messages: messages()
+      })
+    })
     return { ...result, without_text, decoded_bodies }
   } catch (err) {
     if (!importing && err.code === 'ERR_SQLITE_ERROR') {

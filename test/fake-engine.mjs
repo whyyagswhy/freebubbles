@@ -13,7 +13,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     console.log('unexpected private diagnostic')
     break
   }
-  if (method === 'status') {
+  if (method === 'enroll' && process.env.FAKE_ENROLL) {
+    if (process.env.FAKE_ENROLL === 'done') emit({ ...message, id: 'during-setup' })
+    emit({ id, result: { state: process.env.FAKE_ENROLL } })
+  } else if (method === 'status') {
     if (process.env.FAKE_FAILURE === 'not_signed_in') {
       emit({ error: 'not_signed_in' })
       break

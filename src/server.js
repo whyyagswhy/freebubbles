@@ -9,7 +9,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import pkg from '../package.json' with { type: 'json' }
 import { check, directory } from './data.js'
 import { failure, invoke, tools } from './tools.js'
-import { mountOAuth, readScope, writeScope, clientId, chatgptId, chatgptCallback } from './oauth.js'
+import { mountOAuth, validateCallback, readScope, writeScope, clientId, chatgptId, chatgptCallback } from './oauth.js'
 import { httpsOrigin, listenPort } from './tunnel.js'
 
 function describe(t, cloud) {
@@ -223,7 +223,7 @@ async function probe(url, token, modern) {
   }
 }
 
-export async function runNetwork(command, provider, options, print) {
+export async function runNetwork(command, provider, options, print, connect) {
   const { mode } = provider
   const port = listenPort(options.port ?? (mode === 'live' && options.origin ? 7332 : 7331))
   const write = options['allow-write'] ?? false
@@ -241,6 +241,7 @@ export async function runNetwork(command, provider, options, print) {
     'invalid_oauth', 'Use --chatgpt with --origin and no --callback.')
   const callback = options.chatgpt ? chatgptCallback : options.callback
   check(callback === undefined || (options.origin && callback), 'invalid_oauth', 'Set --origin with a nonempty --callback.')
+  validateCallback(callback)
   if (command === 'probe') {
     return print(await probe(url, readToken(tokenPath(provider.storage, write)), options.modern))
   }
@@ -256,15 +257,28 @@ export async function runNetwork(command, provider, options, print) {
       const headers = options.origin && !apiKey ? {} :
         { Authorization: `Bearer ${ensureToken(provider.storage, write, options.origin)}` }
       const value = { mcpServers: { freebubbles: { type: 'http', url, headers } } }
-      writeFileSync(options.output, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' })
+      try {
+        writeFileSync(options.output, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' })
+      } catch (err) {
+        check(err.code !== 'EEXIST', 'file_exists', 'Refusing to overwrite an existing file. Choose a new --output path.')
+        throw err
+      }
       config.saved = true
     }
     return print(config)
   }
   const jsonOnly = options['json-only'] ?? false
-  check(!jsonOnly || !apiKey, 'invalid_json_transport', 'The JSON-only demo requires OAuth only.')
+  check(!jsonOnly || (!apiKey && mode === 'demo' && options.chatgpt && !write),
+    'invalid_json_transport', 'The JSON-only demo requires read-only ChatGPT OAuth.')
+  await connect()
   const app = application(provider, origin, callback, write, { chatgpt: options.chatgpt, jsonOnly, apiKey })
   const listener = app.listen(port, '127.0.0.1')
   await new Promise((resolve, reject) => listener.once('listening', resolve).once('error', reject))
   print({ listening: local, url, auth: options.origin ? 'OAuth 2.1' : 'local bearer', api_key: apiKey, write, json_only: jsonOnly })
+  if (provider.engine) {
+    const error = await provider.engine.closed.promise
+    listener.close()
+    listener.closeAllConnections()
+    throw error
+  }
 }

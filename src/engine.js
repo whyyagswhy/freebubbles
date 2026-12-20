@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -10,12 +10,12 @@ import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
 
 const errors = {
-  not_signed_in: 'Sign in with OpenBubbles on this Linux host first, then run freebubbles setup.',
+  not_signed_in: 'Run freebubbles setup on Linux to sign in. If you already signed in, check the selected state directory.',
   engine_busy: 'Another process is opening this session. Try again after it finishes.',
-  engine_error: 'OpenBubbles failed. Check the local installation and session.',
-  engine_missing: 'Run freebubbles setup to install the Linux engine.',
+  engine_error: 'The messaging engine failed. Check the local installation and session.',
+  engine_missing: 'Run freebubbles setup on Linux to install or repair the engine.',
   engine_closed: 'The engine disconnected. Check history before retrying any send.',
-  history_locked: 'Connected, but this session cannot read encrypted history. Check Messages in iCloud and iCloud Keychain access in OpenBubbles, then retry setup --history.',
+  history_locked: 'Connected, but this session cannot read encrypted history. Check Messages in iCloud and iCloud Keychain access, then retry freebubbles setup --history.',
   history_empty: 'Connected, but iCloud reports no Messages storage. Check Messages in iCloud before retrying setup --history.',
   history_failed: 'Connected, but the iCloud history download failed. Retry setup --history.',
   send_failed: 'OpenBubbles reported a failed send.',
@@ -33,6 +33,16 @@ const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.f
 const currentJar = path => existsSync(path) && readFileSync(path).equals(readFileSync(new URL('../engine/daemon.jar', import.meta.url)))
 export const configured = () => existsSync(config())
 
+function runtimeReady(dest) {
+  const lib = join(dest, 'OpenBubbles/lib')
+  try {
+    accessSync(join(lib, 'runtime/bin/java'), constants.X_OK)
+    return statSync(join(lib, 'app/backend-jvm.jar')).isFile()
+  } catch {
+    return false
+  }
+}
+
 export function sessionPath() {
   return configured() ? JSON.parse(readFileSync(config(), 'utf8')).state : join(homedir(), '.freebubbles', 'state')
 }
@@ -41,9 +51,12 @@ function validateState(path, { allowEmpty = false } = {}) {
   check(existsSync(path), 'not_signed_in', errors.not_signed_in)
   const state = realpathSync(path)
   const info = statSync(state)
-  check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o022),
-    'unsafe_directory', 'Choose your own OpenBubbles state directory, not a shared writable directory.')
-  check(allowEmpty || existsSync(join(state, 'account.plist')), 'not_signed_in', errors.not_signed_in)
+  check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077),
+    'unsafe_directory', 'Choose a private state directory owned by you (mode 0700).')
+  const account = lstatSync(join(state, 'account.plist'), { throwIfNoEntry: false })
+  check(allowEmpty || account, 'not_signed_in', errors.not_signed_in)
+  if (account) check(account.isFile() && account.uid === process.getuid() && !(account.mode & 0o077),
+    'unsafe_session', 'The account file must be a private regular file owned by you (mode 0600).')
   return state
 }
 
@@ -53,13 +66,14 @@ export async function install(path, { allowEmpty = false } = {}) {
     'Use a separate FREEBUBBLES_HOME for a different OpenBubbles session.')
   const dest = installation()
   const jar = join(dest, 'daemon.jar')
-  if (!currentJar(jar)) {
+  const refresh = !runtimeReady(dest)
+  if (refresh || !currentJar(jar)) {
     check(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch), 'unsupported_platform',
       'The bundled engine requires Linux x64 or ARM64.')
     const script = fileURLToPath(new URL('../engine/build.sh', import.meta.url))
-    const child = spawn('bash', [script, dest], { stdio: ['ignore', 2, 2] })
+    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', 2, 2] })
     const [code] = await once(child, 'close')
-    check(code === 0, 'build_failed', 'Engine installation failed. Check the build requirements in docs/live.md.')
+    check(code === 0, 'build_failed', 'Engine installation failed. Check network access, available space, and the permissions on the engine directory. Then run freebubbles setup again.')
   }
   return state
 }
@@ -72,6 +86,7 @@ export function saveSession(state) {
 }
 
 export class Engine {
+  closed = Promise.withResolvers()
   pending = new Map()
   peers = new Set()
   serial = 0
@@ -94,7 +109,7 @@ export class Engine {
     const dest = installation()
     const app = join(dest, 'OpenBubbles/lib/app')
     const java = join(dest, 'OpenBubbles/lib/runtime/bin/java')
-    check(existsSync(java) && currentJar(join(dest, 'daemon.jar')), 'engine_missing', errors.engine_missing)
+    check(runtimeReady(dest) && currentJar(join(dest, 'daemon.jar')), 'engine_missing', errors.engine_missing)
     const locks = join(homedir(), '.freebubbles', 'locks')
     mkdirSync(locks, { recursive: true, mode: 0o700 })
     const lock = join(locks, createHash('sha256').update(path).digest('hex'))
@@ -160,7 +175,7 @@ export class Engine {
     const pending = Promise.withResolvers()
     this.pending.set(id, pending)
     const timeout = setTimeout(() => this.close(problem(method === 'send' ? 'unconfirmed' : 'engine_closed')),
-      ['contacts-sync', 'history-chats', 'history-messages', 'enroll'].includes(method) ? 300000 : 60000)
+      ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method) ? 300000 : 60000)
     try {
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise
@@ -213,6 +228,7 @@ export class Engine {
   close(error = problem('engine_closed')) {
     if (this.failure) return
     this.failure = error
+    this.closed.resolve(error)
     this.wake()
     for (const pending of this.pending.values()) pending.reject(error)
     this.output?.end()

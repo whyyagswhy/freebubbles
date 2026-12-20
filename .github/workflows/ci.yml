@@ -33,7 +33,9 @@ jobs:
       - name: Install the packed CLI
         if: matrix.os == 'ubuntu-latest'
         run: |
+          node --test scripts/packaging.test.mjs
           tarball=$(npm pack --silent)
+          tar -xOzf "$tarball" package/npm-shrinkwrap.json | cmp package-lock.json -
           npm install --prefix "$RUNNER_TEMP/packed" --ignore-scripts --no-audit --no-fund "./$tarball"
           "$RUNNER_TEMP/packed/node_modules/.bin/freebubbles" --help
           cd "$RUNNER_TEMP/packed/node_modules/freebubbles"
@@ -71,3 +73,12 @@ jobs:
         run: |
           engine/build.sh --compile "$RUNNER_TEMP/engine"
           cmp engine/daemon.jar "$RUNNER_TEMP/engine/daemon.jar"
+      - name: Test the Kotlin history adapter with synthetic messages
+        run: |
+          engine="$RUNNER_TEMP/engine"
+          jars=("$engine"/OpenBubbles/lib/app/*.jar)
+          cp=$(IFS=:; printf '%s' "${jars[*]}")
+          "$engine"/kotlinc-*/bin/kotlinc -jvm-target 21 -classpath "$engine/daemon.jar:$cp" \
+            -Xfriend-paths="$engine/daemon.jar" -d "$RUNNER_TEMP/history.jar" test/HistoryTest.kt
+          java -Djna.library.path="$engine/OpenBubbles/lib/app/resources" \
+            -cp "$RUNNER_TEMP/history.jar:$engine/daemon.jar:$cp" HistoryTestKt

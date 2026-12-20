@@ -167,7 +167,7 @@ function required(value, name) {
 
 function readRegistry() {
   const python = existsSync('/usr/bin/python3') ? '/usr/bin/python3' : 'python3'
-  const output = execFileSync(python, ['-c', IOKIT_HELPER], { encoding: 'utf8', timeout: 30000 })
+  const output = execFileSync(python, ['-I', '-c', IOKIT_HELPER], { encoding: 'utf8', timeout: 30000 })
   return JSON.parse(output)
 }
 

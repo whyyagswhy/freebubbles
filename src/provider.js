@@ -147,7 +147,8 @@ export class Simulator extends Reviewed {
 const handles = z.array(z.string().min(1)).min(1)
 const incoming = z.object({
   id: z.string().min(1), members: handles, sender: z.string().min(1),
-  title: z.string().nullish(), conversation: z.string().nullish(), time: z.iso.datetime(), text: z.string()
+  title: z.string().nullish(), conversation: z.string().nullish(), isGroup: z.boolean().optional(),
+  time: z.iso.datetime(), text: z.string()
 })
 const cloudChat = z.object({
   id: z.string().min(1), keys: handles, members: handles, title: z.string().nullish()
@@ -171,12 +172,12 @@ const memberGroup = members => 'group:' + createHash('sha256').update(members).d
 function reconcileGroups(db) {
   const groups = db.prepare(`SELECT DISTINCT c.id, c.members FROM history h
     JOIN messages m ON m.id=h.id JOIN chats c ON c.id=m.chat
-    WHERE h.chat LIKE 'group:%' AND m.chat LIKE 'group:%' AND h.chat<>m.chat`).all()
+    WHERE h.chat LIKE 'group:%' AND h.chat<>m.chat`).all()
   const move = db.prepare(`UPDATE messages AS m SET chat=h.chat FROM history h
     WHERE m.chat=? AND m.id=h.id AND h.chat LIKE 'group:%'`)
   const prune = db.prepare('DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=?)')
   for (const { id, members } of groups) {
-    if (id !== memberGroup(members)) continue
+    if (id.startsWith('group:') && id !== memberGroup(members)) continue
     move.run(id)
     prune.run(id, id)
   }
@@ -204,18 +205,20 @@ export class OpenBubbles extends Reviewed {
     try {
       result = await this.deliver(action)
     } catch (error) {
-      this.db.prepare("UPDATE proposals SET state='unknown' WHERE id=?").run(item.id)
+      const state = error.code === 'engine_busy' ? 'pending' : 'unknown'
+      this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
       throw error
     }
     this.db.prepare("UPDATE proposals SET state='accepted',result=? WHERE id=?").run(JSON.stringify(result), item.id)
     return this.proposal(item.id)
   }
 
-  async connect(state = sessionPath()) {
+  async connect(state = sessionPath(), enroll) {
     const queue = []
-    await this.engine.start(state, event => this.account ? this.record(event) : queue.push(event))
+    await this.engine.start(state, event => this.account ? this.record(event) : queue.push(event), { allowEmpty: Boolean(enroll) })
+    if (enroll) await enroll(this.engine)
     const status = await this.engine.call('status')
-    check(status?.connected, 'not_signed_in', 'Sign in with OpenBubbles first.')
+    check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
     this.handles = handles.parse(status.handles)
     const account = createHash('sha256').update(JSON.stringify(this.handles.toSorted())).digest('hex')
     this.db.exec('CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, account TEXT)')
@@ -227,16 +230,16 @@ export class OpenBubbles extends Reviewed {
   }
 
   record(event) {
-    const { id, members, sender, title, time, text, conversation } = incoming.parse(event)
+    const { id, members, sender, title, time, text, conversation, isGroup } = incoming.parse(event)
     const group = conversation ? `group:${conversation.toLowerCase()}` : null
     transaction(this.db, () => {
       if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)) return
-      const isGroup = members.length > 1 || (group && this.db.prepare('SELECT 1 FROM chats WHERE id=?').get(group))
-      const chat = isGroup
+      const known = group && this.db.prepare('SELECT title FROM chats WHERE id=?').get(group)
+      const chat = isGroup || members.length > 1 || title?.trim() || known
         ? group ?? memberGroup(JSON.stringify(members))
         : members[0]
       append(this.db, {
-        chats: [{ id: chat, title: title || members.join(', '), members }],
+        chats: [{ id: chat, title: title || known?.title || members.join(', '), members }],
         messages: [{ id, chat, sender, time, text }]
       })
       const put = this.db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')

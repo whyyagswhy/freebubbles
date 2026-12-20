@@ -9,6 +9,9 @@ fun main() {
     val chat = checkNotNull(group.historyChat(listOf(me)))
     check(chat["id"] == "group:team")
     check((chat["members"] as List<*>).size == 2)
+    check(ConversationData(listOf(me, peer, "other"), null, "group", null).isGroupChat())
+    check(ConversationData(listOf(me, peer), "Title", "group", null).isGroupChat())
+    check(!ConversationData(listOf(me, peer), null, "direct", null).isGroupChat())
 
     val caption = "a".repeat(6)
     val proto = MessageProto(1u, null, caption, null, null, null, null, null, null, null, null, null,

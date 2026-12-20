@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { isolate } from './support.js'
 
@@ -37,6 +37,77 @@ echo active
 test('doctor distinguishes WSL1 from WSL2 even when both set WSL_DISTRO_NAME', t => {
   assert.equal(fixture(t, '4.4.0-19041-Microsoft').cli('doctor').wsl2, false)
   assert.equal(fixture(t, '5.15.153.1-microsoft-standard-WSL2').cli('doctor').wsl2, true)
+})
+
+test('the receiver has a restart budget for permanent failures', t => {
+  const { home, units, cli } = fixture(t)
+  mkdirSync(join(home, 'openbubbles'))
+  writeFileSync(join(home, 'openbubbles/session.json'), '{}')
+  assert.equal(cli('service', 'install').enabled, true)
+  const unit = readFileSync(join(units, 'freebubbles.service'), 'utf8')
+  assert.match(unit, /StartLimitIntervalSec=300/)
+  assert.match(unit, /StartLimitBurst=5/)
+})
+
+test('update replaces a stale receiver executable without switching the stored account', t => {
+  const { home, units, cli } = fixture(t)
+  mkdirSync(units, { recursive: true })
+  writeFileSync(join(home, 'bash'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  const file = join(units, 'freebubbles.service')
+  const saved = `Environment="FREEBUBBLES_HOME=${home}/original"`
+  writeFileSync(file, `[Unit]\nX-Freebubbles-Managed=yes\n[Service]\n${saved}\nExecStart=/removed/bin/node\n`)
+  assert.equal(cli('update').updated, true)
+  const unit = readFileSync(file, 'utf8')
+  assert.doesNotMatch(unit, /removed\/bin/)
+  assert.ok(unit.includes(saved))
+  assert.match(unit, /--mode live watch --follow --json/)
+})
+
+test('service preserves the install symlink, stable node path and absolute data directories', t => {
+  const { home } = fixture(t)
+  const work = join(home, 'work')
+  const bin = join(home, 'prefix/bin')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(join(work, 'data/openbubbles'), { recursive: true })
+  writeFileSync(join(work, 'data/openbubbles/session.json'), '{}')
+  const entry = join(bin, 'freebubbles')
+  symlinkSync(resolve('bin/freebubbles'), entry)
+  symlinkSync(process.execPath, join(bin, 'node'))
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    await import(process.argv[1])
+  `, entry, '--json', 'service', 'install'], {
+    cwd: work, encoding: 'utf8', env: { HOME: home, PATH: `${bin}:${home}:${process.env.PATH}`,
+      FREEBUBBLES_HOME: 'data', FREEBUBBLES_ENGINE: 'runtime' }
+  })
+  assert.equal(child.status, 0)
+  const unit = readFileSync(join(home, '.config/systemd/user/freebubbles.service'), 'utf8')
+  assert.ok(unit.includes(`"${entry}"`))
+  assert.ok(unit.includes(join(bin, 'node')))
+  assert.ok(unit.includes(`FREEBUBBLES_HOME=${realpathSync(work)}/data`))
+  assert.ok(unit.includes(`FREEBUBBLES_ENGINE=${realpathSync(work)}/runtime`))
+})
+
+test('an nvm receiver follows the default node instead of the current version directory', t => {
+  const { home } = fixture(t)
+  const nvm = join(home, '.nvm')
+  const bin = join(nvm, 'versions/node/v24.13.0/bin')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(join(home, 'openbubbles'))
+  writeFileSync(join(home, 'openbubbles/session.json'), '{}')
+  writeFileSync(join(nvm, 'nvm-exec'), '', { mode: 0o700 })
+  symlinkSync(process.execPath, join(bin, 'node'))
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    await import('./bin/freebubbles')
+  `, 'bin/freebubbles', '--json', 'service', 'install'], {
+    encoding: 'utf8', env: { HOME: home, PATH: `${bin}:${home}:${process.env.PATH}`, NVM_DIR: nvm, FREEBUBBLES_HOME: home }
+  })
+  assert.equal(child.status, 0)
+  const unit = readFileSync(join(home, '.config/systemd/user/freebubbles.service'), 'utf8')
+  assert.ok(unit.includes(join(nvm, 'nvm-exec')))
+  assert.match(unit, /NODE_VERSION=default/)
+  assert.doesNotMatch(unit, /versions\/node\/v24/)
 })
 
 test('service install uses a private user unit and never sends message text to the journal', t => {
