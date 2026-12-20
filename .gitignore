@@ -1,0 +1,9 @@
+node_modules/
+decisions.tsv
+.env*
+*.db*
+*.sqlite*
+*.pem
+*.tgz
+*.tar.gz
+.DS_Store

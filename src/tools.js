@@ -1,0 +1,70 @@
+import { z } from 'zod'
+import { id, Problem } from './data.js'
+
+const limit = z.int().min(1).max(100).default(20).describe('Maximum rows, 1 to 100.')
+const offset = z.int().nonnegative().default(0)
+const chat = id.describe('Exact ID from list_chats, not a contact name.')
+const target = id.describe('Exact message ID from this chat.')
+const address = z.string().max(256).regex(/^(?:(?:tel:)?\+[1-9]\d{6,14}|(?:mailto:)?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/)
+const query = z.string().trim().min(1).max(512).describe('Literal substring. ASCII case insensitive.')
+const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
+  .describe('Choose a unique ID. Reuse it only to retry the same action.')
+
+function read(command, name, description, shape, call) {
+  return { command, name, description, schema: z.strictObject(shape), call, write: false }
+}
+
+function proposal(command, name, description, shape, mode) {
+  return {
+    ...read(command, name, description + ' Queues a five-minute request. Only the owner can approve it in a terminal.',
+      { ...shape, request_id }, (provider, args) => provider.propose(command, args)),
+    write: true, reviewed: true, mode
+  }
+}
+
+export const tools = [
+  read('status', 'get_status', 'Check the data mode and latest cursor.',
+    {}, p => p.status()),
+  read('chats', 'list_chats', 'List chats and group members.',
+    { limit, offset }, (p, args) => p.listChats(args)),
+  read('contacts', 'list_contacts', 'Find contacts by name or handle. Omit query to list all pages.',
+    { query: query.default(''), limit, offset }, (p, args) => p.listContacts(args)),
+  read('history', 'get_history', 'Read one chat newest insertion first. Pass cursor as before for older rows.',
+    { chat, before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
+  read('search', 'search_messages', 'Search plain text, optionally in one chat. Page backwards with before.',
+    { query, chat: chat.optional(), before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
+  read('watch', 'list_changes', 'Poll for insertions after a sequence number. Keep the previous cursor on an empty page.',
+    { after: z.int().nonnegative(), chat: chat.optional(), limit }, (p, args) => p.messages(args)),
+  { ...read('request', 'get_request', 'Inspect one request, its exact action and review state.',
+    { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
+  { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
+    { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
+  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address.', { address, text }, 'live'),
+  proposal('send', 'propose_message', 'Propose a new message in an existing chat.', { chat, text }),
+  proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text }, 'demo'),
+  proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
+    { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
+  proposal('file', 'propose_file', 'Propose a staged file by SHA-256 digest and display name. No filesystem access.',
+    { chat, digest: z.string().regex(/^[0-9a-f]{64}$/), name: id.regex(/^[^/\\]+$/) }, 'demo'),
+  proposal('tapback', 'propose_tapback', 'Propose a reaction to one message.',
+    { chat, target, reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']) }, 'demo')
+]
+
+export async function invoke(provider, tool, input) {
+  if (provider.engine?.failure) throw provider.engine.failure
+  if (tool.reviewed && !provider.writable) {
+    throw new Problem('read_only', 'Offline archives cannot send or simulate.')
+  }
+  if (tool.mode && tool.mode !== provider.mode) throw new Problem('unsupported_action', `Use ${tool.mode} mode for this command.`)
+  return { mode: provider.mode, ...await tool.call(provider, tool.schema.parse(input)) }
+}
+
+export function failure(error) {
+  if (error instanceof Problem) return { code: error.code, message: error.message }
+  if (error instanceof z.ZodError) {
+    return { code: 'invalid_input', message: `Check ${error.issues[0].path.join('.') || 'input'} against the schema.` }
+  }
+  if (error.code === 'EADDRINUSE') return { code: 'port_in_use', message: 'Choose a free loopback port.' }
+  return { code: 'operation_failed', message: 'Check file permissions, input format and available space.' }
+}

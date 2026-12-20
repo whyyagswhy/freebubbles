@@ -1,0 +1,28 @@
+{
+  "name": "freebubbles",
+  "version": "0.5.0",
+  "description": "Read live iMessages on Linux or search local archives from a terminal or MCP client.",
+  "repository": "github:whyyagswhy/freebubbles",
+  "keywords": ["imessage", "cli", "mcp", "archive", "linux"],
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24.13" },
+  "bin": { "freebubbles": "bin/freebubbles" },
+  "files": [
+    "bin/freebubbles", "install.sh", "src", "engine/build.sh", "engine/*.kt",
+    "engine/daemon.jar", "docs", "llms.txt", "skills/freebubbles/SKILL.md",
+    "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:handoff": "node --test test/review.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
+    "express": "5.3.0",
+    "oidc-provider": "9.16.1",
+    "zod": "4.6.7"
+  }
+}

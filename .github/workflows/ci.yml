@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Install the packed CLI
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          tarball=$(npm pack --silent)
+          npm install --prefix "$RUNNER_TEMP/packed" --ignore-scripts --no-audit --no-fund "./$tarball"
+          "$RUNNER_TEMP/packed/node_modules/.bin/freebubbles" --help
+          cd "$RUNNER_TEMP/packed/node_modules/freebubbles"
+          test ! -e engine/mac/machw
+          test -s src/mac-hardware.mjs && test -s src/tunnel.js
+          test -s CONTRIBUTING.md && test -s SECURITY.md && test -s CODE_OF_CONDUCT.md
+          test -s docs/assets/hero.webp
+          cmp engine/daemon.jar "$GITHUB_WORKSPACE/engine/daemon.jar"
+      - name: Check the release tarball lists every tracked runtime file
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 scripts/package.py
+          tar tzf freebubbles-*.tar.gz | sed 's|^freebubbles/||' | sort > "$RUNNER_TEMP/tarball"
+          git ls-files src test docs bin engine | sort | comm -23 - "$RUNNER_TEMP/tarball" > "$RUNNER_TEMP/missing"
+          if [ -s "$RUNNER_TEMP/missing" ]; then echo "Add these to scripts/package.py:"; cat "$RUNNER_TEMP/missing"; exit 1; fi
+
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Rebuild and compare the daemon
+        env:
+          TZ: America/Toronto
+        run: |
+          engine/build.sh --compile "$RUNNER_TEMP/engine"
+          cmp engine/daemon.jar "$RUNNER_TEMP/engine/daemon.jar"
