@@ -12,7 +12,7 @@ const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit'
   'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since',
   'reply-to', 'reply-part', 'emoji', 'part', 'kind', 'out', 'service']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
-  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments', 'remove', 'stop']
+  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments', 'remove', 'stop', 'off']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
@@ -22,7 +22,7 @@ const options = {
   file: { type: 'string', multiple: true }
 }
 const args = process.argv.slice(2)
-const json = args.includes('--json')
+const json = args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).includes('--json')
 let mode = 'offline'
 let currentCommand
 let engine
@@ -170,6 +170,7 @@ function help() {
   client-config [--port 7331] [--allow-write] [--output NEW_FILE] [--origin HTTPS_ORIGIN [--api-key | --chatgpt | --callback URL]]
   probe [--port 7331] [--allow-write] [--modern]    Local MCP discovery and status
   grants | revoke ID                                Owner access management
+  on-message [-- COMMAND ARGS | --off]              Run COMMAND for new messages, with JSON on stdin. The service runs it
 
 Demo simulates. Live sends only after owner approval. Use --request-id ID for retries.
   group --title TEXT --member HANDLE --member HANDLE   Demo only
@@ -318,6 +319,19 @@ async function main() {
     if (!engine) return
     await provider.connect()
     if (v.follow || command === 'serve') await engine.share(provider.handles)
+    if ((v.follow || command === 'serve') && engine.child) {
+      const { runOnMessage } = await import('./on-message.js')
+      runOnMessage(provider).catch(() => {})
+    }
+  }
+  if (command === 'on-message') {
+    expect(rest.length, rest.length ? [] : ['off'])
+    check(engine, 'unsupported_action', 'Run freebubbles setup first. The service runs this command for live messages.')
+    const { clearOnMessage, setOnMessage, showOnMessage } = await import('./on-message.js')
+    if (v.off) return print(clearOnMessage(db))
+    if (!rest.length) return print(showOnMessage(db))
+    check(process.stdin.isTTY && process.stdout.isTTY, 'owner_required', 'Only the owner can set this command, in an interactive terminal.')
+    return print(setOnMessage(db, rest))
   }
   if (command === 'handles') {
     expect(0)
