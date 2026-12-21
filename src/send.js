@@ -1,0 +1,114 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { check, Problem, transaction } from './data.js'
+import { requestView } from './view.js'
+
+const busyFor = 20000
+
+export function checkAccess(access) {
+  check(access !== 'read', 'access_denied',
+    'You may read, not send. Only the owner can change this, with freebubbles access ask or freebubbles access send.')
+}
+
+function recipient(people, to, title, sms) {
+  if (typeof to === 'string') return oneOrList(people, to, title, sms)
+  const members = [...new Set(to.map(value => people.member(value)))].toSorted()
+  check(members.length === to.length, 'invalid_recipient', 'Two of these are the same person. Name each person once, by phone or email if names overlap.')
+  if (members.length === 1) return recipient(people, members[0], title, sms)
+  const group = people.group(members, { title, sms })
+  return group ? { chat: group.id } : { members, title }
+}
+
+function oneOrList(people, to, title, sms) {
+  const list = to.split(',').map(part => part.trim()).filter(Boolean)
+  const several = list.length > 1 && attempt(() => recipient(people, list, title, sms))
+  const one = attempt(() => {
+    const { chat, handle } = people.find(to, true)
+    check(!title, 'invalid_input', 'title names a new group. Give to a list of people, or leave title out.')
+    return chat ? { chat: chat.id } : { address: handle }
+  })
+  if (!several || (several.error && one.found)) return settle(one)
+  if (one.error?.code === 'not_found' || several.found?.chat && several.found.chat === one.found?.chat) return settle(several)
+  throw new Problem('ambiguous', 'That is both a name and a list of people. Give the chat ID, or to as a list.')
+}
+
+function attempt(run) {
+  try {
+    return { found: run() }
+  } catch (error) {
+    return { error }
+  }
+}
+
+function settle({ found, error }) {
+  if (error) throw error
+  return found
+}
+
+const drafts = {
+  send({ provider, people, loaded }, { to, text, files, reply_to, sms, title }) {
+    check(text || files, 'invalid_input', 'Give text, files or both.')
+    const target = recipient(people, to, title, sms)
+    check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
+      'reply_to is a message in another chat. Send to the chat it came from.')
+    files = loaded?.map(file => {
+      const { digest, name } = provider.keep(file)
+      return { digest, name }
+    }) ?? files
+    return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
+      { ...target, text, files, reply_to, ...(sms && { service: 'sms' }) }]
+  },
+  react({ provider }, { message, reaction, remove }) {
+    const named = /^[a-z]+$/.test(reaction)
+    return ['tapback', { ...provider.locate(message), reaction: named ? reaction : 'emoji',
+      emoji: named ? undefined : reaction, remove }]
+  },
+  'mark-read': ({ people }, { chat }) => ['read', { chat: people.findChat(chat, true).id }],
+  typing: ({ people }, { chat, stop }) => ['typing', { chat: people.findChat(chat, true).id, stop }]
+}
+
+async function sendNow({ provider, level }, item) {
+  const deadline = Date.now() + busyFor
+  for (;;) {
+    if (level() !== 'send') return provider.proposal(item.id)
+    try {
+      return await provider.decide(item, true)
+    } catch (error) {
+      if (error.code === 'not_pending') return provider.proposal(item.id)
+      if (error.code !== 'engine_busy' || Date.now() > deadline) throw error
+      await sleep(200)
+    }
+  }
+}
+
+export async function act(context, command, { request_id, ...args }) {
+  const { provider, people, local } = context
+  const loaded = local ? args.files?.map(path => provider.load(path)) : undefined
+  const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
+  const earlier = () => {
+    const last = request_id ? provider.known(request_id) : provider.recent(input)
+    return last && (request_id || command === 'send' || last.state === 'pending') ? last : undefined
+  }
+  let id = request_id
+  try {
+    let repeat = earlier()
+    let item = repeat
+    if (!item) {
+      const [kind, params] = drafts[command]({ ...context, loaded }, args)
+      item = transaction(provider.db, () => {
+        repeat = earlier()
+        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })
+      })
+    }
+    id = item.id
+    check(item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
+    const repeated = !request_id && item === repeat && item.state !== 'pending'
+    if (item.state === 'pending') item = await sendNow(context, item)
+    const view = requestView(item, people, provider.mode)
+    return { ...view, ...(repeated && { repeated,
+      next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }
+  } catch (error) {
+    if (id && provider.known(id)) error.details = { ...error.details, request_id: id }
+    throw error
+  }
+}

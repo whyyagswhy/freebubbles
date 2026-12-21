@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
 import { openProvider } from '../src/provider.js'
-import { cli, liveFixture as fixture } from './support.js'
+import { cli, liveFixture as fixture, stored, storedEvents } from './support.js'
 
 const terminal = `
 import os, pty, sys
@@ -47,19 +47,19 @@ test('full history imports SMS, reactions, events and attachment metadata once',
   assert.equal(result.imported_messages, 3)
   assert.equal(result.imported_events, 1)
   assert.equal(result.imported_attachments, 2)
-  const [liked, photo] = cli('history', '--chat', 'group:team').messages
-  assert.equal(liked.reaction, 'like')
-  assert.equal(liked.reply_to, 'photo')
-  assert.equal(liked.text, null)
-  assert.equal(photo.service, 'imessage')
+  const [photo, liked] = cli('read', 'group:team').messages
+  assert.equal(liked.reacted, 'like')
+  assert.equal(liked.to, 'photo')
+  assert.equal(stored('liked').text, null)
+  assert.equal(stored('photo').service, 'imessage')
   assert.deepEqual(photo.files, [{ name: 'IMG_1.jpeg', mime: 'image/jpeg', size: 5, part: 0 },
     { name: 'clip.mov', mime: 'video/quicktime', size: 9, part: 1 }])
-  const detail = cli('message', '--chat', 'group:team', '--target', 'photo')
-  assert.deepEqual(detail.reactions.map(r => [r.reaction, r.part]), [['like', 1]])
-  const [renamed] = cli('events', '--chat', 'group:team').events
+  assert.deepEqual(stored('photo').reactions.map(r => [r.reaction, r.part]), [['like', 1]])
+  assert.deepEqual(cli('message', 'photo').reactions.map(r => r.reaction), ['like'])
+  const [renamed] = storedEvents().filter(e => e.chat === 'group:team')
   assert.equal(renamed.kind, 'rename_message')
   assert.equal(renamed.data.name, 'Trip')
-  const [sms] = cli('history', '--chat', 'tel:+15550100001').messages
+  const [sms] = cli('read', 'tel:+15550100001').messages
   assert.equal(sms.service, 'sms')
   assert.equal(sms.text, 'via sms')
   const retry = cli('history', 'import')
@@ -78,7 +78,7 @@ test('history import --since skips older rows and attachments download privately
   assert.equal(first.imported_messages, 2)
   assert.equal(first.downloaded_attachments, 1)
   assert.equal(first.failed_attachments, 1)
-  assert.equal(cli('chats').chats.some(c => c.id === 'tel:+15550100001'), false)
+  assert.equal(cli('chats').chats.some(c => c.chat === 'tel:+15550100001'), false)
   delete process.env.FAKE_MISSING
   const second = cli('history', 'import', '--attachments')
   assert.equal(second.imported_messages, 1)
@@ -100,7 +100,7 @@ test('download saves an attachment that came from the iCloud import', t => {
   cli('setup')
   process.env.FAKE_FULL = '1'
   cli('history', 'import')
-  const save = (part, name) => cli('download', '--chat', 'group:team', '--target', 'photo', '--part', part, '--out', join(home, name))
+  const save = (part, name) => cli('download', 'photo', '--part', part, '--out', join(home, name))
   const saved = save('0', 'photo.jpeg')
   assert.deepEqual([saved.name, saved.mime, saved.size], ['IMG_1.jpeg', 'image/jpeg', 5])
   assert.equal(readFileSync(join(home, 'photo.jpeg'), 'utf8'), 'bytes')

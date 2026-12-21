@@ -7,6 +7,7 @@ import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { openProvider } from '../src/provider.js'
 import { cli, connect, liveFixture } from './support.js'
 
 const origin = 'https://messages.invalid'
@@ -45,6 +46,14 @@ async function serve(t, ...args) {
     }).on('error', reject).end(body)
   })
   return { send, stop, started, port: String(port) }
+}
+
+function assertPrivate(result, id) {
+  const provider = openProvider('live')
+  const { action } = provider.proposal(id)
+  provider.db.close()
+  assert.ok(action.account && action.sender)
+  for (const secret of [action.account, action.sender.replace('mailto:', '')]) assert.ok(!JSON.stringify(result).includes(secret))
 }
 
 function register(send, body = client) {
@@ -131,8 +140,8 @@ test('live OAuth requires owner review and PKCE, persists clients and grants, an
   assert.equal(issued.status, 200)
   const token = await issued.json()
   const reader = await connect(t, resource, token.access_token, 'legacy', send)
-  assert.equal((await reader.call('get_status')).structuredContent.writable, false)
-  assert.equal((await reader.call('propose_message')).structuredContent.error.code, 'insufficient_scope')
+  assert.equal((await reader.call('get_status')).result.access, 'read')
+  assert.equal((await reader.call('send_message')).result.error.code, 'insufficient_scope')
   const both = await request({}, 'messages:read messages:write')
   const writer = await exchange(send, both)
   assert.equal(writer.status, 200)
@@ -148,13 +157,13 @@ test('live OAuth requires owner review and PKCE, persists clients and grants, an
     client_id: registered.client_id, resource })
   assert.equal(refresh.status, 200)
   const fresh = await connect(t, resource, (await refresh.json()).access_token, 'auto', again.send)
-  assert.equal((await fresh.call('get_status')).structuredContent.live, true)
+  assert.equal((await fresh.call('get_status')).result.connected, true)
   const writerToken = await writer.json()
   const authorized = await connect(t, resource, writerToken.access_token, 'auto', again.send)
-  const pending = await authorized.call('propose_direct', { address: 'a@example.invalid', text: 'test', request_id: 'remote-01' })
-  assert.equal(pending.structuredContent.state, 'pending')
-  assert.equal(pending.structuredContent.action.account, undefined)
-  assert.equal((await authorized.call('approve')).structuredContent.error.code, 'unknown_tool')
+  const pending = await authorized.call('send_message', { to: 'a@example.invalid', text: 'test', request_id: 'remote-01' })
+  assert.equal(pending.result.state, 'needs_approval')
+  assertPrivate(pending.result, 'remote-01')
+  assert.equal((await authorized.call('approve')).result.error.code, 'unknown_tool')
   const revoke = spawnSync('python3', ['test/terminal.py', 'revoke', grant.id, grant.id, '--mode', 'live'], { timeout: 10000 })
   assert.equal(revoke.status, 0)
   assert.equal((await again.send('/mcp', { headers: { Authorization: 'Bearer ' + writerToken.access_token } })).status, 401)
@@ -195,25 +204,27 @@ test('remote keys are opt-in, origin-specific, scoped and never authorize local 
   assert.equal((await send('/mcp', { headers: { ...key, Host: 'wrong.invalid', 'X-Forwarded-Host': 'messages.invalid' } })).status, 403)
   assert.equal((await send('/mcp', { headers: { ...key, Origin: 'https://wrong.invalid' } })).status, 403)
   const reader = await connect(t, resource, read.slice(7), 'legacy', send)
-  const status = (await reader.call('get_status')).structuredContent
-  assert.ok(status.live && !status.writable && !status.handles)
-  assert.equal((await reader.call('list_chats')).structuredContent.chats.length, 1)
+  const status = (await reader.call('get_status')).result
+  assert.ok(status.connected && status.access === 'read' && !status.handles)
+  assert.equal((await reader.call('list_chats')).result.chats.length, 1)
   assert.ok((await reader.client.listTools()).tools.every(tool => tool.annotations.readOnlyHint))
-  assert.equal((await reader.call('propose_direct')).structuredContent.error.code, 'insufficient_scope')
+  assert.equal((await reader.call('send_message')).result.error.code, 'insufficient_scope')
   const writer = await connect(t, resource, write.slice(7), 'auto', (url, init) => {
     const headers = new Headers(init.headers)
     headers.delete('authorization')
     headers.set('X-API-Key', write.slice(7))
     return send(url, { ...init, headers })
   })
-  const input = { address: 'a@example.invalid', text: 'test', request_id: 'remote-02' }
+  const input = { to: 'a@example.invalid', text: 'test', request_id: 'remote-02' }
   for (let n = 0; n < 2; n++) {
-    const item = (await writer.call('propose_direct', input)).structuredContent
-    assert.equal(item.state, 'pending')
-    assert.equal(item.action.sender, undefined)
+    const item = (await writer.call('send_message', input)).result
+    assert.equal(item.state, 'needs_approval')
+    assertPrivate(item, 'remote-02')
   }
-  assert.equal((await writer.call('approve')).structuredContent.error.code, 'unknown_tool')
-  assert.equal((await writer.call('propose_file')).structuredContent.error.code, 'unsupported_action')
+  assert.equal((await writer.call('approve')).result.error.code, 'unknown_tool')
+  const file = files => writer.call('send_message', { to: 'a@example.invalid', files })
+  assert.equal((await file(['/etc/hostname'])).result.error.code, 'invalid_input')
+  assert.equal((await file([{ digest: 'f'.repeat(64), name: 'x.txt' }])).result.error.code, 'unknown_file')
   assert.equal(cli('status').messages, 1)
 })
 

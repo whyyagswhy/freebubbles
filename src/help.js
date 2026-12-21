@@ -1,0 +1,86 @@
+const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and TO: chat ID, phone, email or name.
+
+  status                             Connected? What to do next
+  chats [QUERY] [--unread]           Recent chats
+  read CHAT [--since 2d]             Messages in a chat
+  search TEXT [--chat CHAT] [--from WHO] [--since DATE] [--until DATE]
+  contacts NAME                      Find a person
+  message ID                         One message in full
+  wait [--chat CHAT] [--after N] [--timeout 30 | --follow]   Wait for new messages
+  send TO TEXT [--reply-to ID] [--file PATH] [--sms]   "Ann, Bo" is a group
+  react ID love|like|dislike|laugh|emphasize|question|EMOJI [--remove]
+  mark-read CHAT | typing CHAT [--stop]
+  download ID [--out PATH]           Save a file from a message
+  request ID                         Was a send approved, did it go out
+
+Owner: setup, mac-code, access read|ask|send, approve ID, deny ID, history unlock|import
+Agents: connect [CLIENT], mcp, on-message -- COMMAND
+Machine: service install|status|uninstall, doctor, update, demo
+More: freebubbles help COMMAND, help remote, help archive`
+
+const decide = 'approve ID | deny ID     Owner only. Decide on a send within 5 minutes, in a terminal'
+
+const topics = {
+  access: `access                 Show who can send
+access read            Agents on this machine can read only
+access ask             You approve each send in a terminal (default)
+access send            Agents on this machine send at once
+Remote connections have their own setting.
+Run it yourself in a terminal.`,
+  mcp: `mcp                    MCP server over stdio, for an agent on this machine
+No port and no token. Register the command "freebubbles mcp" in your agent, or run freebubbles connect.`,
+  history: `history unlock         Owner only. Trust this machine with one device passcode
+history import [--attachments] [--since DATE]     Download Messages in iCloud. Run again to resume`,
+  service: `service install | status | uninstall     Keep receiving in the background (Linux systemd)`,
+  update: `update [--auto | --no-auto]     Update now, or turn the daily update on or off`,
+  setup: `setup [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
+Owner only. Sign in on Linux in a private terminal. Run again after a failed step.`,
+  approve: decide,
+  deny: decide,
+  stage: 'stage PATH             Let remote clients send this file',
+  remote: `Remote access, for agents on another machine. Every send still needs approve.
+serve [--port 7331] [--allow-write]                      Local HTTP with a token
+--mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
+client-config [--port 7331] [--allow-write] [--output NEW_FILE]
+              [--origin HTTPS_ORIGIN [--api-key | --chatgpt | --callback URL]]
+review --mode live --origin HTTPS_ORIGIN [--status]      Approve a connection
+grants | revoke ID                                       See or remove connections
+stage PATH                                               Let remote clients send this file
+tunnel [--port 7332] | probe [--port 7331] [--allow-write] [--modern]
+--mode demo serve --json-only --origin HTTPS_ORIGIN --chatgpt
+setup --mode demo|offline --origin HTTPS_ORIGIN [--until ISO_TIME]`,
+  archive: `Archives: read a copy of old messages without an account. Add --mode offline after setup.
+import PATH              freebubbles JSON
+import-db PATH           A copy of the Mac chat.db
+import-imsg PATH         imsg history --json
+import-contacts PATH     JSON contacts
+Then use chats, read, search, contacts and message.`
+}
+
+const flag = name => ({ files: 'file' })[name] ?? name.replace('_', '-')
+const option = (name, { type }) => {
+  return type === 'boolean' ? `[--${flag(name)}]` : `[--${flag(name)} ${type === 'integer' ? 'N' : name === 'files' ? 'PATH' : 'VALUE'}]`
+}
+
+export async function usage(tool) {
+  const { z } = await import('zod')
+  const { properties, required = [] } = z.toJSONSchema(tool.schema, { io: 'input' })
+  const args = tool.args ?? []
+  const positional = args.map(name => required.includes(name) ? name.toUpperCase() : `[${name.toUpperCase()}]`)
+  const options = Object.entries(properties).filter(([name]) => !args.includes(name))
+  const follow = tool.command === 'wait' ? ['[--follow]'] : []
+  return { line: ['freebubbles', tool.command, ...positional, ...options.map(([name, field]) => option(name, field)), ...follow].join(' '),
+    notes: Object.entries(properties).filter(([, field]) => field.description)
+      .map(([name, field]) => `  ${flag(name).padEnd(12)} ${field.description}`) }
+}
+
+export async function help(name) {
+  if (Object.hasOwn(topics, name ?? '')) return topics[name]
+  if (!name) return overview
+  const { tools } = await import('./tools.js')
+  const tool = tools.find(t => t.command === name)
+  if (!tool) return overview
+  const { line, notes } = await usage(tool)
+  if (name === 'wait') notes.push('  follow       Keep receiving and print each message, instead of waiting once')
+  return [line, tool.description, ...(notes.length ? ['', ...notes] : [])].join('\n')
+}

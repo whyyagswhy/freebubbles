@@ -10,9 +10,18 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { openProvider } from '../src/provider.js'
 import { Engine } from '../src/engine.js'
-import { cli, connect, liveFixture as fixture } from './support.js'
+import { cli, connect, liveFixture as fixture, stored } from './support.js'
 
 const chat = 'mailto:friend@example.invalid'
+
+function inStore(read) {
+  const provider = openProvider('live')
+  try {
+    return read(provider)
+  } finally {
+    provider.db.close()
+  }
+}
 
 test('named single-peer group stays separate from an existing direct chat', async t => {
   fixture(t)
@@ -137,12 +146,12 @@ test('invalid commands and arguments do not start the default live engine', t =>
 test('the owner can inspect and decline a request when the engine is unavailable', t => {
   const home = fixture(t)
   cli('setup')
-  const item = cli('send', '--chat', chat, '--text', 'fixture')
+  const item = cli('send', chat, 'fixture')
   const java = join(home, '.freebubbles/engine/OpenBubbles/lib/runtime/bin/java')
   renameSync(java, java + '.missing')
-  const state = () => cli('request', '--request-id', item.id).state
-  assert.equal(state(), 'pending')
-  execFileSync('python3', ['test/terminal.py', 'deny', item.id, item.id, '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
+  const state = () => cli('request', item.request_id).state
+  assert.equal(state(), 'needs_approval')
+  execFileSync('python3', ['test/terminal.py', 'deny', item.request_id, item.request_id, '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
   assert.equal(state(), 'denied')
 })
 
@@ -181,18 +190,20 @@ test('setup enables live CLI reads, deduplicates replay and keeps archives separ
   const status = cli('status')
   assert.equal(status.mode, 'live')
   assert.deepEqual(status, cli('--mode', 'live', 'status'))
-  assert.deepEqual(cli('handles').handles, ['mailto:me@example.invalid'])
-  assert.equal(cli('chats').chats[0].id, chat)
-  assert.equal(cli('contacts').contacts[0].handle, chat)
-  assert.equal(cli('contacts', '--query', 'A Friend').contacts.length, 0)
+  assert.deepEqual(cli('status').handles, ['mailto:me@example.invalid'])
+  assert.equal(cli('chats').chats[0].chat, chat)
+  assert.equal(cli('contacts', 'friend@').contacts[0].chat, chat)
+  assert.equal(cli('contacts', 'A Friend').contacts.length, 0)
   assert.equal(cli('setup', '--contacts').imported_contacts, 2)
-  assert.equal(cli('contacts', '--query', 'A Friend').contacts[0].handle, chat)
+  const [friend] = cli('contacts', 'A Friend').contacts
+  assert.deepEqual([friend.name, friend.handle, friend.chat], ['A Friend', 'friend@example.invalid', chat])
   process.env.FAKE_EMPTY = '1'
   assert.equal(cli('setup', '--contacts').imported_contacts, 0)
-  assert.deepEqual(cli('contacts').contacts, [{ handle: chat, name: chat }])
-  assert.equal(cli('history', '--chat', chat).messages[0].text, 'Test 100%')
-  assert.equal(cli('search', '--query', '%').messages.length, 1)
-  assert.equal(cli('watch', '--after', '1').messages.length, 0)
+  assert.equal(cli('contacts', 'A Friend').contacts.length, 0)
+  assert.deepEqual(inStore(p => p.listContacts({ query: '', limit: 20, offset: 0 }).contacts.map(c => ({ ...c }))), [{ handle: chat, name: chat }])
+  assert.equal(cli('read', chat).messages[0].text, 'Test 100%')
+  assert.equal(cli('search', '%').messages.length, 1)
+  assert.equal(cli('wait', '--after', '1', '--timeout', '0').messages.length, 0)
   assert.equal(cli('--mode', 'offline', 'status').messages, 0)
   assert.equal(cli('demo').mode, 'demo')
   for (const file of ['store.sqlite', 'session.json']) {
@@ -209,9 +220,9 @@ test('history is opt-in, pages oldest first in the store, and preserves live row
   assert.equal(result.imported_messages, 2)
   assert.equal(result.imported_contacts, 2)
   assert.equal(result.messages, 3)
-  assert.deepEqual(cli('history', '--chat', 'group:team').messages.map(m => m.id), ['second', 'older'])
-  assert.equal(cli('history', '--chat', 'group:team').messages[1].contact, 'A Friend')
-  assert.deepEqual(cli('history', '--chat', chat).messages.map(m => m.id), ['first'])
+  assert.deepEqual(cli('read', 'group:team').messages.map(m => m.id), ['older', 'second'])
+  assert.equal(cli('read', 'group:team').messages[0].from, 'A Friend')
+  assert.deepEqual(cli('read', chat).messages.map(m => m.id), ['first'])
   const retry = cli('setup', '--history')
   assert.equal(retry.imported_chats, 0)
   assert.equal(retry.imported_messages, 0)
@@ -225,16 +236,20 @@ test('a matching cloud message identifies a legacy group without merging groups 
   const result = cli('setup', '--history')
   assert.equal(result.imported_messages, 1)
   assert.equal(result.chats, 3)
-  assert.deepEqual(cli('history', '--chat', 'group:team').messages.map(m => m.id), ['live', 'second', 'older'])
-  assert.deepEqual(cli('watch', '--chat', 'group:team', '--after', '0').messages.map(m => m.id), ['second', 'live', 'older'])
-  assert.deepEqual(cli('history', '--chat', 'group:another').messages.map(m => m.id), ['unrelated'])
+  assert.deepEqual(cli('read', 'group:team').messages.map(m => m.id), ['older', 'second', 'live'])
+  const provider = openProvider('live')
+  assert.deepEqual(provider.messages({ chat: 'group:team', after: 0, limit: 10 }).messages.map(m => m.id), ['second', 'live', 'older'])
+  provider.db.close()
+  assert.deepEqual(cli('wait', '--chat', 'group:team', '--after', '0', '--timeout', '0').messages.map(m => m.id), ['second', 'live'])
+  assert.deepEqual(cli('read', 'group:another').messages.map(m => m.id), ['unrelated'])
 })
 
 test('failed history leaves no partial pages and does not discard the saved session', t => {
   fixture(t)
   process.env.FAKE_FAILURE = 'history_locked'
   assert.equal(cli('setup', '--history').error.code, 'history_locked')
-  assert.equal(cli('status').live, true)
+  const status = cli('status')
+  assert.deepEqual([status.mode, status.connected], ['live', true])
   process.env.FAKE_FAILURE = 'history_failed'
   assert.equal(cli('setup', '--history').error.code, 'history_failed')
   assert.equal(cli('status').messages, 1)
@@ -247,11 +262,11 @@ test('group history follows the conversation ID through membership changes', t =
   fixture(t)
   process.env.FAKE_GROUP = '1'
   assert.equal(cli('setup').connected, true)
-  const groups = cli('chats').chats.filter(c => c.members.length > 1)
+  const groups = cli('chats').chats.filter(c => c.members?.length > 1)
   assert.equal(groups.length, 2)
   const group = groups.find(c => c.members.length === 3)
-  assert.deepEqual(cli('history', '--chat', group.id).messages.map(m => m.id), ['third', 'second'])
-  assert.deepEqual(cli('watch', '--after', '2', '--chat', group.id).messages.map(m => m.id), ['third'])
+  assert.deepEqual(cli('read', group.chat).messages.map(m => m.id), ['second', 'third'])
+  assert.deepEqual(cli('wait', '--after', '2', '--chat', group.chat, '--timeout', '0').messages.map(m => m.id), ['third'])
 })
 
 test('a peer reports an engine disconnect instead of stale live status', async t => {
@@ -291,34 +306,36 @@ test('failed setup leaves offline default and strips raw diagnostics', t => {
 test('live sends require an owner decision and a matching recorded confirmation', async t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
-  assert.equal(cli('send', '--chat', chat, '--address', chat, '--text', 'test').error.code, 'invalid_input')
-  const request = cli('send', '--address', chat, '--text', 'outgoing')
-  assert.equal(request.state, 'pending')
-  assert.equal(request.action.sender, 'mailto:me@example.invalid')
-  assert.equal(cli('approve', request.id).error.code, 'owner_required')
+  assert.equal(cli('send', '--chat', chat, chat, 'test').error.code, 'usage')
+  const request = cli('send', chat, 'outgoing')
+  assert.equal(request.state, 'needs_approval')
+  assert.equal(cli('approve', request.request_id).error.code, 'owner_required')
   const provider = openProvider('live')
   t.after(() => { provider.engine.close(); provider.db.close() })
   await provider.connect()
-  const item = provider.proposal(request.id)
+  const item = provider.proposal(request.request_id)
+  assert.equal(item.state, 'pending')
+  assert.equal(item.action.sender, 'mailto:me@example.invalid')
   const sent = await provider.decide(item, true)
   assert.equal(sent.state, 'accepted')
   assert.equal(sent.result.confirmed, true)
   assert.equal(sent.result.chat, chat)
   await assert.rejects(provider.decide(item, true), { code: 'not_pending' })
-  assert.deepEqual(cli('history', '--chat', chat).messages.map(m => m.text), ['outgoing', 'Test 100%'])
+  assert.deepEqual(cli('read', chat).messages.map(m => m.text), ['Test 100%', 'outgoing'])
 })
 
 test('a failed send cannot be repeated or appear in history', async t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
   process.env.FAKE_FAILURE = 'send_failed'
-  const request = cli('send', '--chat', chat, '--text', 'not sent')
+  const request = cli('send', chat, 'not sent')
   const provider = openProvider('live')
   t.after(() => { provider.engine.close(); provider.db.close() })
   await provider.connect()
-  const item = provider.proposal(request.id)
+  const item = provider.proposal(request.request_id)
   await assert.rejects(provider.decide(item, true), { code: 'send_failed' })
-  assert.equal(provider.proposal(request.id).state, 'unknown')
+  assert.equal(provider.proposal(request.request_id).state, 'unknown')
+  assert.equal(cli('request', request.request_id).state, 'unconfirmed')
   await assert.rejects(provider.decide(item, true), { code: 'not_pending' })
   assert.equal(provider.status().messages, 1)
 })
@@ -327,18 +344,18 @@ test('interactive send reviews the exact request before sending once', t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
   const output = execFileSync('python3', ['test/terminal.py', 'send', 'terminal-test', 'terminal-test',
-    '--address', 'friend@example.invalid', '--text', 'check terminal'], { encoding: 'utf8', timeout: 10000 })
+    'friend@example.invalid', 'check terminal'], { encoding: 'utf8', timeout: 10000 })
   const review = output.split('press Enter to cancel:')[0]
   assert.match(review, /check terminal/)
   assert.ok(review.includes(chat))
-  assert.match(output, /"state": "accepted"/)
-  assert.equal(cli('search', '--query', 'check terminal').messages.length, 1)
+  assert.match(output, /^sent: friend@example\.invalid\r?\nrequest_id: terminal-test\r?$/m)
+  assert.equal(cli('search', 'check terminal').messages.length, 1)
 })
 
-test('watch --follow shares one engine with a concurrent sender', { timeout: 10000 }, async t => {
+test('wait --follow shares one engine with a concurrent sender', { timeout: 10000 }, async t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
-  const child = spawn('bin/freebubbles', ['--json', 'watch', '--follow', '--after', '0'])
+  const child = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'])
   t.after(() => child.kill())
   const rows = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   assert.equal(JSON.parse((await rows.next()).value).cursor, 1)
@@ -346,10 +363,13 @@ test('watch --follow shares one engine with a concurrent sender', { timeout: 100
   t.after(() => { provider.engine.close(); provider.db.close() })
   await provider.connect()
   const item = await provider.propose('send', { request_id: 'watch-test', chat, text: 'live change' })
-  await provider.decide(item, true)
-  assert.equal(JSON.parse((await rows.next()).value).messages[0].text, 'live change')
+  assert.equal(provider.engine.child, undefined)
+  const { result } = await provider.decide(item, true)
+  assert.equal(stored(result.message).text, 'live change')
+  assert.equal((await provider.syncHistory()).imported_messages, 2)
   child.kill()
   await once(child, 'close')
+  assert.equal((await rows.next()).done, true)
 })
 
 test('a following peer reads committed rows and exits when the receiver stops', { timeout: 10000 }, async t => {
@@ -364,7 +384,7 @@ test('a following peer reads committed rows and exits when the receiver stops', 
   const frames = createInterface({ input: observer })[Symbol.asyncIterator]()
   observer.write('{"id":1,"method":"status"}\n')
   assert.equal(JSON.parse((await frames.next()).value).result.notifications, true)
-  const peer = spawn('bin/freebubbles', ['--json', 'watch', '--follow', '--after', '0', '--limit', '1'])
+  const peer = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'])
   t.after(() => peer.kill())
   const rows = createInterface({ input: peer.stdout })[Symbol.asyncIterator]()
   assert.equal(JSON.parse((await rows.next()).value).cursor, 1)
@@ -372,15 +392,16 @@ test('a following peer reads committed rows and exits when the receiver stops', 
     const item = owner.propose('send', { request_id: `watch-${text}`, chat, text })
     await owner.decide(item, true)
     assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
-    assert.equal(JSON.parse((await rows.next()).value).messages[0].text, text)
+    owner.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'message', id: `in-${text}`, sender: chat, members: [chat],
+      service: 'imessage', parts: [{ type: 'text', idx: 0, text: `${text} back` }], time: new Date().toISOString() }) + '\n'))
+    assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
+    assert.deepEqual(JSON.parse((await rows.next()).value).messages.map(m => m.text), [`${text} back`])
   }
   const importer = openProvider('live')
   t.after(() => { importer.engine.close(); importer.db.close() })
   await importer.connect()
   assert.equal((await importer.syncHistory()).imported_messages, 2)
   assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
-  assert.equal(JSON.parse((await rows.next()).value).messages[0].id, 'older')
-  assert.equal(JSON.parse((await rows.next()).value).messages[0].id, 'second')
   owner.engine.close()
   assert.equal(JSON.parse((await rows.next()).value).error.code, 'engine_closed')
 })
@@ -397,18 +418,22 @@ test('live MCP reads the shared local store and cannot approve proposals', { tim
   t.after(() => child.kill())
   const [line] = await once(createInterface({ input: child.stdout }), 'line')
   const { url } = JSON.parse(line)
-  assert.equal(cli('probe', '--port', port).status.live, true)
+  const { status } = cli('probe', '--port', port)
+  assert.deepEqual([status.connected, status.mode], [true, undefined])
   const token = scope => readFileSync(join(home, 'openbubbles', `${scope}.token`), 'utf8')
   const reader = await connect(t, url, token('read'))
-  assert.equal((await reader.call('get_history', { chat })).structuredContent.messages[0].text, 'Test 100%')
-  assert.equal((await reader.call('propose_direct')).structuredContent.error.code, 'insufficient_scope')
+  assert.equal((await reader.call('read_chat', { chat })).result.messages[0].text, 'Test 100%')
+  assert.equal((await reader.call('send_message')).result.error.code, 'insufficient_scope')
   const writer = await connect(t, url, token('write'))
   const tools = (await writer.client.listTools()).tools.filter(t => !t.annotations.readOnlyHint)
-  assert.deepEqual(tools.map(t => t.name).sort(), ['propose_direct', 'propose_groupsend', 'propose_message', 'propose_read', 'propose_reply', 'propose_tapback', 'propose_typing', 'save_attachment'])
-  const item = await writer.call('propose_message', { chat, text: 'pending', request_id: 'mcp-proposal' })
-  assert.equal(item.structuredContent.state, 'pending')
-  const direct = await writer.call('propose_direct', { address: chat, text: 'pending', request_id: 'mcp-direct' })
-  assert.deepEqual(direct.structuredContent.action.destination.members, [chat])
-  assert.equal((await writer.call('approve')).structuredContent.error.code, 'unknown_tool')
+  assert.deepEqual(tools.map(t => t.name).sort(), ['mark_read', 'react', 'save_attachment', 'send_message', 'set_typing'])
+  const item = await writer.call('send_message', { to: chat, text: 'pending', request_id: 'mcp-proposal' })
+  assert.equal(item.result.state, 'needs_approval')
+  const direct = await writer.call('send_message', { to: 'new@example.invalid', text: 'pending', request_id: 'mcp-direct' })
+  assert.equal(direct.result.state, 'needs_approval')
+  const actionOf = id => inStore(p => p.proposal(id)).action
+  assert.deepEqual(actionOf('mcp-proposal').destination.members, [chat])
+  assert.deepEqual([actionOf('mcp-direct').kind, actionOf('mcp-direct').destination.members], ['direct', ['mailto:new@example.invalid']])
+  assert.equal((await writer.call('approve')).result.error.code, 'unknown_tool')
   assert.equal(cli('status').messages, 1)
 })

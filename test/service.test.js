@@ -6,6 +6,7 @@ import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { append, openDatabase } from '../src/data.js'
 import { cli, isolate, owner } from './support.js'
 
 async function start(t, args) {
@@ -31,7 +32,7 @@ async function port() {
   return String(value)
 }
 
-test('headless CLI starts the server, probes it and follows an approved local change', { timeout: 20000 }, async t => {
+test('headless CLI starts the server, probes it and follows a local change after an approved send', { timeout: 20000 }, async t => {
   const home = isolate(t)
   const local = await port()
   const options = ['--port', local, '--allow-write']
@@ -47,12 +48,23 @@ test('headless CLI starts the server, probes it and follows an approved local ch
   assert.equal(modern.protocol, '2026-07-28')
   assert.deepEqual(modern.tools, probe.tools)
   assert.deepEqual(modern.status, probe.status)
-  assert.equal(probe.status.live, false)
-  assert.ok(probe.tools.includes('propose_message'))
-  const watch = start(t, ['watch', '--after', '2', '--follow'])
-  const item = cli('--mode', 'demo', 'send', '--chat', 'picnic', '--text', 'watch me')
-  owner('approve', item.id)
-  assert.equal((await watch).messages[0].text, 'watch me')
+  assert.equal(probe.status.mode, 'demo')
+  assert.equal(probe.status.connected, false)
+  assert.ok(probe.tools.includes('send_message'))
+  const wait = start(t, ['wait', '--after', '2', '--follow'])
+  const item = cli('--mode', 'demo', 'send', 'picnic', 'watch me')
+  assert.equal(item.state, 'needs_approval')
+  owner('approve', item.request_id)
+  const { message } = cli('--mode', 'demo', 'request', item.request_id)
+  assert.equal(cli('--mode', 'demo', 'read', 'picnic').messages.at(-1).text, 'watch me')
+  const writer = openDatabase('demo')
+  t.after(() => writer.close())
+  append(writer, { chats: [], messages: [
+    { id: 'answer', chat: 'picnic', sender: 'sam', time: new Date().toISOString(), text: 'I see it', reply_to: message }
+  ] })
+  const { messages, cursor } = await wait
+  assert.deepEqual(messages.map(m => [m.id, m.from, m.text, m.reply_to]), [['answer', 'Sam Rivera', 'I see it', message]])
+  assert.equal(cursor, 4)
 })
 
 test('HTTPS proxy configuration advertises the public resource only on the configured Host', { timeout: 20000 }, async t => {

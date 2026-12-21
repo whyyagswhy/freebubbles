@@ -1,24 +1,23 @@
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { once } from 'node:events'
-import { setTimeout as sleep } from 'node:timers/promises'
-import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
+import { help } from './help.js'
 import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
-const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
-  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since',
-  'reply-to', 'reply-part', 'emoji', 'part', 'kind', 'out', 'service']
+const strings = ['mode', 'port', 'origin', 'callback', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
+  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id']
+const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
-  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments', 'remove', 'stop', 'off']
+  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments',
+  'unread', 'sms', 'remove', 'stop', 'off']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
-  member: { type: 'string', multiple: true },
   file: { type: 'string', multiple: true }
 }
 const args = process.argv.slice(2)
@@ -137,70 +136,16 @@ async function unlockHistory(engine, state) {
   return { unlocked: true, passcode_file: join(state, 'keychain-passcode'), next }
 }
 
-function help() {
-  console.log(`freebubbles [--mode offline|demo|live] [--json] COMMAND
-  --version              Print the installed version and commit when available
-  demo                   Try a fictional chat without a Mac or account
-  doctor [--origin HTTPS_ORIGIN --port 7332] | status | handles
-  setup [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
-                         Sign in on Linux x64 or ARM64 after the one-time Mac step
-  setup --hardware-only  Run privately on a Mac to print its activation code
-  history unlock         Owner only: trust this box in iCloud Keychain with one device passcode
-  history import [--attachments] [--since DATE]   Download Messages in iCloud; resumes
-  service install | uninstall | status              Linux systemd user service
-  update [--auto | --no-auto]                      Refresh or manage the daily check
-  setup --mode demo|offline --origin HTTPS_ORIGIN [--until ISO_TIME]   Prepare owner review only
-  review --mode demo|offline [--status]              --json is always status-only
-  review --mode live --origin HTTPS_ORIGIN [--status]  Approve a connection in a private terminal
-  import PATH            JSON archive; offline only
-  import-imsg PATH       imsg history --json export; offline only
-  import-db PATH         Trusted, copied Messages chat.db; offline only
-  import-contacts PATH   JSON contacts; offline only
-  chats | contacts [--query TEXT]                    [--offset N] [--limit N]
-  history --chat ID                                [--before N] [--limit N]
-  message --chat ID --target MESSAGE
-  search --query TEXT [--chat ID]                  [--before N] [--limit N]
-  watch --after N [--chat ID] [--limit N]
-  watch --follow [--after N] [--chat ID] [--limit N]
-  events [--after N] [--chat ID] [--kind KIND] [--limit N]   Live only. Typing is hidden unless --kind typing
-  serve [--port 7331] [--allow-write]               Loopback only by default
-  --mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
-  tunnel [--port 7332]                              Print proxy commands only. Never starts a tunnel.
-  --mode demo serve --json-only --origin HTTPS_ORIGIN --chatgpt   Read-only, no SSE
-  client-config [--port 7331] [--allow-write] [--output NEW_FILE] [--origin HTTPS_ORIGIN [--api-key | --chatgpt | --callback URL]]
-  probe [--port 7331] [--allow-write] [--modern]    Local MCP discovery and status
-  grants | revoke ID                                Owner access management
-  on-message [-- COMMAND ARGS | --off]              Run COMMAND for new messages, with JSON on stdin. The service runs it
-
-Demo simulates. Live sends only after owner approval. Use --request-id ID for retries.
-  group --title TEXT --member HANDLE --member HANDLE   Demo only
-  chat --chat ID                                    Live only
-  direct --address HANDLE --text TEXT                 Live only
-  send --chat ID --text TEXT                          [--service imessage|sms]
-  send --address HANDLE --text TEXT                   [--service imessage|sms] Live only
-  send --member HANDLE --member HANDLE --text TEXT    [--title NAME] [--service imessage|sms] Live only
-  reply --chat ID --target MESSAGE --text TEXT [--reply-part PART]
-  tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question [--remove] [--part N]
-  tapback --chat ID --target MESSAGE --reaction emoji --emoji EMOJI [--remove] [--part N]
-  read --chat ID [--target MESSAGE]                   Live only. Defaults to the latest received message
-  typing --chat ID [--stop]                           Live only
-  send ... --reply-to MESSAGE [--reply-part PART]     Reply, with --chat only
-  send ... --file PATH [--file PATH]                  Stage and send files, up to 10. --text is then optional
-  download --chat ID --target MESSAGE --part N --out PATH   Save an attachment, live only, up to 100 MiB
-Demo only:
-  file --chat ID --digest SHA256 --name NAME
-Demo and live:
-  stage PATH             Stage a file for send, up to 4 MiB in demo and 25 MiB in live
-  request --request-id ID | approve ID | deny ID
-After setup, live is the default. Use --mode offline for archives.
-Live sends texts, files and replies to one person or a group, and tapbacks, read receipts and typing one-to-one. SMS relays plain text through your paired iPhone and has no group names. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
-See docs/live.md for setup and limits.`)
+async function requireOwner() {
+  const { check } = await import('./data.js')
+  check(process.stdin.isTTY && process.stdout.isTTY, 'owner_required', 'Only the owner can do this, in an interactive terminal.')
 }
 
-async function confirm(details) {
+async function confirm({ action, ...details }) {
   const { check } = await import('./data.js')
-  check(process.stdin.isTTY && process.stdout.isTTY, 'owner_required', 'Review in an interactive owner terminal.')
-  console.log(printable(JSON.stringify({ mode, ...details }, null, 2)))
+  await requireOwner()
+  const { input, ...shown } = action ?? {}
+  console.log(printable(JSON.stringify({ mode, ...details, ...(action && { action: shown }) }, null, 2)))
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   try {
     const answer = await rl.question('Type the exact request ID to confirm, or press Enter to cancel: ')
@@ -211,13 +156,14 @@ async function confirm(details) {
 }
 
 async function main() {
-  const { values: v, positionals: [command, ...rest], tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true })
+  const { values: v, positionals: [name, ...rest], tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true })
+  const command = name === 'watch' && v.follow ? 'wait' : name
   currentCommand = command
   if (v.version || command === 'version') {
     const info = versionInfo()
     return console.log(json ? JSON.stringify(info) : ['freebubbles', info.version, info.commit].filter(Boolean).join(' '))
   }
-  if (v.help || !command || command === 'help') return help()
+  if (v.help || !command || command === 'help') return console.log(await help(command === 'help' ? rest[0] : command))
   if (command === 'review' || (command === 'setup' && (v.origin || v.mode === 'demo' || v.mode === 'offline'))) {
     const { runReview } = await import('./review.mjs')
     const commandIndex = tokens.find(t => t.kind === 'positional').index
@@ -232,12 +178,18 @@ async function main() {
   check(process.platform !== 'win32', 'unsupported_platform', 'Use freebubbles inside Ubuntu on WSL2, not native Windows.')
   const { openProvider, OpenBubbles } = await import('./provider.js')
   const { configured, install, saveSession, sessionPath } = await import('./engine.js')
-  const { tools, invoke } = await import('./tools.js')
+  const { tools, invoke, parseInput } = await import('./tools.js')
+  const { accessChoices, readAccess, saveAccess } = await import('./access.js')
   mode = command === 'demo' ? 'demo' : v.mode ?? (command === 'setup' || configured() ? 'live' : mode)
   const fields = Object.keys(v).filter(key => !['mode', 'json'].includes(key))
   function expect(count, allowed = []) {
     check(rest.length === count && fields.every(k => allowed.includes(k)),
       'usage', 'Wrong arguments. Run freebubbles --help.')
+  }
+  if (command === 'mcp') {
+    expect(0)
+    const { runStdio } = await import('./mcp.js')
+    return runStdio(v.mode)
   }
   if (command === 'tunnel') {
     expect(0, ['port'])
@@ -310,7 +262,7 @@ async function main() {
     const imported = history && !locked ? await live.syncHistory() : {}
     return print({ ...live.status(), ...await live.keychain(), ...keychain, imported_contacts, ...imported,
       next: locked ? 'History stays locked until you run freebubbles history unlock, then freebubbles history import.'
-        : 'Use freebubbles service install to keep receiving messages, or freebubbles watch --follow.' })
+        : 'Use freebubbles service install to keep receiving messages, or freebubbles wait --follow.' })
   }
   const provider = openProvider(mode)
   const db = provider.db
@@ -318,10 +270,16 @@ async function main() {
   async function connect() {
     if (!engine) return
     await provider.connect()
-    if (v.follow || command === 'serve') await engine.share(provider.handles)
+    if (command === 'wait' || command === 'serve') await engine.share(provider.handles)
     if ((v.follow || command === 'serve') && engine.child) {
       const { runOnMessage } = await import('./on-message.js')
-      runOnMessage(provider).catch(() => {})
+      const { People } = await import('./people.js')
+      const { messageView } = await import('./view.js')
+      const view = messages => {
+        const people = new People(db)
+        return messages.map(message => messageView(message, people))
+      }
+      runOnMessage(provider, { view }).catch(() => {})
     }
   }
   if (command === 'on-message') {
@@ -330,17 +288,11 @@ async function main() {
     const { clearOnMessage, setOnMessage, showOnMessage } = await import('./on-message.js')
     if (v.off) return print(clearOnMessage(db))
     if (!rest.length) return print(showOnMessage(db))
-    check(process.stdin.isTTY && process.stdout.isTTY, 'owner_required', 'Only the owner can set this command, in an interactive terminal.')
+    await requireOwner()
     return print(setOnMessage(db, rest))
   }
-  if (command === 'handles') {
-    expect(0)
-    check(engine, 'unsupported_action', 'Run setup for OpenBubbles first.')
-    await connect()
-    return print(await engine.call('handles'))
-  }
-  if (command === 'history' && rest.length) {
-    currentCommand = `history ${rest[0]}`
+  if (command === 'history') {
+    currentCommand = `history ${rest[0] ?? ''}`.trim()
     expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])
     check(['unlock', 'import'].includes(rest[0]), 'usage', 'Use history unlock or history import.')
     check(engine, 'unsupported_action', 'Run freebubbles setup first. History unlock and import need a live session.')
@@ -351,9 +303,7 @@ async function main() {
     const imported = await provider.syncHistory({ since: since?.toISOString(), attachments: Boolean(v.attachments) })
     return print({ ...provider.status(), ...imported })
   }
-  const direct = command === 'send' && v.address !== undefined
-  const group = command === 'send' && v.member !== undefined
-  const tool = tools.find(t => t.command === (direct ? 'direct' : group ? 'groupsend' : command))
+  const tool = tools.find(t => t.command === command)
   if (command === 'demo') {
     expect(0)
     check(!v.mode || v.mode === 'demo', 'usage', 'Run freebubbles demo without a mode.')
@@ -361,52 +311,65 @@ async function main() {
     if (json) return print(result)
     console.log('picnic  /  simulated chat')
     for (const { sender, text } of result.messages) console.log(`  ${sender.padEnd(3)}  ${text}`)
-    console.log('\nTry: freebubbles --mode demo search --query pears')
+    console.log('\nTry: freebubbles --mode demo search pears')
     return
   }
+  if (command === 'access') {
+    expect(rest.length ? 1 : 0)
+    check(provider.writable, 'unsupported_action', 'Run freebubbles setup first.')
+    const [level] = rest
+    if (level) {
+      check(Object.hasOwn(accessChoices, level), 'usage', 'Choose read, ask or send.')
+      await requireOwner()
+      console.log(accessChoices[level])
+      if (level === 'send') check(await askLine('Type send to confirm, or press Enter to cancel: ') === 'send', 'cancelled', 'Nothing changed.')
+      saveAccess(provider.storage, level)
+    }
+    const access = readAccess(provider.storage)
+    return print({ access, means: accessChoices[access] })
+  }
   if (tool) {
-    const input = {}
+    const names = tool.args ?? []
+    const known = [...Object.keys(tool.schema.shape), ...(command === 'wait' ? ['follow'] : [])]
+    const inputName = key => key === 'file' ? 'files' : key.replace('-', '_')
+    if (rest.length > names.length || !fields.every(key => known.includes(inputName(key)) && !names.includes(inputName(key)))) {
+      const { usage } = await import('./help.js')
+      check(false, 'usage', `Use ${(await usage(tool)).line}. Quote text that has spaces.`)
+    }
+    const input = Object.fromEntries(rest.map((value, i) => [names[i], value]))
     for (const key of fields) {
-      if (key === 'follow' && command === 'watch') continue
-      if (key === 'file') continue
-      const name = key === 'member' ? 'members' : key.replace('-', '_')
-      input[name] = ['limit', 'offset', 'before', 'after', 'part'].includes(key) ? parseNumberOption(v[key]) : v[key]
+      if (key !== 'follow') input[inputName(key)] = numbers.includes(key) ? parseNumberOption(v[key]) : v[key]
     }
-    expect(0, fields)
-    if (v.file) {
-      check(['send', 'direct', 'groupsend'].includes(tool.command) && provider.writable, 'usage', '--file works only with send in demo or live mode.')
-      input.files = v.file.map(path => { const { name, digest } = provider.stage(path); return { name, digest } })
+    if (input.files) input.files = input.files.map(path => resolve(path))
+    if (input.out && !isAbsolute(input.out)) input.out = `${process.cwd()}/${input.out}`
+    const settings = () => ({ local: true, access: () => readAccess(provider.storage) })
+    parseInput(tool, input, true)
+    if (engine && (tool.engine || (tool.receives && input.timeout !== 0))) await connect()
+    if (!v.follow) {
+      const result = await invoke(provider, tool, input, settings())
+      if (result.state !== 'needs_approval' || json || !process.stdin.isTTY || !process.stdout.isTTY) return print(result)
+      const item = provider.proposal(result.request_id)
+      await confirm(item)
+      await provider.decide(item, true)
+      return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, settings()))
     }
-    const tail = command === 'watch' && v.follow && input.after === undefined
-    if (tail) input.after = 0
-    if (tool.write) input.request_id ??= randomUUID()
-    if (engine && (command === 'status' || tool.write || tool.saves || v.follow)) {
-      check(!tool.mode || tool.mode === mode, 'unsupported_action', `Use ${tool.mode} mode for this command.`)
-      tool.schema.parse(input)
-      await connect()
-    }
-    if (tail) input.after = db.prepare('SELECT coalesce(max(seq),0) cursor FROM messages').get().cursor
-    if (v.follow) {
-      process.stdout.on('error', error => {
-        if (error.code !== 'EPIPE') throw error
-        engine?.close()
-        process.exit(0)
-      })
-      if (!json && process.stdout.isTTY) console.error('Watching for messages. Press Ctrl+C to stop.')
-    }
-    do {
-      const change = v.follow && engine?.nextChange()
-      let result = await invoke(provider, tool, input, true)
-      if (tool.write && engine && result.state === 'pending' && !json && process.stdin.isTTY && process.stdout.isTTY) {
-        const item = provider.proposal(result.id)
-        await confirm(item)
-        result = await provider.decide(item, true)
-      }
-      if (!v.follow) return print(result)
+    process.stdout.on('error', error => {
+      if (error.code !== 'EPIPE') throw error
+      engine?.close()
+      process.exit(0)
+    })
+    if (!json && process.stdout.isTTY) console.error('Waiting for messages. Press Ctrl+C to stop.')
+    const stop = new AbortController()
+    const closed = engine?.closed.promise.then(error => {
+      stop.abort()
+      throw error
+    })
+    for (input.after ??= provider.latest(); ;) {
+      const page = invoke(provider, tool, { ...input, timeout: 600 }, { ...settings(), signal: stop.signal })
+      const result = await Promise.race([page, closed].filter(Boolean))
+      input.after = result.cursor
       if (result.messages.length && !print(result)) await once(process.stdout, 'drain')
-      if (result.cursor !== null) input.after = result.cursor
-      else await (change ?? sleep(1000))
-    } while (true)
+    }
   }
   if (command === 'doctor') {
     expect(0, ['origin', 'port'])
@@ -418,7 +381,7 @@ async function main() {
     await connect()
     return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), node: process.version, platform: process.platform,
       arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database, remote,
-      next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or watch --follow.' : 'Use import, import-db or chats.' })
+      next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or wait.' : 'Use import, import-db or chats.' })
   }
   const imports = new Map([
     ['import', importArchive], ['import-db', importMessagesDB],
@@ -439,7 +402,8 @@ async function main() {
     check(item.state === 'pending', 'not_pending', 'Request expired or already reviewed.')
     await confirm({ ...item, decision: command })
     if (command === 'approve') await connect()
-    return print(await provider.decide(item, command === 'approve'))
+    await provider.decide(item, command === 'approve')
+    return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, { local: true }))
   }
   if (command === 'grants' || command === 'revoke') {
     expect(command === 'grants' ? 0 : 1)
@@ -459,9 +423,10 @@ async function main() {
 }
 
 main().catch(async error => {
-  const problem = String(error.code).startsWith('ERR_PARSE_ARGS') ? { code: 'usage', message: 'Run freebubbles --help.' } :
+  const problem = String(error.code).startsWith('ERR_PARSE_ARGS') ? { code: 'usage', message: 'Unknown or incomplete option. Run freebubbles help COMMAND. Put -- before text that starts with a dash.' } :
     error.code === 'ERR_MODULE_NOT_FOUND' ? { code: 'missing_dependencies', message: 'Install the trusted lockfile with npm ci --ignore-scripts --no-audit --no-fund.' } :
     (await import('./tools.js')).failure(error)
-  print({ error: problem })
+  if (currentCommand === 'mcp') console.error(problem.message)
+  else print({ error: problem })
   process.exitCode = 1
 }).finally(() => engine?.close())

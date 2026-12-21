@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { append, check, directory, effects, frame, handles, indexSearchChunk, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
-import { destination, place, saveLimit, sendLimit, typeOf } from './attachments.js'
+import { destination, freeName, guardPrivate, place, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, sessionPath } from './engine.js'
 import { z } from 'zod'
 
@@ -52,13 +52,24 @@ export class Archive {
     this.db = openDatabase(this.storage)
   }
 
+  counts() {
+    return { ...this.db.prepare(`SELECT (SELECT count(*) FROM chats) chats,
+      (SELECT count(*) FROM contacts) contacts, (SELECT count(*) FROM messages) messages,
+      (SELECT coalesce(max(seq),0) FROM messages) cursor`).get() }
+  }
+
   status() {
-    return {
-      live: false, writable: this.writable,
-      ...this.db.prepare(`SELECT (SELECT count(*) FROM chats) chats,
-        (SELECT count(*) FROM contacts) contacts, (SELECT count(*) FROM messages) messages,
-        (SELECT coalesce(max(seq),0) FROM messages) cursor`).get()
-    }
+    return { live: false, writable: this.writable, ...this.counts() }
+  }
+
+  latest() {
+    return this.db.prepare('SELECT coalesce(max(seq),0) cursor FROM messages').get().cursor
+  }
+
+  locate(id) {
+    const row = this.db.prepare('SELECT chat FROM messages WHERE id=? ORDER BY seq DESC LIMIT 1').get(id)
+    check(row, 'unknown_message', 'No message has that ID. Take IDs from read_chat or search_messages.')
+    return { chat: row.chat, target: id }
   }
 
   listChats({ query, unread, limit, offset }) {
@@ -201,14 +212,6 @@ export class Archive {
     return { ...decode(fields), ...details, reactions: [...active.values()], events }
   }
 
-  events({ chat, kind, after, limit }) {
-    if (chat) this.chat(chat)
-    const rows = this.db.prepare(`SELECT seq,id,kind,chat,sender,time,target,data FROM events
-      WHERE ${chat ? 'chat=? AND ' : ''}${kind ? 'kind=?' : "kind<>'typing'"} AND seq>? ORDER BY seq LIMIT ?`)
-      .all(...(chat ? [chat] : []), ...(kind ? [kind] : []), after, limit)
-    return { events: rows.map(decodeEvent), cursor: rows.at(-1)?.seq ?? null }
-  }
-
   get arrived() { return 'TRUE' }
 
   arrivals({ chat, after, limit }) {
@@ -261,14 +264,22 @@ class Reviewed extends Archive {
   get fileLimit() { return 4 * 1024 ** 2 }
 
   stage(path) {
+    return this.keep(this.load(path))
+  }
+
+  load(path) {
+    guardPrivate(path)
     const mebibytes = this.fileLimit / 1024 ** 2
     const file = statSync(path, { throwIfNoEntry: false })
     check(file?.isFile() && file.size <= this.fileLimit, 'invalid_file', `Use an existing regular file up to ${mebibytes} MiB.`)
     const bytes = readFileSync(path)
     check(bytes.length <= this.fileLimit, 'invalid_file', `Use a file up to ${mebibytes} MiB.`)
-    const digest = createHash('sha256').update(bytes).digest('hex')
+    return { name: basename(path), digest: createHash('sha256').update(bytes).digest('hex'), bytes }
+  }
+
+  keep({ name, digest, bytes }) {
     this.db.prepare('INSERT OR IGNORE INTO uploads VALUES (?,?)').run(digest, bytes)
-    return { name: basename(path), digest, size: bytes.length }
+    return { name, digest, size: bytes.length }
   }
 
   requireMessage(chat, id) {
@@ -286,7 +297,7 @@ class Reviewed extends Archive {
   queue(request_id, action) {
     check(!['send', 'direct', 'groupsend'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
     const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
-    for (const file of [action, ...action.files ?? []].filter(item => item.digest)) {
+    for (const file of action.files ?? []) {
       const row = staged.get(file.digest)
       check(row, 'unknown_file', 'The owner must stage this file in the same mode first.')
       file.size = row.size
@@ -297,6 +308,16 @@ class Reviewed extends Archive {
     const item = this.proposal(request_id)
     check(JSON.stringify(item.action) === body, 'request_conflict', 'This ID belongs to a different request.')
     return item
+  }
+
+  known(id) {
+    return this.db.prepare('SELECT 1 FROM proposals WHERE id=?').get(id) && this.proposal(id)
+  }
+
+  recent(input) {
+    const row = this.db.prepare(`SELECT id FROM proposals WHERE json_extract(action,'$.input')=? AND state<>'failed'
+      AND expires > iif(state IN ('sending','unknown'),?,?) ORDER BY expires DESC LIMIT 1`).get(input, Date.now() - 86400000, Date.now())
+    return row && this.proposal(row.id)
   }
 
   claim(item, state, apply) {
@@ -327,7 +348,7 @@ export class Simulator extends Reviewed {
     check(!params.service, 'unsupported_action', 'Use live mode to send SMS.')
     const action = { kind, ...params }
     checkAction({ ...params, reply_to: kind === 'reply' ? params.target : params.reply_to })
-    if (params.chat) action.destination = this.chat(params.chat)
+    action.destination = params.chat ? this.chat(params.chat) : { members: params.members ?? [params.address] }
     for (const target of [params.target, params.reply_to]) {
       if (target) this.requireMessage(params.chat, target)
     }
@@ -340,20 +361,20 @@ export class Simulator extends Reviewed {
 
   simulate(action) {
     const id = randomUUID()
-    if (action.kind === 'group') {
-      append(this.db, { chats: [{ id, title: action.title, members: action.members }], messages: [] })
-      return { chat: id }
-    }
-    check(JSON.stringify(action.destination) === JSON.stringify(this.chat(action.chat)),
+    if (['read', 'typing'].includes(action.kind)) return { chat: action.chat }
+    const { address, members = [address], title = members.join(', ') } = action
+    const chat = action.chat ?? address ?? randomUUID()
+    if (action.chat) check(JSON.stringify(action.destination) === JSON.stringify(this.chat(chat)),
       'destination_changed', 'The recipient list changed. Create a new request.')
+    else append(this.db, { chats: [{ id: chat, title, members }], messages: [] })
     const message = {
-      id, chat: action.chat, sender: 'me', time: new Date().toISOString(),
+      id, chat, sender: 'me', time: new Date().toISOString(),
       text: action.text ?? null, reply_to: action.target ?? action.reply_to, reaction: reactionLabel(action),
-      files: action.files ?? (action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : []),
+      files: action.files,
       ...(action.reaction && { content: { part: action.part ?? 0 } })
     }
     append(this.db, { chats: [], messages: [message] })
-    return { message: id }
+    return { message: id, chat }
   }
 }
 
@@ -570,12 +591,13 @@ export class OpenBubbles extends Reviewed {
     check(current.account === action.account && current.sender === action.sender &&
       JSON.stringify(current.destination) === JSON.stringify(action.destination),
       'destination_changed', 'The account or recipients changed. Create a new request.')
+    if (this.engine.failure) throw this.engine.failure
     this.claim(item, 'sending')
     let result
     try {
       result = await this.deliver(action)
     } catch (error) {
-      const state = error.code === 'engine_busy' ? 'pending' : 'unknown'
+      const state = { engine_busy: 'pending', upload_failed: 'failed' }[error.code] ?? 'unknown'
       this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
       throw error
     }
@@ -742,12 +764,16 @@ export class OpenBubbles extends Reviewed {
     return result
   }
 
-  async saveAttachment({ chat, target, part, out }, local = false) {
+  firstPart(message) {
+    return this.db.prepare('SELECT min(part) part FROM attachments WHERE message=?').get(message).part
+  }
+
+  async saveAttachment({ chat, target, part = this.firstPart(target), out }, local = false) {
     const row = this.db.prepare(`SELECT a.name, a.mime, a.size, a.source FROM attachments a
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
     check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
     check(row.size <= saveLimit, 'too_large', 'The attachment is larger than 100 MiB.')
-    const { target: path, shown } = destination(out, local)
+    const { target: path, shown } = destination(out ?? freeName(row.name), local)
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     try {
       const temp = join(work, 'file')
