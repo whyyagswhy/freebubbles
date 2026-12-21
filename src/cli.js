@@ -9,9 +9,10 @@ import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
-  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since']
+  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since',
+  'reply-to', 'reply-part', 'emoji', 'part', 'kind']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
-  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments']
+  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments', 'remove', 'stop']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
@@ -157,7 +158,7 @@ function help() {
   search --query TEXT [--chat ID]                  [--before N] [--limit N]
   watch --after N [--chat ID] [--limit N]
   watch --follow [--after N] [--chat ID] [--limit N]
-  events [--after N] [--chat ID] [--limit N]           Live only
+  events [--after N] [--chat ID] [--kind KIND] [--limit N]   Live only. Typing is hidden unless --kind typing
   serve [--port 7331] [--allow-write]               Loopback only by default
   --mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
   tunnel [--port 7332]                              Print proxy commands only. Never starts a tunnel.
@@ -170,16 +171,19 @@ Demo simulates. Live sends only after owner approval. Use --request-id ID for re
   group --title TEXT --member HANDLE --member HANDLE   Demo only
   chat --chat ID                                    Live only
   direct --address HANDLE --text TEXT                 Live only
-  send --chat ID --text TEXT
+  send --chat ID --text TEXT [--reply-to MESSAGE [--reply-part PART]]
   send --address HANDLE --text TEXT                   Live only
+  reply --chat ID --target MESSAGE --text TEXT [--reply-part PART]
+  tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question [--remove] [--part N]
+  tapback --chat ID --target MESSAGE --reaction emoji --emoji EMOJI [--remove] [--part N]
+  read --chat ID [--target MESSAGE]                   Live only. Defaults to the latest received message
+  typing --chat ID [--stop]                           Live only
 Demo only:
-  reply --chat ID --target MESSAGE --text TEXT
-  tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question
   stage PATH | file --chat ID --digest SHA256 --name NAME
 Demo and live:
   request --request-id ID | approve ID | deny ID
 After setup, live is the default. Use --mode offline for archives.
-Live supports one-to-one text. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
+Live supports one-to-one text, replies, tapbacks, read receipts and typing. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
 See docs/live.md for setup and limits.`)
 }
 
@@ -341,7 +345,7 @@ async function main() {
     for (const key of fields) {
       if (key === 'follow' && command === 'watch') continue
       const name = key === 'member' ? 'members' : key.replace('-', '_')
-      input[name] = ['limit', 'offset', 'before', 'after'].includes(key) ? parseNumberOption(v[key]) : v[key]
+      input[name] = ['limit', 'offset', 'before', 'after', 'part'].includes(key) ? parseNumberOption(v[key]) : v[key]
     }
     expect(0, fields)
     const tail = command === 'watch' && v.follow && input.after === undefined
@@ -364,7 +368,7 @@ async function main() {
     do {
       const change = v.follow && engine?.nextChange()
       let result = await invoke(provider, tool, input)
-      if (command === 'send' && engine && result.state === 'pending' && !json && process.stdin.isTTY && process.stdout.isTTY) {
+      if (tool.write && engine && result.state === 'pending' && !json && process.stdin.isTTY && process.stdout.isTTY) {
         const item = provider.proposal(result.id)
         await confirm(item)
         result = await provider.decide(item, true)

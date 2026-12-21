@@ -6,7 +6,7 @@ Send and receive iMessages on Linux after one visit to a Mac.
 
 [Try the demo](#try-it-without-an-account) · [Get the code on a Mac](#get-the-code-on-a-mac) · [Connect on Linux](#connect-on-linux) · [Windows (experimental)](#on-windows-experimental) · [Get help](#troubleshooting)
 
-You use freebubbles in a **terminal**, a window where you type commands instead of clicking buttons. You can search chats and send one-to-one texts. You can't send group messages, photos, reactions, or SMS.
+You use freebubbles in a **terminal**, a window where you type commands instead of clicking buttons. You can search chats and send one-to-one texts, replies, tapbacks, read receipts, and typing indicators. You can't send group messages, photos, or SMS.
 
 **How it works:** freebubbles is a terminal app and assistant connector for the messaging engine from [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app). A Mac lends its hardware identity once. After that, your Linux computer signs in to iMessage by itself and the Mac can stay off.
 

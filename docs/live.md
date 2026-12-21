@@ -186,7 +186,7 @@ Replace `CHAT_ID` with an exact ID from `chats` and `NAME` with the name to find
 
 Use a message ID from `history` as `MESSAGE_ID`. `message` (`get_message` in MCP) shows stored parts, effects, active reactions, and events for the message. File entries describe attachments without exposing their download information or bytes. The `delivered` and `read` fields show receipt timestamps when available.
 
-`events` (`list_events` in MCP) lists stored events such as edits, retractions, and chat changes. Omit `--chat` for all chats. Start with `--after 0`, then use the last non-null event cursor for the next page. Event cursors and `watch` cursors are separate. `watch` reports message insertions, not changes to existing rows.
+`events` (`list_events` in MCP) lists stored events such as edits, retractions, and chat changes. Omit `--chat` for all chats. Typing events are hidden unless you pass `--kind typing`. Start with `--after 0`, then use the last non-null event cursor for the next page. Event cursors and `watch` cursors are separate. `watch` reports message insertions, not changes to existing rows.
 
 ## Send one-to-one text
 
@@ -225,7 +225,28 @@ Check `destination` and `text`. To send, type the `id` value exactly, here `7e34
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
-Group sends, files, replies, and reactions are unavailable in live mode.
+Group sends, files, and SMS are unavailable in live mode.
+
+## Reply, react, mark read and show typing
+
+Each of these queues the same owner-reviewed request as a text, and works in a one-to-one live chat. Use IDs from `chats` and `history`. Nothing is sent until the owner approves. `accepted` means the engine accepted the send, not that the other person saw it.
+
+| Do this | CLI | MCP tool |
+| --- | --- | --- |
+| Reply to a message | `freebubbles send --chat CHAT_ID --text TEXT --reply-to MESSAGE_ID [--reply-part PART]` or `freebubbles reply --chat CHAT_ID --target MESSAGE_ID --text TEXT` | `propose_message` with `reply_to`, or `propose_reply` |
+| Add a tapback | `freebubbles tapback --chat CHAT_ID --target MESSAGE_ID --reaction love` | `propose_tapback` |
+| Use any emoji | `freebubbles tapback --chat CHAT_ID --target MESSAGE_ID --reaction emoji --emoji EMOJI` | `propose_tapback` with `emoji` |
+| Remove your tapback | Add `--remove` to the same command | `remove: true` |
+| Mark messages read | `freebubbles read --chat CHAT_ID [--target MESSAGE_ID]` | `propose_read` |
+| Show or clear typing | `freebubbles typing --chat CHAT_ID [--stop]` | `propose_typing` |
+
+Tapbacks are `love`, `like`, `dislike`, `laugh`, `emphasize`, `question`, or `emoji`. Add `--part N` to react to part N of a message. Stickers and app reactions are not supported. A reply without `--reply-part` quotes the whole first text part of the message.
+
+`read` sends a read receipt for `--target`, or for the latest message you received when you omit it. It also marks that message and your earlier received messages in the chat as read in the local store, so `read` in `message` and `history` shows when you marked them. For messages you sent, `read` and `delivered` show when the other person's receipts arrived. Sending a read receipt tells the other person you read the chat.
+
+Typing indicators are not stored. Incoming typing is stored as `typing` events. `events` hides them by default. Use `events --kind typing` (`list_events` with `kind: "typing"`) to read them. `--kind` accepts any other event kind too, such as `rename_message`.
+
+Demo mode simulates replies and tapbacks. Read receipts and typing are live only.
 
 ## Protect local data
 
