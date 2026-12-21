@@ -116,6 +116,23 @@ fun main() {
     check(sentFrame.getString("service") == "imessage")
     check(listOf("sms", "app", "voice", "scheduled", "verification_failed").none { sentFrame.has(it) })
 
+    val uploaded = MessageAttachment(AttachmentType.Mmcs(listOf(mmcs[0])), 0u, "public.png", "image/png", "map.png", false)
+    val withFile = JSONObject("""
+        {"kind":"message","participants":["$PEER"],
+         "parts":[{"type":"attachment","idx":0,"upload":"TOKEN"},{"type":"text","idx":1,"text":"See attached"}]}
+    """.trimIndent())
+    val delivered = (pushMessage(withFile, pushParticipants(withFile)) { if (it == "TOKEN") uploaded else null }
+        as PushChatMessage.Message).v1
+    val attachmentPart = delivered.parts[0].part as MessagePart.Attachment
+    check(attachmentPart.v1.name == "map.png" && attachmentPart.v1.mime == "image/png" && attachmentPart.v1.part == 0uL)
+    check(attachmentPart.v1.aType is AttachmentType.Mmcs)
+    val onlyFile = JSONObject(withFile.toString()).apply { getJSONArray("parts").remove(1) }
+    check(pushMessage(onlyFile, pushParticipants(onlyFile)) { uploaded } is PushChatMessage.Message)
+    check(runCatching { pushMessage(withFile) }.exceptionOrNull() is IllegalArgumentException)
+    val roundTrip = mmcsFromJson(JSONObject(
+        """{"signature":"AQI=","object":"one","url":"https://example.invalid/one","key":"Aw==","size":5}"""))
+    check(roundTrip.signature.contentEquals(byteArrayOf(1, 2)) && roundTrip.key.contentEquals(byteArrayOf(3)) && roundTrip.size == 5uL)
+
     fun rejects(edit: JSONObject.() -> Unit) {
         val invalid = JSONObject(requestJson).apply(edit)
         check(runCatching { pushMessage(invalid) }.exceptionOrNull() is IllegalArgumentException)

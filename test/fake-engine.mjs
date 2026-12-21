@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
@@ -49,6 +51,8 @@ function startupFrames() {
   if (FAKE_EVENTS) frames.push(...JSON.parse(readFileSync(FAKE_EVENTS, 'utf8')).map((frame, i) => [`script-${i}`, frame]))
   return frames
 }
+
+const uploads = new Map()
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, ...request } = JSON.parse(line)
@@ -142,11 +146,49 @@ for await (const line of createInterface({ input: process.stdin })) {
       row, { ...row, id: 'older', chat: 'team', sender: message.sender, time: '2025-01-01T00:00:00Z' }
     ], next: null } })
     else emit({ id, error: 'invalid_request' })
+  } else if (method === 'upload') {
+    const { path, name, mime, uti } = request
+    if (process.env.FAKE_FAILURE === 'upload_failed') {
+      emit({ id, error: 'upload_failed' })
+      continue
+    }
+    if (!isAbsolute(path) || !existsSync(path) || ![name, mime, uti].every(value => typeof value === 'string')) {
+      emit({ id, error: 'invalid_request' })
+      continue
+    }
+    const bytes = readFileSync(path)
+    if (FAKE_REQUESTS) appendFileSync(FAKE_REQUESTS, JSON.stringify({
+      method: 'upload-bytes', sha256: createHash('sha256').update(bytes).digest('hex'), mode: statSync(path).mode & 0o777 }) + '\n')
+    const token = crypto.randomUUID()
+    uploads.set(token, { name, mime, uti, size: bytes.length })
+    emit({ id, result: { upload: token, size: bytes.length } })
+  } else if (method === 'download') {
+    const { source, path, limit } = request
+    if (process.env.FAKE_FAILURE === 'download_failed') {
+      emit({ id, error: 'download_failed' })
+      continue
+    }
+    if (!isAbsolute(path) || existsSync(path) || !(limit > 0) || !source) {
+      emit({ id, error: 'invalid_request' })
+      continue
+    }
+    const variants = source.mmcs ? [...source.mmcs].sort((a, b) => b.size - a.size) : null
+    const bytes = source.inline !== undefined ? Buffer.from(source.inline, 'base64')
+      : Buffer.alloc(process.env.FAKE_BYTES ? Number(process.env.FAKE_BYTES) : variants[0].size, variants[0].object)
+    if (bytes.length > limit) {
+      emit({ id, error: 'too_large' })
+      continue
+    }
+    writeFileSync(path, bytes)
+    emit({ id, result: { size: bytes.length } })
   } else if (method === 'push') {
-    const { kind, participants, parts, service = 'imessage', reply_to, reply_part, effect, subject } = request
+    const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject } = request
+    const sent = request.parts
+    const known = part => part?.type === 'text' || part?.type === 'mention' ||
+      (part?.type === 'attachment' && typeof part.upload === 'string' && uploads.has(part.upload))
     const valid = Array.isArray(participants) && participants.length && participants.every(handle => /^(tel|mailto):/.test(handle)) && (
-      kind === 'message' ? service === 'imessage' && Array.isArray(parts) && parts.length &&
-        parts.every(part => part?.type === 'text' || part?.type === 'mention') :
+      kind === 'message' ? service === 'imessage' && Array.isArray(sent) && sent.length && sent.every(known) &&
+        sent.some(part => part.type === 'attachment' || part.text?.trim()) :
       kind === 'react' ? typeof request.target === 'string' && request.target &&
         ['heart', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'].includes(request.reaction) &&
         (request.reaction === 'emoji') === Boolean(request.emoji) && typeof request.text === 'string' &&
@@ -161,6 +203,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, result: { message: kind === 'read' ? request.target : crypto.randomUUID(), sent: true } })
       continue
     }
+    const parts = sent?.map(({ upload, ...part }) => {
+      if (!upload) return part
+      const { name, mime, uti, size } = uploads.get(upload)
+      uploads.delete(upload)
+      return { ...part, name, mime, uti, size, source: { mmcs: [{
+        signature: 'c2ln', object: `sent-${name}`, url: `https://files.example.invalid/${name}`, key: 'a2V5', size }] } }
+    })
     const uuid = crypto.randomUUID()
     emit({ event: 'send_confirm', uuid: crypto.randomUUID(), ok: true })
     if (process.env.FAKE_FAILURE === 'send_failed') {
