@@ -1,8 +1,8 @@
 class Freebubbles < Formula
   desc "Send and receive iMessages on Linux after a one-time Mac step"
   homepage "https://github.com/whyyagswhy/freebubbles"
-  url "https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.1/freebubbles-0.5.1.tar.gz"
-  sha256 "c032267239bf46b6fa40c659b83a73587d2133c48f13fc49415fd97418df59d9"
+  url "https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.2/freebubbles-0.5.2.tar.gz"
+  sha256 "b030c582adb1448e551885b24d1cbe8eec683dd9627c4ccb02da0e9d1b070b0c"
   license "MIT"
 
   depends_on "node"
@@ -15,6 +15,7 @@ class Freebubbles < Formula
 
   test do
     assert_match "freebubbles [", shell_output("#{bin}/freebubbles --help")
+    assert_match version.to_s, shell_output("#{bin}/freebubbles --version")
     assert_path_exists libexec/"engine/daemon.jar"
     assert_path_exists libexec/"src/mac-hardware.mjs"
   end
