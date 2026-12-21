@@ -189,6 +189,9 @@ test('status and doctor say history is locked, why, and the owner-only next step
   }
   process.env.FAKE_KEYCHAIN = 'unavailable'
   assert.match(cli('status').history_next, /^Turn on iCloud Keychain/)
+  process.env.FAKE_KEYCHAIN = 'failed'
+  assert.equal(cli('status').history, 'unknown')
+  assert.match(owner('', '', 'status').output, /History: unknown \(iCloud Keychain unknown, reason: exception:IOException\)/)
   process.env.FAKE_KEYCHAIN = 'joined'
   const joined = cli('status')
   assert.equal(joined.history, 'unlocked')
