@@ -168,6 +168,16 @@ private fun JSONObject.textFormat(): TextFormat {
     return TextFormat.Flags(TextFlags("bold" in flags, "italic" in flags, "underline" in flags, "strikethrough" in flags))
 }
 
+internal class Uploads(private val limit: Int = 64) {
+    private val held = object : LinkedHashMap<String, MessageAttachment>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MessageAttachment>) = size > limit
+    }
+
+    fun hold(attachment: MessageAttachment): String = UUID.randomUUID().toString().also { held[it] = attachment }
+
+    fun take(token: String): MessageAttachment? = held.remove(token)
+}
+
 internal fun pushParticipants(request: JSONObject): List<String> {
     val participants = requireNotNull(request.optJSONArray("participants"))
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }

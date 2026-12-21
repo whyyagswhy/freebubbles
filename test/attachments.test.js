@@ -189,6 +189,33 @@ test('sends refuse missing, oversized, unstaged and empty content, and a failed 
   assert.ok(!readdirSync(join(home)).includes('downloads'))
 })
 
+test('a send that fails after some uploads releases them in the engine', async t => {
+  const home = fixture(t)
+  const paths = ['one.png', 'two.png', 'three.png'].map(name => join(home, name))
+  for (const path of paths) writeFileSync(path, path)
+  process.env.FAKE_MISSING = 'three.png'
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const call = provider.engine.call.bind(provider.engine)
+  const replies = []
+  provider.engine.call = async (method, params) => {
+    const result = await call(method, params)
+    replies.push([method, result])
+    return result
+  }
+  const propose = (id, list) => provider.propose('send', { request_id: id, chat: friend,
+    files: list.map(path => { const { digest, name } = provider.stage(path); return { digest, name } }) })
+  await assert.rejects(provider.decide(propose('partial-1', paths), true), { code: 'upload_failed' })
+  assert.deepEqual(replies.map(([method]) => method), ['upload', 'upload', 'release-uploads'])
+  assert.deepEqual(replies.at(-1)[1], { released: 2 })
+  assert.deepEqual(requests().findLast(entry => entry.method === 'release-uploads').uploads,
+    replies.slice(0, 2).map(([, { upload }]) => upload))
+  assert.ok(!requests().some(entry => entry.method === 'push'))
+  assert.equal((await provider.decide(propose('whole-1', paths.slice(0, 2)), true)).state, 'accepted')
+  assert.equal(replies.at(-1)[0], 'push')
+})
+
 test('demo sends accept staged files and keep the 4 MiB limit', t => {
   const home = liveFixture(t)
   const demo = (...args) => cli('--mode', 'demo', ...args)
