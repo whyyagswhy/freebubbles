@@ -36,8 +36,8 @@ function save(command, name, description, shape, call) {
 }
 
 export const tools = [
-  read('status', 'get_status', 'Check the data mode and latest cursor.',
-    {}, p => p.status()),
+  read('status', 'get_status', 'Check the data mode, latest cursor and whether Messages in iCloud history is locked.',
+    {}, async p => ({ ...p.status(), ...await p.keychain?.() })),
   read('chats', 'list_chats', 'List chats and group members.',
     { limit, offset }, (p, args) => p.listChats(args)),
   read('contacts', 'list_contacts', 'Find contacts by name or handle. Omit query to list all pages.',
@@ -125,7 +125,7 @@ function describeIssue(issue) {
 }
 
 export function failure(error) {
-  if (error instanceof Problem) return { code: error.code, message: error.message }
+  if (error instanceof Problem) return { code: error.code, message: error.message, ...(error.reason && { reason: error.reason }) }
   if (error instanceof z.ZodError) {
     return { code: 'invalid_input', message: describeIssue(error.issues[0]) }
   }

@@ -6,7 +6,7 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { append, check, directory, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
 import { destination, place, saveLimit, sendLimit, typeOf } from './attachments.js'
-import { configured, Engine, sessionPath } from './engine.js'
+import { configured, Engine, keychainFields, sessionPath } from './engine.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -502,6 +502,13 @@ export class OpenBubbles extends Reviewed {
     if (this.engine.failure) throw this.engine.failure
     return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles,
       ...(this.engine.skipped && { skipped_events: this.engine.skipped }) }
+  }
+
+  keychain() {
+    return this.engine.call('keychain-status').then(keychainFields, error => {
+      if (this.engine.failure || !(error instanceof Problem)) throw error
+      return { keychain: 'unknown', keychain_reason: error.reason ?? error.code, history: 'unknown' }
+    })
   }
 
   async syncContacts() {

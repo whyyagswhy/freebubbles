@@ -29,7 +29,10 @@ function formatChat(c) {
 }
 
 export function formatOutput(command, result) {
-  if (result.error) return `${clean(result.error.code)}: ${clean(result.error.message)}`
+  if (result.error) {
+    const { code, message, reason } = result.error
+    return `${clean(code)}: ${clean(message)}${reason ? ` (reason: ${clean(reason)})` : ''}`
+  }
   switch (command) {
     case 'chats':
       return result.chats.map(formatChat).join('\n') || 'No chats.'
@@ -41,6 +44,11 @@ export function formatOutput(command, result) {
       ]
       if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
       if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
+      if (result.keychain && result.keychain !== 'joined') {
+        const reason = result.keychain_reason ? `, reason: ${clean(result.keychain_reason)}` : ''
+        lines.push(`History: ${clean(result.history)} (iCloud Keychain ${clean(result.keychain)}${reason})`)
+        if (result.history_next) lines.push(clean(result.history_next))
+      }
       if (command === 'doctor') {
         lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
           `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`,

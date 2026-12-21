@@ -75,7 +75,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'enroll' && process.env.FAKE_ENROLL) {
     if (process.env.FAKE_ENROLL === 'done') deliver([['during-setup', { ...message, id: 'during-setup' }]])
-    emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN } })
+    emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN,
+      keychain_reason: process.env.FAKE_KEYCHAIN_REASON, keychain_via: process.env.FAKE_KEYCHAIN_REASON && 'circle' } })
   } else if (method === 'status') {
     if (process.env.FAKE_FAILURE === 'not_signed_in') {
       emit({ error: 'not_signed_in' })
@@ -126,7 +127,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, result: { downloaded: 1 } })
     }
   } else if (method === 'keychain-status') {
-    emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined' } })
+    if (process.env.FAKE_KEYCHAIN === 'failed') emit({ id, error: 'keychain_failed', reason: 'exception:IOException' })
+    else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
+      reason: process.env.FAKE_KEYCHAIN_REASON } })
   } else if (method === 'clique-bottles') {
     const devices = process.env.FAKE_EMPTY ? [] : [
       { index: 0, name: 'Test\u001b[31m iPhone', model: 'iPhone', digits: 6 },
@@ -136,7 +139,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'clique-join') {
     if (device !== ['Test\u001b[31m iPhone', 'Test Mac'][index]) emit({ id, error: 'devices_changed' })
     else if (index === 0 && passcode === '246810') emit({ id, result: { state: 'joined' } })
-    else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode' })
+    else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode', reason: process.env.FAKE_REASON })
   } else if (method === 'history-messages') {
     const row = { id: 'second', chat: 'chat42', sender: 'me', time: '2025-01-02T00:00:00Z', text: message.id }
     if (process.env.FAKE_EMPTY) emit({ id, result: { items: [], next: null } })

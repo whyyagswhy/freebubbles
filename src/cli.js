@@ -76,6 +76,7 @@ async function askHidden(question) {
 
 async function enroll(client, activation, state) {
   const { check } = await import('./data.js')
+  const { keychainFields, safeReason } = await import('./engine.js')
   console.log('After sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does, so it can read Messages in iCloud.')
   const email = await askLine('Apple ID email: ')
   const password = await askHidden('Apple ID password (hidden): ')
@@ -100,13 +101,15 @@ async function enroll(client, activation, state) {
     needs_support: 'Apple needs attention on this account at account.apple.com. Then run freebubbles setup again.'
   }
   check(result?.state === 'done', 'enroll_failed', states[result?.state] ?? 'Sign-in did not finish. Run freebubbles setup again.')
+  const reason = safeReason(result.keychain_reason)
   const keychain = {
     joined: `This box joined iCloud Keychain. Its new device passcode is in ${join(state, 'keychain-passcode')} (owner-only). Keep it private, like any device passcode.`,
-    needs_unlock: 'This box could not join iCloud Keychain by itself. To read Messages in iCloud, run freebubbles history unlock in a private terminal.',
+    needs_unlock: `This box could not join iCloud Keychain by itself${reason ? ` (reason: ${reason})` : ''}. To read Messages in iCloud, the owner runs freebubbles history unlock in a private terminal (an agent cannot type the device passcode), then freebubbles history import.`,
     unavailable: 'This Apple Account has no iCloud Keychain, so Messages in iCloud stays locked. Sending and receiving still work.'
   }
   if (keychain[result.keychain]) console.log(keychain[result.keychain])
-  return result.keychain
+  return result.keychain && keychainFields({ available: result.keychain !== 'unavailable', joined: result.keychain === 'joined',
+    reason, via: result.keychain_via })
 }
 
 async function unlockHistory(engine, state) {
@@ -302,9 +305,9 @@ async function main() {
     await live.connect(state, signedIn ? undefined : async client => { keychain = await enroll(client, activation, state) })
     saveSession(state)
     const imported_contacts = contacts ? await live.syncContacts() : 0
-    const locked = history && keychain !== undefined && keychain !== 'joined'
+    const locked = history && keychain !== undefined && keychain.keychain !== 'joined'
     const imported = history && !locked ? await live.syncHistory() : {}
-    return print({ ...live.status(), ...(keychain && { keychain }), imported_contacts, ...imported,
+    return print({ ...live.status(), ...await live.keychain(), ...keychain, imported_contacts, ...imported,
       next: locked ? 'History stays locked until you run freebubbles history unlock, then freebubbles history import.'
         : 'Use freebubbles service install to keep receiving messages, or freebubbles watch --follow.' })
   }
@@ -399,7 +402,7 @@ async function main() {
     check(database === 'ok', 'database_check_failed', 'The local store failed SQLite quick_check. Preserve it and check your backups.')
     const remote = await remoteStatus(v.origin, v.port)
     await connect()
-    return print({ ...versionInfo(), ...await provider.status(), node: process.version, platform: process.platform,
+    return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), node: process.version, platform: process.platform,
       arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database, remote,
       next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or watch --follow.' : 'Use import, import-db or chats.' })
   }

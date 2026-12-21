@@ -111,3 +111,19 @@ test('a sign-in that cannot join iCloud Keychain skips the history import and po
   assert.doesNotMatch(child.stdout, /imported_messages/)
   assert.match(child.stdout, /freebubbles history unlock/)
 })
+
+test('a failed automatic join reports a safe reason once and the owner-only next step', t => {
+  const child = enroll(t, 'done', ['--history', '--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_KEYCHAIN_REASON: 'circle_over' })
+  assert.equal(child.status, 0)
+  assert.match(child.stdout, /could not join iCloud Keychain by itself \(reason: circle_over\)\. .*an agent cannot type the device passcode/)
+  const result = JSON.parse(child.stdout.slice(child.stdout.indexOf('\n{') + 1))
+  assert.equal(result.keychain, 'needs_unlock')
+  assert.equal(result.keychain_reason, 'circle_over')
+  assert.equal(result.keychain_via, 'circle')
+  assert.equal(result.history, 'locked')
+  assert.match(result.history_next, /freebubbles history unlock in a private terminal, then freebubbles history import/)
+
+  const unsafe = enroll(t, 'done', ['--no-history', '--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_KEYCHAIN_REASON: 'sent to +15551234567' })
+  assert.equal(unsafe.status, 0)
+  assert.doesNotMatch(unsafe.stdout, /15551234567|reason/)
+})
