@@ -1,4 +1,4 @@
-import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { check, directory } from './data.js'
 
@@ -21,7 +21,7 @@ export function typeOf(name) {
 
 function inside(root, path) {
   const from = relative(root, path)
-  return from !== '' && !from.startsWith('..') && !isAbsolute(from)
+  return from !== '' && from !== '..' && !from.startsWith('../') && !isAbsolute(from)
 }
 
 export function destination(out, local) {
@@ -33,7 +33,13 @@ export function destination(out, local) {
   const root = local ? null : realpathSync(directory('downloads'))
   const path = local ? resolve(out) : join(root, out)
   const parent = dirname(path)
-  if (!local) mkdirSync(parent, { recursive: true, mode: 0o700 })
+  if (!local) {
+    let existing = parent
+    while (!lstatSync(existing, { throwIfNoEntry: false })) existing = dirname(existing)
+    const real = existsSync(existing) && realpathSync(existing)
+    check(real === root || (real && inside(root, real)), 'unsafe_path', 'The destination must stay inside the downloads folder.')
+    mkdirSync(parent, { recursive: true, mode: 0o700 })
+  }
   let folder
   try {
     folder = realpathSync(parent)

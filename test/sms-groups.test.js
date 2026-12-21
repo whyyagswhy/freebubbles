@@ -89,6 +89,20 @@ test('a relay confirmation that arrives late attaches to the recent unconfirmed 
     [['late-1', 'sms_confirm_sent', message], ['late-2', 'sms_confirm_sent', null]])
 })
 
+test('a late relay confirmation skips imported texts and never guesses between two pending ones', async t => {
+  const provider = await live(t, [], 'pending')
+  const late = (id, time) => ({ event: 'sms_confirm_sent', id, ok: true, sender: me, members: [me], time })
+  const first = (await send(provider, 'direct', { address: neighbor, text: 'One', service: 'sms' })).result.message
+  provider.db.prepare("INSERT INTO messages (id,chat,sender,time,service,text) VALUES ('imported',?,'me','2026-01-01T00:00:10Z','sms','Old')").run(neighbor)
+  await provider.receive(late('late-one', '2026-01-01T00:00:30Z'))
+  assert.equal(detail(neighbor, first).sms.sent, true)
+  const pending = []
+  for (const text of ['Two', 'Three']) pending.push((await send(provider, 'direct', { address: neighbor, text, service: 'sms' })).result.message)
+  await provider.receive(late('late-two', '2026-01-01T00:00:40Z'))
+  for (const id of pending) assert.equal(detail(neighbor, id).sms.sent, undefined)
+  assert.equal(cli('events').events.at(-1).target, null)
+})
+
 test('a new iMessage group sends its name and lets the engine create the group ID', async t => {
   const provider = await live(t)
   const accepted = await send(provider, 'groupsend', { members: [`+${guest.slice(5)}`, friend, neighbor], title: 'Picnic', text: 'Hello group' })

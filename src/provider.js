@@ -194,7 +194,7 @@ export class Simulator extends Reviewed {
   propose(kind, { request_id, ...params }) {
     check(!params.service, 'unsupported_action', 'Use live mode to send SMS.')
     const action = { kind, ...params }
-    checkAction(params)
+    checkAction({ ...params, reply_to: kind === 'reply' ? params.target : params.reply_to })
     if (params.chat) action.destination = this.chat(params.chat)
     for (const target of [params.target, params.reply_to]) {
       if (target) this.requireMessage(params.chat, target)
@@ -217,7 +217,8 @@ export class Simulator extends Reviewed {
     const message = {
       id, chat: action.chat, sender: 'me', time: new Date().toISOString(),
       text: action.text ?? null, reply_to: action.target ?? action.reply_to, reaction: reactionLabel(action),
-      files: action.files ?? (action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : [])
+      files: action.files ?? (action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : []),
+      ...(action.reaction && { content: { part: action.part ?? 0 } })
     }
     append(this.db, { chats: [], messages: [message] })
     return { message: id }
@@ -382,10 +383,10 @@ function receipt(field) {
 
 function recordSmsConfirm(db, event) {
   const { ok } = payloads.sms_confirm_sent.parse(event.data)
-  const sent = event.target ? { id: event.target } : db.prepare(`SELECT id FROM messages
-    WHERE sender='me' AND service='sms' AND json_extract(content,'$.sms.sent') IS NULL
-      AND abs(julianday(time) - julianday(?)) <= 10 / 1440.0 ORDER BY seq LIMIT 1`).get(event.time)
-  if (sent) {
+  const [sent, ambiguous] = event.target ? [{ id: event.target }] : db.prepare(`SELECT id FROM messages
+    WHERE sender='me' AND service='sms' AND json_type(content,'$.sms') IS NOT NULL AND json_extract(content,'$.sms.sent') IS NULL
+      AND abs(julianday(time) - julianday(?)) <= 10 / 1440.0 LIMIT 2`).all(event.time)
+  if (sent && !ambiguous) {
     db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
       WHERE id=? AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), sent.id)
     event.target = sent.id
@@ -668,8 +669,9 @@ export class OpenBubbles extends Reviewed {
   }
 
   replyPart(chat, id) {
-    const { text } = this.db.prepare('SELECT text FROM messages WHERE chat=? AND id=?').get(chat, id)
-    return text === null ? undefined : `0:0:${text.length}`
+    const { text, content } = this.db.prepare('SELECT text,content FROM messages WHERE chat=? AND id=?').get(chat, id)
+    const part = JSON.parse(content)?.parts?.find(item => item.type === 'text' || item.type === 'mention') ?? { idx: 0, text }
+    return part.text === null ? undefined : `${part.idx}:0:${part.text.length}`
   }
 
   confirmed({ kind, destination }, result) {

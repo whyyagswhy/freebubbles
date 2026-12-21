@@ -87,7 +87,9 @@ test('replies pass reply_to and reply_part to the push and round-trip through ge
   const { provider, send } = await session(t, [
     message('dinner', 1, 'Dinner at 7?'),
     message('pears', 2, 'Bring pears'),
-    message('answer', 3, 'Sure', { reply_to: 'dinner', reply_part: '0:0:12' })
+    message('answer', 3, 'Sure', { reply_to: 'dinner', reply_part: '0:0:12' }),
+    message('captioned', 4, '', { parts: [{ type: 'attachment', idx: 0, name: 'a.png', mime: 'image/png', uti: 'public.png',
+      size: 1, source: { inline: 'eA==' } }, text('Caption', 1), text(' and more', 2)] })
   ])
   assert.equal(detail('answer').reply_to, 'dinner')
   assert.equal(detail('answer').reply_part, '0:0:12')
@@ -108,6 +110,9 @@ test('replies pass reply_to and reply_part to the push and round-trip through ge
     reply_to: 'pears', reply_part: '0:0:3'
   })
   assert.equal(detail(explicit.result.message).reply_part, '0:0:3')
+
+  await send('send', { chat: friend, text: 'Nice', reply_to: 'captioned' })
+  assert.equal(pushes().at(-1).reply_part, '1:0:7')
 
   await send('send', { chat: friend, text: 'Plain' })
   assert.equal('reply_to' in pushes().at(-1), false)
@@ -239,7 +244,7 @@ test('demo mode simulates replies and tapbacks, but not read receipts or typing'
   const { call } = await connect(t, resource, readFileSync(join(home, 'demo', 'write.token'), 'utf8'))
   const names = (await (await connect(t, resource, readFileSync(join(home, 'demo', 'write.token'), 'utf8'))).client.listTools()).tools.map(tool => tool.name)
   assert.ok(!names.includes('propose_read') && !names.includes('propose_typing'))
-  const tapback = await call('propose_tapback', { request_id: 'demo-tapback', chat: 'picnic', target: 'm1', reaction: 'emoji', emoji: '🍐', remove: true })
+  const tapback = await call('propose_tapback', { request_id: 'demo-tapback', chat: 'picnic', target: 'm1', reaction: 'emoji', emoji: '🍐', part: 1, remove: true })
   assert.equal(tapback.structuredContent.state, 'pending')
   assert.equal((await call('propose_message', { request_id: 'demo-reply', chat: 'picnic', text: 'Pears', reply_to: 'm1' })).structuredContent.state, 'pending')
   owner('approve', 'demo-tapback')
@@ -247,4 +252,9 @@ test('demo mode simulates replies and tapbacks, but not read receipts or typing'
   const history = demo('history', '--chat', 'picnic').messages
   assert.equal(history.find(m => m.reply_to === 'm1' && m.reaction).reaction, '-🍐')
   assert.equal(history.find(m => m.reply_to === 'm1' && !m.reaction && m.sender === 'me').text, 'Pears')
+  assert.equal(demo('reply', '--chat', 'picnic', '--target', 'm1', '--text', 'Part', '--reply-part', '0').state, 'pending')
+  assert.equal(demo('send', '--chat', 'picnic', '--text', 'Part', '--reply-part', '0').error.code, 'invalid_input')
+  const { db } = openProvider('demo')
+  assert.equal(JSON.parse(db.prepare("SELECT content FROM messages WHERE reaction='-🍐'").get().content).part, 1)
+  db.close()
 })
