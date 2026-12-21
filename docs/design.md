@@ -4,7 +4,7 @@
 
 ## Provider boundary
 
-An always-on daemon would force terminal users to configure HTTP access before reading an export. Instead, the CLI opens a provider directly. Each MCP request uses the same operations and input schemas in `src/tools.js`. The server never accepts filesystem paths, approves proposals or imports data.
+An always-on daemon would force terminal users to configure HTTP access before reading an export. Instead, the CLI opens a provider directly. Each MCP request uses the same operations and input schemas in `src/tools.js`. The server accepts a filesystem path only as `save_attachment`'s `out`, which must stay inside the downloads folder and needs write access. It never accepts other paths, approves proposals or imports data.
 
 `openProvider(mode)` selects the archive, simulator, or live provider. The CLI and MCP await the same provider methods. Each mode has its own SQLite store. `Reviewed` stores staged bytes and immutable proposals for demo mode. The simulator writes its result in one SQLite transaction. A retry with a changed payload fails.
 

@@ -184,7 +184,7 @@ Let imports finish before restarting or updating. A restart resets the counter a
 
 Replace `CHAT_ID` with an exact ID from `chats` and `NAME` with the name to find. For `NUMBER`, use the last `cursor` value you received. Without `--after`, `watch --follow` waits for the next message. `history` and `search` return messages ordered by message timestamp (newest first), even after a later history import. `watch` follows the local store's ascending insertion sequence (`seq`), oldest first, so a later import appends older messages with new sequence numbers that `watch` can still emit.
 
-Use a message ID from `history` as `MESSAGE_ID`. `message` (`get_message` in MCP) shows stored parts, effects, active reactions, and events for the message. File entries describe attachments without exposing their download information or bytes. The `delivered` and `read` fields show receipt timestamps when available.
+Use a message ID from `history` as `MESSAGE_ID`. `message` (`get_message` in MCP) shows stored parts, effects, active reactions, and events for the message. File entries describe attachments (name, type, size and `part` number) without exposing their download information or bytes. Use the `part` number to save one with `download`. The `delivered` and `read` fields show receipt timestamps when available.
 
 `events` (`list_events` in MCP) lists stored events such as edits, retractions, and chat changes. Omit `--chat` for all chats. Typing events are hidden unless you pass `--kind typing`. Start with `--after 0`, then use the last non-null event cursor for the next page. Event cursors and `watch` cursors are separate. `watch` reports message insertions, not changes to existing rows.
 
@@ -225,7 +225,7 @@ Check `destination` and `text`. To send, type the `id` value exactly, here `7e34
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
-Group sends, files, and SMS are unavailable in live mode.
+Group sends and SMS are unavailable in live mode.
 
 ## Reply, react, mark read and show typing
 
@@ -247,6 +247,24 @@ Tapbacks are `love`, `like`, `dislike`, `laugh`, `emphasize`, `question`, or `em
 Typing indicators are not stored. Incoming typing is stored as `typing` events. `events` hides them by default. Use `events --kind typing` (`list_events` with `kind: "typing"`) to read them. `--kind` accepts any other event kind too, such as `rename_message`.
 
 Demo mode simulates replies and tapbacks. Read receipts and typing are live only.
+
+## Send and save files
+
+Stage the files first, then review the request in your terminal like any other send. Files are copied into the local store when staged, so later edits to the originals do not change what is sent:
+
+```sh
+freebubbles send --chat "CHAT_ID" --file "$HOME/photo.png" --file "$HOME/notes.pdf" --text "Optional caption"
+```
+
+`--file` repeats up to 10 times. Each file must be an existing regular file up to 25 MiB. You can omit `--text`. The review shows each file's name, size and SHA-256 digest. After approval, freebubbles uploads the bytes to Apple's attachment service and sends them in the same message, so a failed upload sends nothing. An assistant cannot read your disk. Stage first with `freebubbles stage PATH`, then give it the `digest` and a display `name` through `propose_message` or `propose_direct` in the `files` list. Names with `/` or `\` are rejected.
+
+To save an attachment, find its `part` number in `message` or `history` output, then run:
+
+```sh
+freebubbles download --chat "CHAT_ID" --target "MESSAGE_ID" --part 2 --out "$HOME/Downloads/photo.png"
+```
+
+The command prints the name, type, size and saved path. It never prints download pointers or file contents. It refuses `..` in paths, existing files (including symbolic links) and anything over 100 MiB. The new file is readable only by you (mode 0600). Over MCP, `save_attachment` needs write access and `out` is relative to `downloads` inside the freebubbles data folder. Absolute paths and links that leave that folder are refused. Treat saved files as untrusted: open them only if you trust the sender.
 
 ## Protect local data
 

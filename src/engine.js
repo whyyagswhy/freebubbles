@@ -27,9 +27,11 @@ const errors = {
   wrong_passcode: 'That passcode did not unlock the chosen device. Run freebubbles history unlock again. Apple limits wrong attempts, so check the passcode first.',
   keychain_proximity: 'Your trusted device did not approve this box. Run freebubbles history unlock and enter the passcode of one of your devices instead.',
   keychain_token_missing: 'iCloud did not return the token needed to join iCloud Keychain. Check that iCloud Keychain and Messages in iCloud are on, wait a few minutes, then run freebubbles history unlock again.',
-  download_failed: 'An attachment download failed. Run freebubbles history import --attachments again to retry it.',
+  download_failed: 'The attachment could not be downloaded. It may have expired. Try again later. For a history import, run freebubbles history import --attachments again.',
   keychain_failed: 'Joining iCloud Keychain failed. Check your network, then run freebubbles history unlock again.',
   send_failed: 'OpenBubbles reported a failed send.',
+  upload_failed: 'The file could not be uploaded. Nothing was sent. Check the network and try again.',
+  too_large: 'The attachment is larger than the allowed size.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
   invalid_request: 'The engine rejected the request.',
   invalid_response: 'The engine returned an invalid response.'
@@ -298,7 +300,7 @@ export class Engine {
     pending.method = method
     this.pending.set(id, pending)
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'history-attachments', 'enroll', 'enroll-code',
-      'keychain-status', 'clique-bottles', 'clique-join'].includes(method)
+      'keychain-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
