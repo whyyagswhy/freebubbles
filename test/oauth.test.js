@@ -222,7 +222,7 @@ test('JSON-only ChatGPT demo uses OAuth and no SSE for either client revision', 
     const { client, call } = await connect(t, resource, access_token, modern ? { pin: revision } : 'legacy', capture)
     assert.equal(client.getNegotiatedProtocolVersion(), revision)
     const tools = (await client.listTools()).tools
-    assert.equal(tools.length, 7)
+    assert.equal(tools.length, 8)
     assert.ok(tools.every(tool => tool.annotations.readOnlyHint))
     assert.equal((await call('get_status')).structuredContent.writable, false)
     assert.equal((await call('get_history', { chat: 'picnic' })).structuredContent.messages.length, 2)
