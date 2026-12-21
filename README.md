@@ -153,7 +153,7 @@ Windows usually shuts Ubuntu down shortly after you close its last Ubuntu window
 | `hardware_failed` on the Mac | freebubbles couldn't read this Mac. Use a real Mac, not a virtual machine. If Python 3 is missing, run `xcode-select --install` and click **Install**. Then run `freebubbles setup --hardware-only` again. |
 | The activation code was rejected | Run `freebubbles setup --hardware-only` again on the Mac. Restart `freebubbles setup` on Linux and paste the whole new code. |
 | No six-digit code, or Apple rejected it | Check that your trusted device is online and signed in to the same Apple ID. Run `freebubbles setup` again and use the newest code. Approve only a sign-in you started. |
-| `history_locked` | You're still signed in. Old messages need Messages in iCloud and access to iCloud Keychain. [Check the requirements](docs/live.md#choose-what-to-import) or continue with new messages. |
+| `history_locked` | You're still signed in. Old messages need Messages in iCloud and iCloud Keychain trust. Run `freebubbles history unlock` in a private terminal, then `freebubbles history import`. [Read more](docs/live.md#unlock-messages-in-icloud). |
 | Windows shows WSL version 1 | Back up your Ubuntu files. In PowerShell run `wsl --set-version Ubuntu 2`, using the exact name from the list. [Microsoft's WSL guide](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) covers conversion. |
 | The service isn't running | Run `freebubbles service install` again. If Linux lacks systemd, the program that starts background services, leave `freebubbles watch --follow` open instead. It waits for new messages. Press **Ctrl + C** to stop. |
 
