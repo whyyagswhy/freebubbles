@@ -9,53 +9,66 @@ import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
-import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 private val protocol = System.out
 
-private fun emit(vararg fields: Pair<String, Any?>) {
-    protocol.println(JSONObject(mapOf(*fields)).toString())
+private fun emit(vararg fields: Pair<String, Any?>) = emit(mapOf(*fields))
+
+private fun emit(fields: Map<String, Any?>) {
+    protocol.println(JSONObject(fields).toString(0))
     protocol.flush()
 }
 
 internal fun ConversationData.isGroupChat(): Boolean =
     participants.distinct().size > 2 || !cvName.isNullOrBlank()
 
+private class Acknowledger(private val pipeline: EventPipeline) {
+    private val executor = Executors.newSingleThreadExecutor {
+        Thread(it, "pipeline-ack").apply { isDaemon = true }
+    }
+
+    fun ack(id: String) {
+        try {
+            executor.execute { try { pipeline.ack(id) } catch (_: Exception) {} }
+        } catch (_: RejectedExecutionException) {}
+    }
+
+    fun close() {
+        executor.shutdown()
+        executor.awaitTermination(5, TimeUnit.SECONDS)
+    }
+}
+
 private class Session(
     val handle: SharedPushStateHandle,
-    val handles: List<String>
+    val handles: List<String>,
+    private val acknowledger: Acknowledger
 ) : MessageReceiver {
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
-            is PushEvent.Message -> message(event.v1)
+            is PushEvent.Message -> {
+                try {
+                    val frame = event.v1.intakeFrame(handles)
+                    if (frame == null) acknowledger.ack(id) else emit(frame + ("ack" to id))
+                } catch (_: Throwable) {}
+            }
             is PushEvent.SendConfirm -> {
                 val ok = event.error == null
                 emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok)
                 confirmations[event.uuid]?.complete(ok)
+                acknowledger.ack(id)
             }
-            else -> Unit
+            else -> acknowledger.ack(id)
         }
-    }
-
-    private fun message(instance: MessageInst) {
-        val normal = (instance.message as? PushChatMessage.Message)?.v1 ?: return
-        val sender = instance.sender ?: return
-        val participants = instance.conversation?.participants.orEmpty()
-        val peers = (participants + sender).distinct().filterNot { it in handles }.sorted()
-        val members = peers.ifEmpty { listOf(participants.firstOrNull() ?: sender) }
-        val text = normal.parts.mapNotNull { (it.part as? MessagePart.Text)?.v1 }.joinToString("")
-        val time = Instant.ofEpochMilli((instance.sentTimestamp / 1_000_000uL).toLong())
-        emit("event" to "message", "id" to instance.id, "members" to members,
-            "sender" to if (sender in handles) "me" else sender, "time" to time.toString(),
-            "text" to text, "title" to instance.conversation?.cvName,
-            "isGroup" to (instance.conversation?.isGroupChat() == true),
-            "conversation" to instance.conversation?.senderGuid)
     }
 
     suspend fun contacts(): List<Map<String, String>> {
@@ -81,17 +94,16 @@ private class Session(
         return names.map { (key, value) -> mapOf("handle" to key, "name" to value) }
     }
 
-    suspend fun send(request: JSONObject) {
-        val address = request.getString("address")
-        val text = request.getString("text")
-        require((address.startsWith("tel:") || address.startsWith("mailto:")) && text.isNotBlank())
-        val sender = handles.firstOrNull { it == address } ?: handles.first()
-        val format = TextFormat.Flags(TextFlags(false, false, false, false))
-        val part = IndexedMessagePart(MessagePart.Text(text, format), 0u, null)
-        val normal = NormalMessage(listOf(part), null, null, null, MessageType.IMessage,
-            null, null, null, false, null, null)
-        val conversation = ConversationData(listOf(address), null, null, null)
-        val instance = newMsg(conversation, sender, PushChatMessage.Message(normal)).copy(
+    suspend fun push(id: Long, request: JSONObject) {
+        require((request.opt("id") as? Number)?.toString()?.toLongOrNull() != null)
+        val participants = pushParticipants(request)
+        val message = pushMessage(request, participants)
+        val requestedSender = request.opt("sender")
+        require(request.isNull("sender") || requestedSender is String)
+        val sender = handles.firstOrNull { it == requestedSender }
+            ?: handles.firstOrNull { it in participants } ?: handles.first()
+        val conversation = ConversationData(participants, null, null, null)
+        val instance = newMsg(conversation, sender, message).copy(
             id = UUID.randomUUID().toString().uppercase(),
             sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = null)
         val confirm = CompletableDeferred<Boolean>()
@@ -100,11 +112,11 @@ private class Session(
             sendMessage(handle, instance)
             when (withTimeoutOrNull(30_000) { confirm.await() }) {
                 true -> {
-                    message(instance)
-                    emit("id" to request.getLong("id"), "result" to mapOf("message" to instance.id, "confirmed" to true))
+                    emit(checkNotNull(instance.intakeFrame(handles)))
+                    emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true))
                 }
-                false -> emit("id" to request.getLong("id"), "error" to "send_failed")
-                null -> emit("id" to request.getLong("id"), "error" to "unconfirmed")
+                false -> emit("id" to id, "error" to "send_failed")
+                null -> emit("id" to id, "error" to "unconfirmed")
             }
         } finally {
             confirmations.remove(instance.id)
@@ -244,11 +256,12 @@ private suspend fun serve(state: String) {
     doFirstTimeInit(state)
     setupSoftwareKeystore(state)
     val pipeline = EventPipeline(File(state, "journal").path)
+    val acknowledger = Acknowledger(pipeline)
     var session: Session? = null
     var enrollment: Enrollment? = null
     val restored = try { restoreSession(state, pipeline) } catch (_: Throwable) { null }
     if (restored != null) {
-        session = Session(restored, getHandles(restored))
+        session = Session(restored, getHandles(restored), acknowledger)
         pipeline.setReceiver(session)
     }
     val input = System.`in`.bufferedReader()
@@ -261,6 +274,7 @@ private suspend fun serve(state: String) {
         val id = request.optLong("id", -1)
         try {
             when (request.getString("method")) {
+                "ack" -> try { acknowledger.ack(request.getString("event")) } catch (_: Throwable) {}
                 "enroll" -> {
                     if (session != null) { emit("id" to id, "error" to "already_signed_in"); continue }
                     val active = Enrollment(state, pipeline)
@@ -268,7 +282,7 @@ private suspend fun serve(state: String) {
                     val result = active.begin(request.getString("code"), request.getString("email"), request.getString("password"))
                     if (result["state"] == "done") {
                         val handle = result["handle"] as SharedPushStateHandle
-                        val s = Session(handle, getHandles(handle))
+                        val s = Session(handle, getHandles(handle), acknowledger)
                         session = s
                         pipeline.setReceiver(s)
                         emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles))
@@ -281,7 +295,7 @@ private suspend fun serve(state: String) {
                     val result = active.submit(request.getString("code"))
                     if (result["state"] == "done") {
                         val handle = result["handle"] as SharedPushStateHandle
-                        val s = Session(handle, getHandles(handle))
+                        val s = Session(handle, getHandles(handle), acknowledger)
                         session = s
                         pipeline.setReceiver(s)
                         emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles))
@@ -322,9 +336,13 @@ private suspend fun serve(state: String) {
                         emit("id" to id, "error" to "history_failed")
                     }
                 }
-                "send" -> {
+                "push" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    s.send(request)
+                    try {
+                        s.push(id, request)
+                    } catch (_: IllegalArgumentException) {
+                        emit("id" to id, "error" to "invalid_request")
+                    }
                 }
                 else -> emit("id" to id, "error" to "invalid_request")
             }
@@ -332,6 +350,7 @@ private suspend fun serve(state: String) {
             emit("id" to id, "error" to "engine_error")
         }
     }
+    acknowledger.close()
 }
 
 fun main(args: Array<String>) {
