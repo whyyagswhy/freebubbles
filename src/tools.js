@@ -8,6 +8,9 @@ const target = id.describe('Exact message ID from this chat.')
 const address = z.string().max(256).regex(/^(?:(?:tel:)?\+[1-9]\d{6,14}|(?:mailto:)?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/)
 const query = z.string().trim().min(1).max(512).describe('Literal substring. ASCII case insensitive.')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const part = z.int().min(0).max(1000).describe('Message part index, 0 for the first part.')
+const reply_part = z.string().regex(/^\d{1,4}(?::\d{1,6}){0,2}$/).describe('Part to reply to as PART or PART:START:LENGTH. Defaults to the whole first part.')
+const emoji = z.string().trim().min(1).max(32).regex(/^[^\sA-Za-z0-9]+$/u).describe('The emoji for reaction emoji. Use only with reaction emoji.')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
   .describe('Choose a unique ID. Reuse it only to retry the same action.')
 
@@ -38,21 +41,28 @@ export const tools = [
     { query, chat: chat.optional(), before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
   read('watch', 'list_changes', 'Poll for insertions after a sequence number. Keep the previous cursor on an empty page.',
     { after: z.int().nonnegative(), chat: chat.optional(), limit }, (p, args) => p.messages(args)),
-  { ...read('events', 'list_events', 'Poll stored live events such as edits, unsends, renames and member changes after an event cursor. Keep the previous cursor on an empty page.',
-    { after: z.int().nonnegative().default(0), chat: chat.optional(), limit }, (p, args) => p.events(args)), mode: 'live' },
+  { ...read('events', 'list_events', 'Poll stored live events such as edits, unsends, renames and member changes after an event cursor. Typing events are hidden unless kind is typing. Keep the previous cursor on an empty page.',
+    { after: z.int().nonnegative().default(0), chat: chat.optional(), kind: id.optional().describe('Only events of this exact kind, such as typing or rename_message.'), limit },
+    (p, args) => p.events(args)), mode: 'live' },
   { ...read('request', 'get_request', 'Check a known request ID for review state and expiry. No draft contents.',
     { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
   { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
     { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
   proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address.', { address, text }, 'live'),
-  proposal('send', 'propose_message', 'Propose a new message in an existing chat.', { chat, text }),
-  proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text }, 'demo'),
+  proposal('send', 'propose_message', 'Propose a new message in an existing chat. Set reply_to to reply to one message in it.',
+    { chat, text, reply_to: target.optional(), reply_part: reply_part.optional() }),
+  proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text, reply_part: reply_part.optional() }),
   proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
     { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
   proposal('file', 'propose_file', 'Propose a staged file by SHA-256 digest and display name. No filesystem access.',
     { chat, digest: z.string().regex(/^[0-9a-f]{64}$/), name: id.regex(/^[^/\\]+$/) }, 'demo'),
-  proposal('tapback', 'propose_tapback', 'Propose a reaction to one message.',
-    { chat, target, reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']) }, 'demo')
+  proposal('tapback', 'propose_tapback', 'Propose a reaction to one message, or remove your reaction with remove. Use reaction emoji with emoji for any emoji.',
+    { chat, target, reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
+      emoji: emoji.optional(), part: part.optional(), remove: z.boolean().optional() }),
+  proposal('read', 'propose_read', 'Propose a read receipt for a message and the earlier received messages in its chat. Omit target for the latest received message.',
+    { chat, target: target.optional() }, 'live'),
+  proposal('typing', 'propose_typing', 'Propose a typing indicator in a one-to-one chat. Set stop to clear it.',
+    { chat, stop: z.boolean().optional() }, 'live')
 ]
 
 export async function invoke(provider, tool, input) {
@@ -79,7 +89,14 @@ const hints = {
   members: 'members must list 2 to 32 distinct non-empty handles.',
   digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
   name: 'name must be a non-empty file name without / or \\.',
-  reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, or question.'
+  reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, question, or emoji.',
+  emoji: 'emoji must be one emoji (up to 32 characters), with no letters or digits.',
+  part: 'part must be a whole number from 0 to 1000.',
+  reply_to: 'reply_to must be a non-empty message ID from this chat.',
+  reply_part: 'reply_part must look like 0 or 0:0:12.',
+  kind: 'kind must be a non-empty event kind.',
+  remove: 'remove must be true or false.',
+  stop: 'stop must be true or false.'
 }
 
 function describeIssue(issue) {
