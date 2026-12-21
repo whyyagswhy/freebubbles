@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
@@ -48,7 +48,7 @@ test('download saves MMCS and inline attachments with private permissions and no
   const home = fixture(t)
   const mapped = save(2, join(home, 'map.png'))
   assert.deepEqual({ ...mapped, mode: undefined }, {
-    mode: undefined, name: 'map.png', mime: 'image/png', size: 9, path: join(home, 'map.png') })
+    mode: undefined, name: 'map.png', mime: 'image/png', size: 9, path: join(realpathSync(home), 'map.png') })
   assert.equal(readFileSync(join(home, 'map.png'), 'utf8'), 'largelarg')
   assert.equal(lstatSync(join(home, 'map.png')).mode & 0o777, 0o600)
   const text = save(4, join(home, 'note.txt'))
