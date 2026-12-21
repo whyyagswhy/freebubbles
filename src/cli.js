@@ -9,9 +9,9 @@ import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
-  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state']
+  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
-  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled']
+  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
@@ -50,10 +50,10 @@ async function askLine(question) {
 async function askHidden(question) {
   const { stdin, stdout } = process
   return new Promise(resolve => {
-    stdout.write(question)
     const wasRaw = stdin.isRaw
     if (stdin.setRawMode) stdin.setRawMode(true)
     stdin.resume()
+    stdout.write(question)
     let value = ''
     const cleanup = () => {
       stdin.off('data', onData)
@@ -72,8 +72,9 @@ async function askHidden(question) {
   })
 }
 
-async function enroll(client, activation) {
+async function enroll(client, activation, state) {
   const { check } = await import('./data.js')
+  console.log('After sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does, so it can read Messages in iCloud.')
   const email = await askLine('Apple ID email: ')
   const password = await askHidden('Apple ID password (hidden): ')
   let result = await client.enroll(activation, email, password)
@@ -97,6 +98,38 @@ async function enroll(client, activation) {
     needs_support: 'Apple needs attention on this account at account.apple.com. Then run freebubbles setup again.'
   }
   check(result?.state === 'done', 'enroll_failed', states[result?.state] ?? 'Sign-in did not finish. Run freebubbles setup again.')
+  const keychain = {
+    joined: `This box joined iCloud Keychain. Its new device passcode is in ${join(state, 'keychain-passcode')} (owner-only). Keep it private, like any device passcode.`,
+    needs_unlock: 'This box could not join iCloud Keychain by itself. To read Messages in iCloud, run freebubbles history unlock in a private terminal.',
+    unavailable: 'This Apple Account has no iCloud Keychain, so Messages in iCloud stays locked. Sending and receiving still work.'
+  }
+  if (keychain[result.keychain]) console.log(keychain[result.keychain])
+  return result.keychain
+}
+
+async function unlockHistory(engine, state) {
+  const { check } = await import('./data.js')
+  const { problem } = await import('./engine.js')
+  check(process.stdin.isTTY && process.stdout.isTTY && !json, 'owner_required',
+    'Run freebubbles history unlock yourself in a private interactive terminal, without --json. It asks for a device passcode.')
+  const status = await engine.call('keychain-status')
+  if (!status?.available) throw problem('keychain_unavailable')
+  const next = 'Run freebubbles history import to download Messages in iCloud.'
+  if (status.joined) return { unlocked: true, next }
+  const { devices } = await engine.call('clique-bottles')
+  if (!devices?.length) throw problem('no_trusted_devices')
+  const label = value => printable(String(value ?? '').replace(/\s+/g, ' ').trim())
+  console.log('Trusted devices on this Apple Account:')
+  devices.forEach((device, i) => console.log(`  ${i + 1}. ${label(device.name)} (${label(device.model)})`))
+  const choice = devices.length === 1 ? 1 : Number(await askLine(`Device number [1-${devices.length}]: `))
+  const device = devices[choice - 1]
+  if (!device) throw problem('unknown_device')
+  const passcode = await askHidden(`Passcode for ${label(device.name)} (hidden): `)
+  check(passcode, 'cancelled', 'Nothing changed.')
+  check(!device.digits || (passcode.length === device.digits && /^\d+$/.test(passcode)), 'invalid_passcode',
+    `Enter the ${device.digits}-digit passcode of ${label(device.name)}. Nothing was sent.`)
+  await engine.call('clique-join', { index: device.index, device: device.name, passcode })
+  return { unlocked: true, passcode_file: join(state, 'keychain-passcode'), next }
 }
 
 function help() {
@@ -107,6 +140,8 @@ function help() {
   setup [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
                          Sign in on Linux x64 or ARM64 after the one-time Mac step
   setup --hardware-only  Run privately on a Mac to print its activation code
+  history unlock         Owner only: trust this box in iCloud Keychain with one device passcode
+  history import [--attachments] [--since DATE]   Download Messages in iCloud; resumes
   service install | uninstall | status              Linux systemd user service
   update [--auto | --no-auto]                      Refresh or manage the daily check
   setup --mode demo|offline --origin HTTPS_ORIGIN [--until ISO_TIME]   Prepare owner review only
@@ -246,19 +281,22 @@ async function main() {
         }
         const yes = async prompt => /^(y|yes)$/i.test((await rl.question(prompt)).trim())
         if (!contacts && !v['no-contacts']) contacts = await yes('Import names and addresses from iCloud Contacts? [y/N] ')
-        if (!history && !v['no-history']) history = await yes('Import your old iMessage history from iCloud? [y/N] ')
+        if (!history && !v['no-history']) history = await yes('Import your Messages in iCloud history (iMessage and SMS)? [y/N] ')
       } finally { rl.close() }
     }
     if (!signedIn) mkdirSync(path, { recursive: true, mode: 0o700 })
     const state = await install(path, { allowEmpty: !signedIn })
     const live = new OpenBubbles()
     engine = live.engine
-    await live.connect(state, signedIn ? undefined : client => enroll(client, activation))
+    let keychain
+    await live.connect(state, signedIn ? undefined : async client => { keychain = await enroll(client, activation, state) })
     saveSession(state)
     const imported_contacts = contacts ? await live.syncContacts() : 0
-    const imported = history ? await live.syncHistory() : {}
-    return print({ ...live.status(), imported_contacts, ...imported,
-      next: 'Use freebubbles service install to keep receiving messages, or freebubbles watch --follow.' })
+    const locked = history && keychain !== undefined && keychain !== 'joined'
+    const imported = history && !locked ? await live.syncHistory() : {}
+    return print({ ...live.status(), ...(keychain && { keychain }), imported_contacts, ...imported,
+      next: locked ? 'History stays locked until you run freebubbles history unlock, then freebubbles history import.'
+        : 'Use freebubbles service install to keep receiving messages, or freebubbles watch --follow.' })
   }
   const provider = openProvider(mode)
   const db = provider.db
@@ -273,6 +311,18 @@ async function main() {
     check(engine, 'unsupported_action', 'Run setup for OpenBubbles first.')
     await connect()
     return print(await engine.call('handles'))
+  }
+  if (command === 'history' && rest.length) {
+    currentCommand = `history ${rest[0]}`
+    expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])
+    check(['unlock', 'import'].includes(rest[0]), 'usage', 'Use history unlock or history import.')
+    check(engine, 'unsupported_action', 'Run freebubbles setup first. History unlock and import need a live session.')
+    const since = v.since === undefined ? undefined : new Date(v.since)
+    check(since === undefined || !Number.isNaN(since.getTime()), 'usage', 'Use --since with a date such as 2024-01-31.')
+    await connect()
+    if (rest[0] === 'unlock') return print(await unlockHistory(engine, sessionPath()))
+    const imported = await provider.syncHistory({ since: since?.toISOString(), attachments: Boolean(v.attachments) })
+    return print({ ...provider.status(), ...imported })
   }
   const direct = command === 'send' && v.address !== undefined
   const tool = tools.find(t => t.command === (direct ? 'direct' : command))

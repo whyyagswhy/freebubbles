@@ -40,7 +40,7 @@ test('Mac export isolates the Python interpreter', t => {
   assert.match(child.stderr, /isolated/)
 })
 
-function enroll(t, state) {
+function enroll(t, state, args = ['--no-history', '--no-contacts'], env = {}) {
   const home = liveFixture(t)
   rmSync(join(home, '.freebubbles/state/account.plist'))
   const init = `
@@ -54,7 +54,7 @@ function enroll(t, state) {
       return write(data, ...args)
     }
   `
-  return setup('linux', ['--no-history', '--no-contacts'], init, { FAKE_ENROLL: state })
+  return setup('linux', args, init, { FAKE_ENROLL: state, ...env })
 }
 
 test('Linux setup points to the installed Mac command and retains the first events', t => {
@@ -93,4 +93,21 @@ test('a missing saved session points at the actual setup command', t => {
   assert.equal(error.code, 'not_signed_in')
   assert.match(error.message, /freebubbles setup/)
   assert.doesNotMatch(error.message, /Sign in with OpenBubbles/)
+})
+
+test('sign-in joins iCloud Keychain and says where the private passcode lives', t => {
+  const child = enroll(t, 'done', ['--no-history', '--no-contacts'], { FAKE_KEYCHAIN: 'joined' })
+  assert.equal(child.status, 0)
+  assert.match(child.stdout, /joins this box to iCloud Keychain/)
+  assert.match(child.stdout, /joined iCloud Keychain\. Its new device passcode is in .*keychain-passcode \(owner-only\)/)
+  assert.match(child.stdout, /"keychain": "joined"/)
+})
+
+test('a sign-in that cannot join iCloud Keychain skips the history import and points to unlock', t => {
+  const child = enroll(t, 'done', ['--history', '--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_FULL: '1' })
+  assert.equal(child.status, 0)
+  assert.match(child.stdout, /could not join iCloud Keychain by itself/)
+  assert.match(child.stdout, /"keychain": "needs_unlock"/)
+  assert.doesNotMatch(child.stdout, /imported_messages/)
+  assert.match(child.stdout, /freebubbles history unlock/)
 })

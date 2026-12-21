@@ -39,6 +39,10 @@ export function liveFixture(t) {
     delete process.env.FAKE_EVENTS
     delete process.env.FAKE_JOURNAL
     delete process.env.FAKE_REQUESTS
+    delete process.env.FAKE_FULL
+    delete process.env.FAKE_KEYCHAIN
+    delete process.env.FAKE_LOG
+    delete process.env.FAKE_MISSING
   })
   return home
 }
