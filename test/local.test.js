@@ -31,7 +31,7 @@ test('MCP discovery, local permissions and exact one-use approval in a different
   assert.equal((await call('get_status')).structuredContent.writable, true)
   const tools = (await client.listTools()).tools
   const names = tools.map(tool => tool.name)
-  assert.equal(new Set(names).size, 12)
+  assert.equal(new Set(names).size, 13)
   for (const tool of tools) {
     assert.match(tool.name, /^[a-z]+_[a-z]+$/)
     assert.equal(tool.inputSchema.additionalProperties, false)
