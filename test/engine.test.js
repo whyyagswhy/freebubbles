@@ -98,6 +98,20 @@ test('verification can finish after a minute without killing the engine', async 
   assert.equal((await pending).state, 'done')
 })
 
+test('an SMS send outlives the 90 seconds the engine may wait for the iPhone', async t => {
+  fixture(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const engine = new Engine()
+  const requests = new PassThrough()
+  const replies = new PassThrough()
+  engine.attach(replies, requests)
+  const pending = engine.call('push', { kind: 'message', service: 'sms' })
+  const { id } = JSON.parse(requests.read())
+  t.mock.timers.tick(91000)
+  replies.end(JSON.stringify({ id, result: { message: 'text', confirmed: true, sms: 'pending' } }) + '\n')
+  assert.equal((await pending).sms, 'pending')
+})
+
 test('existing session directory and account must be private', t => {
   const home = fixture(t)
   const path = join(home, '.freebubbles/state')

@@ -147,6 +147,8 @@ fun main() {
         check(runCatching { pushMessage(invalid, sender = sender) }.exceptionOrNull() is IllegalArgumentException)
     }
     rejectsSms({}, sender = null)
+    check(runCatching { pushMessage(JSONObject(withFile.toString()).put("service", "sms").put("participants", listOf(PHONE)),
+        sender = ME) { uploaded } }.exceptionOrNull() is IllegalArgumentException)
     rejectsSms({ put("participants", listOf(PEER)) })
     rejectsSms({ put("participants", listOf(PHONE, PEER)) })
     rejectsSms({ put("effect", "raw-effect") })
