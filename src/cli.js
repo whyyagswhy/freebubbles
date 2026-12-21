@@ -9,7 +9,7 @@ import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
-  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state']
+  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'part', 'out']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
   'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled']
 const options = {
@@ -17,7 +17,8 @@ const options = {
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
-  member: { type: 'string', multiple: true }
+  member: { type: 'string', multiple: true },
+  file: { type: 'string', multiple: true }
 }
 const args = process.argv.slice(2)
 const json = args.includes('--json')
@@ -137,11 +138,14 @@ Demo simulates. Live sends only after owner approval. Use --request-id ID for re
   direct --address HANDLE --text TEXT                 Live only
   send --chat ID --text TEXT
   send --address HANDLE --text TEXT                   Live only
+  send --chat ID --file PATH [--file PATH] [--text TEXT]   Stage and send files, up to 10
+  download --chat ID --target MESSAGE --part N --out PATH   Save an attachment, live only, up to 100 MiB
 Demo only:
   reply --chat ID --target MESSAGE --text TEXT
   tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question
-  stage PATH | file --chat ID --digest SHA256 --name NAME
+  file --chat ID --digest SHA256 --name NAME
 Demo and live:
+  stage PATH             Stage a file for send, up to 4 MiB in demo and 25 MiB in live
   request --request-id ID | approve ID | deny ID
 After setup, live is the default. Use --mode offline for archives.
 Live supports one-to-one text. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
@@ -290,14 +294,19 @@ async function main() {
     const input = {}
     for (const key of fields) {
       if (key === 'follow' && command === 'watch') continue
+      if (key === 'file') continue
       const name = key === 'member' ? 'members' : key.replace('-', '_')
-      input[name] = ['limit', 'offset', 'before', 'after'].includes(key) ? parseNumberOption(v[key]) : v[key]
+      input[name] = ['limit', 'offset', 'before', 'after', 'part'].includes(key) ? parseNumberOption(v[key]) : v[key]
     }
     expect(0, fields)
+    if (v.file) {
+      check(['send', 'direct'].includes(tool.command) && provider.writable, 'usage', '--file works only with send in demo or live mode.')
+      input.files = v.file.map(path => { const { name, digest } = provider.stage(path); return { name, digest } })
+    }
     const tail = command === 'watch' && v.follow && input.after === undefined
     if (tail) input.after = 0
     if (tool.write) input.request_id ??= randomUUID()
-    if (engine && (command === 'status' || tool.write || v.follow)) {
+    if (engine && (command === 'status' || tool.write || tool.saves || v.follow)) {
       check(!tool.mode || tool.mode === mode, 'unsupported_action', `Use ${tool.mode} mode for this command.`)
       tool.schema.parse(input)
       await connect()
@@ -313,7 +322,7 @@ async function main() {
     }
     do {
       const change = v.follow && engine?.nextChange()
-      let result = await invoke(provider, tool, input)
+      let result = await invoke(provider, tool, input, true)
       if (command === 'send' && engine && result.state === 'pending' && !json && process.stdin.isTTY && process.stdout.isTTY) {
         const item = provider.proposal(result.id)
         await confirm(item)
@@ -350,7 +359,6 @@ async function main() {
     expect(1)
     check(provider.writable, 'demo_required', 'Use demo or live mode for this command.')
     if (command === 'stage') {
-      check(mode === 'demo', 'demo_required', 'Files are supported only in demo mode.')
       return print(provider.stage(rest[0]))
     }
     const item = provider.proposal(rest[0])

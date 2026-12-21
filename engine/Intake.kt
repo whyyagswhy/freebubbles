@@ -126,10 +126,17 @@ private fun MessageAttachment.attachmentJson(): Map<String, Any?> {
 private fun ULong.jsonNumber(): Number =
     if (this <= Long.MAX_VALUE.toULong()) toLong() else toString().toBigInteger()
 
-private fun JSONObject.stringOrNull(name: String): String? =
+internal fun JSONObject.stringOrNull(name: String): String? =
     if (isNull(name)) null else requireNotNull(opt(name) as? String)
 
-internal fun partFromJson(part: JSONObject): IndexedMessagePart {
+internal fun mmcsFromJson(file: JSONObject): MmcsFile {
+    val decoder = Base64.getDecoder()
+    return MmcsFile(decoder.decode(requireNotNull(file.stringOrNull("signature"))), requireNotNull(file.stringOrNull("object")),
+        requireNotNull(file.stringOrNull("url")), decoder.decode(requireNotNull(file.stringOrNull("key"))),
+        requireNotNull(requireNotNull(file.opt("size") as? Number).toString().toULongOrNull()))
+}
+
+internal fun partFromJson(part: JSONObject, uploads: (String) -> MessageAttachment? = { null }): IndexedMessagePart {
     val idx = if (part.isNull("idx")) null else {
         val number = requireNotNull(part.opt("idx") as? Number)
         requireNotNull(number.toString().toULongOrNull())
@@ -137,6 +144,10 @@ internal fun partFromJson(part: JSONObject): IndexedMessagePart {
     val body = when (part.opt("type")) {
         "text" -> MessagePart.Text(requireNotNull(part.stringOrNull("text")), part.textFormat())
         "mention" -> MessagePart.Mention(requireNotNull(part.stringOrNull("handle")), requireNotNull(part.stringOrNull("text")))
+        "attachment" -> {
+            val uploaded = requireNotNull(uploads(requireNotNull(part.stringOrNull("upload"))))
+            MessagePart.Attachment(if (idx == null) uploaded else uploaded.copy(part = idx))
+        }
         else -> throw IllegalArgumentException("Unsupported part type")
     }
     return IndexedMessagePart(body, idx, null)
@@ -161,14 +172,18 @@ internal fun pushParticipants(request: JSONObject): List<String> {
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }
 }
 
-internal fun pushMessage(request: JSONObject, participants: List<String> = pushParticipants(request)): PushChatMessage =
+internal fun pushMessage(
+    request: JSONObject,
+    participants: List<String> = pushParticipants(request),
+    uploads: (String) -> MessageAttachment? = { null }
+): PushChatMessage =
     when (request.opt("kind")) {
         "message" -> {
             require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
             require((request.stringOrNull("service") ?: "imessage") == "imessage")
             val array = requireNotNull(request.optJSONArray("parts"))
-            val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it))) }
-            require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true })
+            val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it)), uploads) }
+            require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true || it.part is MessagePart.Attachment })
             PushChatMessage.Message(NormalMessage(
                 parts, request.stringOrNull("effect"), request.stringOrNull("reply_to"), request.stringOrNull("reply_part"),
                 MessageType.IMessage, request.stringOrNull("subject"), null, null, false, null, null))
