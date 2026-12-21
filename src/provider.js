@@ -3,13 +3,18 @@ import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { basename } from 'node:path'
 import { readFileSync, statSync } from 'node:fs'
-import { append, check, handles, incoming, memberGroup, messageTime, openDatabase, Problem, retryBusy, transaction } from './data.js'
+import { append, check, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
 import { configured, Engine, sessionPath } from './engine.js'
 import { z } from 'zod'
 
 function decode(row) {
   return { ...row, files: JSON.parse(row.files) }
 }
+
+const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
+  m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
+const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
+const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
 export class Archive {
   get mode() { return 'offline' }
@@ -34,7 +39,8 @@ export class Archive {
       SELECT c.*, (SELECT max(seq) FROM messages WHERE chat=c.id) last_seq
       FROM chats c ORDER BY last_seq DESC, c.id LIMIT ? OFFSET ?
     )
-    SELECT page.*, (SELECT count(*) FROM messages WHERE chat=page.id) messages
+    SELECT page.*, (SELECT count(*) FROM messages WHERE chat=page.id) messages,
+      (SELECT service FROM messages WHERE chat=page.id AND service IS NOT NULL ORDER BY seq DESC LIMIT 1) service
     FROM page ORDER BY last_seq DESC, id`).all(limit, offset)
     return { chats: rows.map(c => ({ ...c, members: JSON.parse(c.members) })) }
   }
@@ -78,11 +84,35 @@ export class Archive {
       args.push(after)
     }
     const order = after === undefined ? `${messageTime} DESC, seq DESC` : 'seq ASC'
-    const rows = this.db.prepare(`SELECT m.*, c.name contact FROM messages m
-      LEFT JOIN contacts c ON c.handle=m.sender
+    const rows = this.db.prepare(`SELECT ${messageFields} ${fromMessages}
       ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''}
       ORDER BY ${order} LIMIT ?`).all(...args, limit)
     return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
+  }
+
+  message({ chat, target }) {
+    const row = this.db.prepare(`SELECT ${messageFields}, m.content ${fromMessages} WHERE m.chat=? AND m.id=?`)
+      .get(chat, target)
+    check(row, 'unknown_message', 'Use a message ID from this chat.')
+    const { content, ...fields } = row
+    const active = new Map()
+    for (const reaction of this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
+      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL ORDER BY seq`).iterate(chat, target)) {
+      const part = reaction.part ?? 0
+      const key = JSON.stringify([reaction.sender, part])
+      active.delete(key)
+      if (!reaction.reaction.startsWith('-')) active.set(key, { ...reaction, part })
+    }
+    const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
+      .all(target).map(decodeEvent)
+    return { ...decode(fields), ...JSON.parse(content), reactions: [...active.values()], events }
+  }
+
+  events({ chat, after, limit }) {
+    if (chat) this.chat(chat)
+    const rows = this.db.prepare(`SELECT seq,id,kind,chat,sender,time,target,data FROM events
+      WHERE ${chat ? 'chat=? AND ' : ''}seq>? ORDER BY seq LIMIT ?`).all(...(chat ? [chat] : []), after, limit)
+    return { events: rows.map(decodeEvent), cursor: rows.at(-1)?.seq ?? null }
   }
 
   propose() {
@@ -193,6 +223,141 @@ function bindAccount(db, registered) {
   })
 }
 
+function resolveChat(db, { members, title, conversation, isGroup }) {
+  const group = conversation ? `group:${conversation.toLowerCase()}` : null
+  const known = group && db.prepare('SELECT title FROM chats WHERE id=?').get(group)
+  const id = isGroup || members.length > 1 || title?.trim() || known
+    ? group ?? memberGroup(JSON.stringify(members))
+    : members[0]
+  return { id, title: title || known?.title || members.join(', '), members }
+}
+
+const partText = parts => {
+  const text = parts.filter(part => part.type === 'text' || part.type === 'mention')
+  return text.length ? text.map(part => part.text).join('') : null
+}
+const publicParts = parts => parts.map(({ source, ...part }) => part)
+const partFiles = parts => parts.filter(part => part.type === 'attachment')
+  .map(({ name, mime, size, idx }) => ({ name, mime, size, part: idx }))
+
+function storeAttachments(db, message, parts) {
+  const attachments = parts.filter(part => part.type === 'attachment')
+  if (!attachments.length) return
+  const put = db.prepare('INSERT OR REPLACE INTO attachments (message,part,name,mime,uti,size,source) VALUES (?,?,?,?,?,?,?)')
+  for (const { idx, name, mime, uti, size, source } of attachments) {
+    put.run(message, idx, name, mime, uti, size, JSON.stringify(source))
+  }
+}
+
+function insertMessage(db, { id, sender, time }, chat, body) {
+  append(db, { chats: [chat], messages: [{ id, chat: chat.id, sender, time, ...body }] })
+  const put = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
+  for (const member of chat.members) put.run(member, member)
+}
+
+function recordMessage(db, event, chat) {
+  if (event.legacy) return insertMessage(db, event, chat, payloads.legacy.parse(event.data))
+  const { reply_to, service, parts, effect, ...details } = payloads.message.parse(event.data)
+  const content = Object.fromEntries(Object.entries({
+    parts: publicParts(parts), effect: effects.get(effect) ?? effect, ...details
+  }).filter(([, value]) => value != null))
+  insertMessage(db, event, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
+  storeAttachments(db, event.id, parts)
+}
+
+function recordReaction(db, event, chat) {
+  check(event.target, 'invalid_input', 'The reaction has no target.')
+  const { part, reaction, emoji, enable, app } = payloads.react.parse(event.data)
+  const name = reaction === 'emoji' ? emoji : reactions[reaction]
+  insertMessage(db, event, chat, {
+    text: null, reply_to: event.target, reaction: enable ? name : `-${name}`,
+    content: { part, ...(app != null && { app }) }
+  })
+}
+
+function replaceParts(db, target, part, replacement, time, field) {
+  const row = db.prepare('SELECT text,files,content FROM messages WHERE id=?').get(target)
+  if (!row) return null
+  const content = JSON.parse(row.content) ?? {}
+  const parts = content.parts ?? (row.text === null ? [] : [{ type: 'text', idx: 0, text: row.text }])
+  const previous = parts.filter(item => item.idx === part)
+  const start = parts.findIndex(item => item.idx === part)
+  let files = row.files
+  if (start !== -1) {
+    content.parts = [...parts.slice(0, start), ...publicParts(replacement),
+      ...parts.slice(start).filter(item => item.idx !== part)]
+    db.prepare('DELETE FROM attachments WHERE message=? AND part=?').run(target, part)
+    storeAttachments(db, target, replacement)
+    if ([...previous, ...replacement].some(item => item.type === 'attachment')) files = JSON.stringify(partFiles(content.parts))
+  } else {
+    content.parts = parts
+  }
+  db.prepare(`UPDATE messages SET content=?,text=?,files=?,${field}=? WHERE id=?`)
+    .run(JSON.stringify(content), partText(content.parts), files, time, target)
+  return previous
+}
+
+function recordEdit(db, event) {
+  check(event.target, 'invalid_input', 'The edit has no target.')
+  const { part, parts } = payloads.edit.parse(event.data)
+  const previous = replaceParts(db, event.target, part, parts, event.time, 'edited') ?? []
+  return { part, parts: publicParts(parts), previous }
+}
+
+function recordUnsend(db, event) {
+  check(event.target, 'invalid_input', 'The unsend has no target.')
+  const { part } = payloads.unsend.parse(event.data)
+  if (replaceParts(db, event.target, part, [{ type: 'unsent', idx: part }], event.time, 'unsent')) {
+    db.prepare(`UPDATE events SET data=json_set(data,'$.parts',json('[]'),'$.previous',json('[]'))
+      WHERE kind='edit' AND target=? AND json_extract(data,'$.part')=?`).run(event.target, part)
+  }
+  return { part }
+}
+
+function recordRename(db, event, chat) {
+  const { name = null } = payloads.rename_message.parse(event.data)
+  const previous = db.prepare('SELECT title,members FROM chats WHERE id=?').get(chat.id)
+  append(db, {
+    chats: [{ ...chat, title: name, members: previous ? JSON.parse(previous.members) : chat.members }], messages: []
+  })
+  return { name, previous: previous?.title ?? null }
+}
+
+function recordParticipants(db, event, chat, handles) {
+  const { participants, group_version } = payloads.change_participants.parse(event.data)
+  const members = [...new Set(participants.filter(handle => !handles.includes(handle)))].sort()
+  const row = db.prepare('SELECT title,members FROM chats WHERE id=?').get(chat.id)
+  const previous = row ? JSON.parse(row.members) : []
+  append(db, { chats: [{ ...chat, title: row ? row.title : chat.title, members }], messages: [] })
+  return { members, added: members.filter(handle => !previous.includes(handle)),
+    removed: previous.filter(handle => !members.includes(handle)), group_version }
+}
+
+function receipt(field) {
+  return (db, { id, time }) => Boolean(db.prepare(`UPDATE messages SET ${field}=coalesce(${field},?)
+    WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
+}
+
+const intake = {
+  message: [recordMessage, 'messages'],
+  react: [recordReaction, 'messages'],
+  edit: [recordEdit, 'events'],
+  unsend: [recordUnsend, 'events'],
+  delivered: [receipt('delivered')],
+  read: [receipt('read')],
+  message_read_on_device: [receipt('read')],
+  mark_unread: [(db, { id }) => Boolean(db.prepare('UPDATE messages SET read=NULL WHERE id=? AND read IS NOT NULL').run(id).changes)],
+  rename_message: [recordRename, 'events'],
+  change_participants: [recordParticipants, 'events']
+}
+const generic = [(db, event) => event.data, 'events']
+
+function eventJSON(data) {
+  return JSON.stringify(data, function (key, value) {
+    return key === 'source' && this.type === 'attachment' ? undefined : value
+  })
+}
+
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
@@ -252,23 +417,20 @@ export class OpenBubbles extends Reviewed {
 
   async receive(event) {
     if (await this.write(() => this.record(event))) this.engine.notifyChange()
+    if (event.ack) this.engine.ack(event.ack)
   }
 
-  record(event) {
-    const { id, members, sender, title, time, text, conversation, isGroup } = incoming.parse(event)
-    const group = conversation ? `group:${conversation.toLowerCase()}` : null
+  record(input) {
+    const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, ...data } = frame.parse(input)
+    const event = { kind: kind ?? 'message', legacy: kind == null, id, sender, time, target: target ?? null, data }
+    const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return transaction(this.db, () => {
-      if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)) return
-      const known = group && this.db.prepare('SELECT title FROM chats WHERE id=?').get(group)
-      const chat = isGroup || members.length > 1 || title?.trim() || known
-        ? group ?? memberGroup(JSON.stringify(members))
-        : members[0]
-      append(this.db, {
-        chats: [{ id: chat, title: title || known?.title || members.join(', '), members }],
-        messages: [{ id, chat, sender, time, text }]
-      })
-      const put = this.db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
-      for (const member of members) put.run(member, member)
+      if (!table) return apply(this.db, event)
+      if (this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)) return false
+      const chat = resolveChat(this.db, { members, title, conversation, isGroup })
+      const result = apply(this.db, event, chat, this.handles ?? [])
+      if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
+        .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
       return true
     })
   }
@@ -322,7 +484,10 @@ export class OpenBubbles extends Reviewed {
 
   async deliver(action) {
     const address = action.destination.members[0]
-    const result = await this.engine.call('send', { address, text: action.text })
+    const result = await this.engine.call('push', {
+      kind: 'message', participants: [address], sender: action.sender,
+      parts: [{ type: 'text', idx: 0, text: action.text }]
+    })
     check(result?.confirmed === true && result.message && this.db.prepare('SELECT 1 FROM messages WHERE id=? AND chat=?').get(result.message, address),
       'unconfirmed', 'Send not recorded. Check history before retrying.')
     return { message: result.message, chat: address, confirmed: true }

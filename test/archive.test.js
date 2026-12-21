@@ -36,7 +36,7 @@ test('offline default, explicit simulation, unsupported live access and archive 
   const { resource } = await service(t, { mode: 'offline', write: false })
   const token = readFileSync(join(home, 'offline', 'read.token'), 'utf8')
   const { client, call } = await connect(t, resource, token)
-  assert.equal((await client.listTools()).tools.length, 6)
+  assert.equal((await client.listTools()).tools.length, 7)
   const result = (await call('search_messages', { query: 'send' })).structuredContent
   assert.equal(result.mode, 'offline')
   assert.equal(result.messages[0].text, archive.messages[0].text)

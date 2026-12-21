@@ -118,9 +118,11 @@ function help() {
   import-contacts PATH   JSON contacts; offline only
   chats | contacts [--query TEXT]                    [--offset N] [--limit N]
   history --chat ID                                [--before N] [--limit N]
+  message --chat ID --target MESSAGE
   search --query TEXT [--chat ID]                  [--before N] [--limit N]
   watch --after N [--chat ID] [--limit N]
   watch --follow [--after N] [--chat ID] [--limit N]
+  events [--after N] [--chat ID] [--limit N]           Live only
   serve [--port 7331] [--allow-write]               Loopback only by default
   --mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
   tunnel [--port 7332]                              Print proxy commands only. Never starts a tunnel.

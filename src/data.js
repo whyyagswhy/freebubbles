@@ -77,6 +77,72 @@ export const incoming = z.object({
 })
 export const memberGroup = members => 'group:' + createHash('sha256').update(members).digest('hex')
 
+const string = z.string()
+const identifier = string.min(1)
+const index = z.int().nonnegative()
+const source = z.union([
+  z.object({ inline: z.base64() }),
+  z.object({ mmcs: z.array(z.object({
+    signature: z.base64(), object: string, url: string, key: z.base64(), size: index
+  })) })
+])
+const parts = z.array(z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('text'), idx: index, text: string,
+    format: z.array(z.enum(['bold', 'italic', 'underline', 'strikethrough'])).nullish(),
+    animation: z.enum(['big', 'small', 'shake', 'nod', 'explode', 'ripple', 'bloom', 'jitter']).nullish()
+  }),
+  z.object({ type: z.literal('mention'), idx: index, handle: string, text: string }),
+  z.object({ type: z.literal('object'), idx: index, object: string }),
+  z.object({ type: z.literal('attachment'), idx: index, name: string, mime: string, uti: string,
+    size: index, iris: z.boolean().nullish(), source })
+]))
+
+export const frame = z.looseObject({
+  event: identifier.nullish(), ack: identifier.nullish(), id: identifier,
+  sender: identifier, members: handles, time: z.iso.datetime(),
+  title: string.nullish(), isGroup: z.boolean().nullish(), conversation: string.nullish(),
+  target: identifier.nullish()
+})
+
+export const effects = new Map(Object.entries({
+  'com.apple.MobileSMS.expressivesend.impact': 'slam',
+  'com.apple.MobileSMS.expressivesend.loud': 'loud',
+  'com.apple.MobileSMS.expressivesend.gentle': 'gentle',
+  'com.apple.MobileSMS.expressivesend.invisibleink': 'invisible_ink',
+  'com.apple.messages.effect.CKEchoEffect': 'echo',
+  'com.apple.messages.effect.CKSpotlightEffect': 'spotlight',
+  'com.apple.messages.effect.CKHappyBirthdayEffect': 'balloons',
+  'com.apple.messages.effect.CKConfettiEffect': 'confetti',
+  'com.apple.messages.effect.CKHeartEffect': 'love',
+  'com.apple.messages.effect.CKLasersEffect': 'lasers',
+  'com.apple.messages.effect.CKFireworksEffect': 'fireworks',
+  'com.apple.messages.effect.CKSparklesEffect': 'celebration'
+}))
+export const reactions = {
+  heart: 'love', like: 'like', dislike: 'dislike', laugh: 'laugh',
+  emphasize: 'emphasize', question: 'question', sticker: 'sticker', extension: 'extension'
+}
+
+export const payloads = {
+  legacy: z.object({ text: string }),
+  message: z.object({
+    service: z.enum(['imessage', 'sms']), parts, effect: string.nullish(), subject: string.nullish(),
+    reply_to: identifier.nullish(), reply_part: string.nullish(),
+    sms: z.object({ is_phone: z.boolean(), using_number: string.nullish(), from_handle: string.nullish() }).nullish(),
+    app: z.object({ name: string, bundle_id: string }).nullish(),
+    voice: z.boolean().nullish(), scheduled: index.nullish(), verification_failed: z.boolean().nullish()
+  }),
+  react: z.object({
+    part: index, reaction: z.enum([...Object.keys(reactions), 'emoji']),
+    emoji: string.nullish(), enable: z.boolean(), app: string.nullish()
+  }).refine(value => value.reaction !== 'emoji' || Boolean(value.emoji)),
+  edit: z.object({ part: index, parts }),
+  unsend: z.object({ part: index }),
+  rename_message: z.object({ name: string.nullish() }),
+  change_participants: z.object({ participants: z.array(identifier), group_version: index })
+}
+
 export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
   CASE WHEN substr(time,20,1)='.' THEN
     rtrim(substr(time,21,length(time)-iif(substr(time,-1)='Z',21,26)),'0')
@@ -85,12 +151,26 @@ export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
 const indexes = `CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, seq);
   CREATE INDEX IF NOT EXISTS by_chat_time ON messages(chat, ${messageTime}, seq)`
 
+const messageExtras = ['service', 'content', 'edited', 'unsent', 'delivered', 'read']
+const messageColumns = ['seq', 'id', 'chat', 'sender', 'time', 'text', 'reply_to', 'files', 'reaction', ...messageExtras].join(',')
+
 function messageTable(mode) {
   return `CREATE TABLE IF NOT EXISTS messages (
     seq INTEGER PRIMARY KEY, id TEXT, chat TEXT REFERENCES chats(id),
     sender TEXT, time TEXT, text TEXT, reply_to TEXT, files TEXT, reaction TEXT,
+    ${messageExtras.map(name => `${name} TEXT`).join(', ')},
     UNIQUE(${mode === 'offline' ? 'id, chat' : 'id'})
   )`
+}
+
+function migrateMessages(db) {
+  const missing = () => {
+    const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(c => c.name))
+    return messageExtras.filter(name => !columns.has(name))
+  }
+  if (missing().length) transaction(db, () => {
+    for (const name of missing()) db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`)
+  })
 }
 
 function preserveChatLinks(db) {
@@ -99,7 +179,7 @@ function preserveChatLinks(db) {
   if (!legacy) return
   db.exec(`ALTER TABLE messages RENAME TO old_messages;
     ${messageTable('offline')};
-    INSERT INTO messages SELECT * FROM old_messages;
+    INSERT INTO messages (${messageColumns}) SELECT ${messageColumns} FROM old_messages;
     DROP TABLE old_messages;
     ${indexes}`)
 }
@@ -124,6 +204,16 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
     ${messageTable(mode)};
     ${indexes};
+    CREATE TABLE IF NOT EXISTS events (
+      seq INTEGER PRIMARY KEY, id TEXT UNIQUE, kind TEXT NOT NULL, chat TEXT,
+      sender TEXT, time TEXT, target TEXT, data TEXT
+    );
+    CREATE INDEX IF NOT EXISTS events_by_chat ON events(chat, seq);
+    CREATE INDEX IF NOT EXISTS events_by_target ON events(target);
+    CREATE TABLE IF NOT EXISTS attachments (
+      message TEXT, part INTEGER, name TEXT, mime TEXT, uti TEXT, size INTEGER, source TEXT,
+      PRIMARY KEY (message, part)
+    );
     CREATE TABLE IF NOT EXISTS contacts (handle TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, action TEXT, expires INTEGER, state TEXT, result TEXT
@@ -133,6 +223,7 @@ export function openDatabase(mode) {
       id TEXT PRIMARY KEY, details TEXT, expires INTEGER, allowed INTEGER DEFAULT 0
     );
   `)
+  migrateMessages(db)
   if (mode === 'demo') {
     transaction(db, () => {
       if (db.prepare('SELECT 1 FROM chats LIMIT 1').get()) return
@@ -152,14 +243,14 @@ export function append(db, data) {
   const putChat = db.prepare(`INSERT INTO chats VALUES (?,?,?)
     ON CONFLICT(id) DO UPDATE SET title=excluded.title, members=excluded.members`)
   const putMessage = db.prepare(`INSERT INTO messages
-    (id,chat,sender,time,text,reply_to,files,reaction) VALUES (?,?,?,?,?,?,?,?)
+    (id,chat,sender,time,text,reply_to,files,reaction,service,content) VALUES (?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT DO NOTHING`)
   let inserted = 0
   for (const c of data.chats) putChat.run(c.id, c.title, JSON.stringify(c.members))
   for (const m of data.messages) {
-    const { id, chat, sender, time, text, reply_to, files, reaction } = m
+    const { id, chat, sender, time, text, reply_to, files, reaction, service, content } = m
     const result = putMessage.run(id, chat, sender, time, text, reply_to ?? null,
-      JSON.stringify(files ?? []), reaction ?? null)
+      JSON.stringify(files ?? []), reaction ?? null, service ?? null, content == null ? null : JSON.stringify(content))
     inserted += result.changes
   }
   return { chats: data.chats.length, inserted }

@@ -22,6 +22,7 @@ const errors = {
   history_failed: 'Connected, but the iCloud history download failed. Retry setup --history.',
   send_failed: 'OpenBubbles reported a failed send.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
+  invalid_request: 'The engine rejected the request.',
   invalid_response: 'The engine returned an invalid response.'
 }
 
@@ -228,7 +229,9 @@ export class Engine {
           return this.close(problem('invalid_response'))
         }
         if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
-        if (frame.event === 'message') {
+        if (frame.event === 'change') { this.wake(); continue }
+        if (frame.event === 'send_confirm') continue
+        if (typeof frame.event === 'string') {
           const busy = this.messages.busy
           try {
             this.messages.push(frame, line)
@@ -239,13 +242,11 @@ export class Engine {
           if (!busy) this.messages.drain(receive, this)
           continue
         }
-        if (frame.event === 'change') { this.wake(); continue }
-        if (frame.event === 'send_confirm') continue
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
         if (frame.error) pending.reject(problem(frame.error))
-        else if (pending.method === 'send') this.received.then(() => pending.resolve(frame.result))
+        else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
         else pending.resolve(frame.result)
       }
     } catch {
@@ -276,6 +277,10 @@ export class Engine {
     this.wake()
   }
 
+  ack(token) {
+    if (!this.failure) this.output.write(JSON.stringify({ method: 'ack', event: token }) + '\n')
+  }
+
   async call(method, params = {}) {
     if (this.failure) throw this.failure
     if (this.pending.size) throw problem('engine_busy')
@@ -285,7 +290,7 @@ export class Engine {
     this.pending.set(id, pending)
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method)
     const timeout = setTimeout(() => {
-      const error = problem(method === 'send' ? 'unconfirmed' : 'engine_closed')
+      const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
       else this.close(error)
     }, slow ? 300000 : 60000)
@@ -324,13 +329,14 @@ export class Engine {
         let id
         try {
           const request = JSON.parse(line)
+          const { id: requestId, method, ...params } = request
+          if (method === 'ack') return
           if (request.event === 'change') return this.notifyChange()
-          id = request.id
-          const { method, address, text, token } = request
+          id = requestId
           if (this.failure) throw this.failure
           const result = method === 'status' || method === 'handles'
             ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped }) }
-            : await this.call(method, { address, text, token })
+            : await this.call(method, params)
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {
           peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error' }) + '\n')

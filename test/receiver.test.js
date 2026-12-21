@@ -18,7 +18,8 @@ function live(t) {
 }
 
 function message(id, sender = 'peer') {
-  const frame = { event: 'message', id, sender, members: ['peer'], time: new Date().toISOString(), text: '' }
+  const frame = { event: 'message', id, sender, members: ['peer'], time: new Date().toISOString(),
+    service: 'imessage', parts: [{ type: 'text', idx: 0, text: '' }] }
   return JSON.stringify(frame) + '\n'
 }
 
@@ -160,7 +161,7 @@ test('control replies pass a full queue and sends wait only for preceding messag
   await control
   assert.equal(responsive, true)
   assert.deepEqual(saved, [])
-  const send = engine.call('send')
+  const send = engine.call('push')
   const reply = { id: JSON.parse(output.read()).id, result: true }
   input.write(JSON.stringify(reply) + '\n' + message('later'))
   await yieldTurn()
@@ -259,7 +260,7 @@ test('a send waiting on storage times out as uncertain without disconnecting the
   const output = new PassThrough()
   const saved = Promise.withResolvers()
   engine.attach(input, output, () => saved.promise)
-  const send = engine.call('send')
+  const send = engine.call('push')
   const { id } = JSON.parse(output.read())
   input.write('{"event":"message"}\n' + JSON.stringify({ id, result: { confirmed: true } }) + '\n')
   await yieldTurn()
