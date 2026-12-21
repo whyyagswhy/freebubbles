@@ -156,6 +156,9 @@ test('history unlock needs a private terminal and never echoes the passcode', t 
 
   process.env.FAKE_FAILURE = 'keychain_token_missing'
   assert.match(owner('1', '000000', 'history', 'unlock').output, /keychain_token_missing/)
+  process.env.FAKE_REASON = 'exception:BridgeException.Generic'
+  assert.match(owner('1', '000000', 'history', 'unlock').output, /keychain_token_missing: .*\(reason: exception:BridgeException\.Generic\)/)
+  delete process.env.FAKE_REASON
   process.env.FAKE_FAILURE = 'keychain_proximity'
   assert.match(owner('1', '000000', 'history', 'unlock').output, /passcode of one of your devices/)
   delete process.env.FAKE_FAILURE
@@ -170,9 +173,33 @@ test('history unlock needs a private terminal and never echoes the passcode', t 
   assert.match(owner('1', '', 'history', 'unlock').output, /keychain_unavailable/)
 })
 
+test('status and doctor say history is locked, why, and the owner-only next step', t => {
+  fixture(t)
+  cli('setup')
+  process.env.FAKE_KEYCHAIN_REASON = 'token_missing'
+  for (const command of ['status', 'doctor']) {
+    const result = cli(command)
+    assert.equal(result.keychain, 'needs_unlock')
+    assert.equal(result.keychain_reason, 'token_missing')
+    assert.equal(result.history, 'locked')
+    assert.match(result.history_next, /^Owner only, because an agent cannot type the device passcode: run freebubbles history unlock in a private terminal, then freebubbles history import\.$/)
+    const text = owner('', '', command).output
+    assert.match(text, /History: locked \(iCloud Keychain needs_unlock, reason: token_missing\)\r?\nOwner only, because an agent cannot type the device passcode/)
+    assert.equal(text.match(/token_missing/g).length, 1)
+  }
+  process.env.FAKE_KEYCHAIN = 'unavailable'
+  assert.match(cli('status').history_next, /^Turn on iCloud Keychain/)
+  process.env.FAKE_KEYCHAIN = 'joined'
+  const joined = cli('status')
+  assert.equal(joined.history, 'unlocked')
+  assert.equal(joined.keychain_reason, undefined)
+  assert.doesNotMatch(owner('', '', 'status').output, /History|history unlock/)
+})
+
 test('a terminal reaches the shared engine for unlock and downloads', async t => {
   fixture(t)
   cli('setup')
+  process.env.FAKE_REASON = 'credential_not_verified'
   const provider = openProvider('live')
   const peer = new Engine()
   t.after(() => { peer.close(); provider.engine.close(); provider.db.close() })
@@ -181,7 +208,8 @@ test('a terminal reaches the shared engine for unlock and downloads', async t =>
   await peer.start(join(process.env.HOME, '.freebubbles/state'), () => {})
   const device = 'Test\u001b[31m iPhone'
   assert.deepEqual(await peer.call('clique-join', { index: 0, device, passcode: '246810' }), { state: 'joined' })
-  await assert.rejects(peer.call('clique-join', { index: 0, device, passcode: '000000' }), { code: 'wrong_passcode' })
+  await assert.rejects(peer.call('clique-join', { index: 0, device, passcode: '000000' }),
+    { code: 'wrong_passcode', reason: 'credential_not_verified' })
   await assert.rejects(peer.call('clique-join', { index: 0, device: 'Test Mac', passcode: '246810' }), { code: 'devices_changed' })
   const path = join(process.env.HOME, 'downloaded')
   assert.deepEqual(await peer.call('history-download', { files: { 'record-1': path } }), { downloaded: 1 })
@@ -223,4 +251,16 @@ test('a committed import wakes watchers before attachment downloads finish', asy
   const result = await provider.syncHistory({ attachments: true })
   assert.equal(result.downloaded_attachments, 2)
   assert.deepEqual(seen, [true, true])
+})
+
+test('the agent playbook names the real unlock and import commands and status fields', () => {
+  for (const file of ['llms.txt', 'skills/freebubbles/SKILL.md', 'docs/live.md']) {
+    const text = readFileSync(file, 'utf8')
+    assert.match(text, /`freebubbles history unlock`/, file)
+    assert.match(text, /`freebubbles history import`/, file)
+    assert.match(text, /not (the|your) Apple ID password or a verification code/, file)
+    for (const [, sub] of text.matchAll(/freebubbles history (\w+)/g)) assert.ok(['unlock', 'import'].includes(sub), `${file}: history ${sub}`)
+  }
+  const llms = readFileSync('llms.txt', 'utf8')
+  for (const field of ['keychain_reason', '`history`', 'history_next', 'needs_unlock']) assert.ok(llms.includes(field), field)
 })
