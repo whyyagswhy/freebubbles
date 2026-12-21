@@ -123,7 +123,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, result: { downloaded: 1 } })
     }
   } else if (method === 'keychain-status') {
-    emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
+    if (process.env.FAKE_KEYCHAIN === 'failed') emit({ id, error: 'keychain_failed', reason: 'exception:IOException' })
+    else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
       reason: process.env.FAKE_KEYCHAIN_REASON } })
   } else if (method === 'clique-bottles') {
     const devices = process.env.FAKE_EMPTY ? [] : [

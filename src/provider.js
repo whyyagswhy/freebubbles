@@ -465,7 +465,7 @@ export class OpenBubbles extends Reviewed {
   keychain() {
     return this.engine.call('keychain-status').then(keychainFields, error => {
       if (this.engine.failure || !(error instanceof Problem)) throw error
-      return { keychain: 'unknown', keychain_reason: error.reason ?? error.code }
+      return { keychain: 'unknown', keychain_reason: error.reason ?? error.code, history: 'unknown' }
     })
   }
 
