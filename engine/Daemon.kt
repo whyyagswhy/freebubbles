@@ -10,6 +10,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException

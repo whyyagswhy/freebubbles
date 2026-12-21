@@ -95,6 +95,20 @@ test('history import --since skips older rows and attachments download privately
   assert.equal(cli('history', 'import', '--attachments').downloaded_attachments, 0)
 })
 
+test('download saves an attachment that came from the iCloud import', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  cli('history', 'import')
+  const save = (part, name) => cli('download', '--chat', 'group:team', '--target', 'photo', '--part', part, '--out', join(home, name))
+  const saved = save('0', 'photo.jpeg')
+  assert.deepEqual([saved.name, saved.mime, saved.size], ['IMG_1.jpeg', 'image/jpeg', 5])
+  assert.equal(readFileSync(join(home, 'photo.jpeg'), 'utf8'), 'bytes')
+  assert.equal(statSync(join(home, 'photo.jpeg')).mode & 0o777, 0o600)
+  process.env.FAKE_MISSING = 'record-2'
+  assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
+})
+
 test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
   const home = fixture(t)
   cli('setup')

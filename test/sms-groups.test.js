@@ -165,6 +165,36 @@ test('prepare refuses sends that cannot be delivered as requested', async t => {
   assert.equal(pushes().length, 0)
 })
 
+test('an iMessage group takes files and replies, and SMS and one-to-one actions are refused before approval', async t => {
+  const provider = await live(t, [
+    history('named', 1, { conversation: gid, title: 'Team' }),
+    { ...history('plain', 2), members: [neighbor], sender: neighbor, isGroup: false }
+  ])
+  const chat = `group:${gid}`
+  const path = join(process.env.HOME, 'map.png')
+  writeFileSync(path, 'image')
+  const { digest, name } = provider.stage(path)
+  const files = [{ digest, name }]
+  const reply = await send(provider, 'send', { chat, text: 'See this', files, reply_to: 'named' })
+  assert.equal(reply.state, 'accepted')
+  const [push] = pushes()
+  assert.deepEqual(push.participants, [friend, neighbor].toSorted())
+  assert.deepEqual([push.group_id, push.group_name, push.reply_to, push.reply_part], [gid, 'Team', 'named', '0:0:7'])
+  assert.deepEqual(push.parts.map(part => part.type), ['attachment', 'text'])
+  assert.equal(detail(chat, reply.result.message).reply_to, 'named')
+  assert.equal((await send(provider, 'reply', { chat, target: 'named', text: 'Yes' })).result.chat, chat)
+  const created = await send(provider, 'groupsend', { members: [friend, neighbor], files })
+  assert.deepEqual(detail(created.result.chat, created.result.message).files.map(file => file.name), ['map.png'])
+  const refuse = (kind, params) => assert.throws(
+    () => provider.propose(kind, { request_id: `refuse-${Math.random().toString(36).slice(2)}`, ...params }), { code: 'unsupported_action' })
+  refuse('tapback', { chat, target: 'named', reaction: 'love' })
+  refuse('read', { chat })
+  refuse('typing', { chat })
+  refuse('send', { chat: neighbor, text: 'x', files, service: 'sms' })
+  refuse('send', { chat: neighbor, text: 'x', reply_to: 'plain', service: 'sms' })
+  assert.equal(pushes().length, 3)
+})
+
 test('CLI help lists the new flags and demo mode refuses SMS', t => {
   const help = spawnSync('bin/freebubbles', ['--help'], { encoding: 'utf8' }).stdout
   assert.match(help, /send --chat ID --text TEXT\s+\[--service imessage\|sms\]/)

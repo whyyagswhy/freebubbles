@@ -608,9 +608,11 @@ export class OpenBubbles extends Reviewed {
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     try {
       const temp = join(work, 'file')
-      const result = await this.engine.call('download', { source: JSON.parse(row.source), path: temp, limit: saveLimit })
+      const source = JSON.parse(row.source)
+      const result = source.cloud ? await this.engine.call('history-download', { files: { [source.cloud]: temp } })
+        : await this.engine.call('download', { source, path: temp, limit: saveLimit })
       const info = lstatSync(temp, { throwIfNoEntry: false })
-      check(info?.isFile() && info.size === result?.size && info.size <= saveLimit,
+      check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= saveLimit,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
       place(temp, path)
       return { name: row.name, mime: row.mime, size: info.size, path: shown }

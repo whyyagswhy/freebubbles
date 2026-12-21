@@ -321,7 +321,7 @@ export class Engine {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
       else this.close(error)
-    }, method === 'history-download' ? 1800000 : slow ? 300000 : 60000)
+    }, method === 'history-download' ? 1800000 : slow ? 300000 : params.service === 'sms' ? 120000 : 60000)
     try {
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise
