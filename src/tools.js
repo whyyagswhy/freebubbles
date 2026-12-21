@@ -15,6 +15,7 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const fileName = id.regex(/^[^/\\]+$/)
 const files = z.array(z.strictObject({ digest, name: fileName })).min(1).max(10)
   .describe('Files the owner already staged with freebubbles stage PATH, by SHA-256 digest and display name.')
+const service = z.enum(['imessage', 'sms']).describe('Delivery service. Defaults to imessage. sms relays through the paired iPhone and needs phone numbers.')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
   .describe('Choose a unique ID. Reuse it only to retry the same action.')
 
@@ -59,10 +60,12 @@ export const tools = [
     { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
   { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
     { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
-  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address, with text, staged files, or both.',
-    { address, text: text.optional(), files: files.optional() }, 'live'),
-  proposal('send', 'propose_message', 'Propose a new message in an existing chat, with text, staged files, or both. Set reply_to to reply to one message in it.',
-    { chat, text: text.optional(), files: files.optional(), reply_to: target.optional(), reply_part: reply_part.optional() }),
+  proposal('direct', 'propose_direct', 'Propose a message to one exact address, with text, staged files, or both. Add service sms to relay plain text through the paired iPhone.',
+    { address, text: text.optional(), files: files.optional(), service: service.optional() }, 'live'),
+  proposal('send', 'propose_message', 'Propose a new message in an existing one-to-one or group chat, with text, staged files, or both. Set reply_to to reply to one message in it. Add service sms to relay plain text through the paired iPhone.',
+    { chat, text: text.optional(), files: files.optional(), reply_to: target.optional(), reply_part: reply_part.optional(), service: service.optional() }),
+  proposal('groupsend', 'propose_groupsend', 'Propose a message to a group of at least two other addresses, with text, staged files, or both. imessage creates a new named or unnamed group chat. sms sends plain text to an unnamed text group through the paired iPhone.',
+    { members: z.array(address).min(2).max(32), title: id.optional(), text: text.optional(), files: files.optional(), service: service.optional() }, 'live'),
   proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text, reply_part: reply_part.optional() }),
   proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
     { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
@@ -98,9 +101,10 @@ const hints = {
   address: 'address must be an email or international phone number starting with +.',
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
   title: 'title must be non-empty text (up to 512 characters).',
-  members: 'members must list 2 to 32 distinct non-empty handles.',
   out: 'out must be a file path of up to 1024 characters.',
   files: 'files must list 1 to 10 staged files, each with a 64-character SHA-256 digest and a name.',
+  members: 'members must list 2 to 32 distinct non-empty handles. For a live group message use phone numbers or emails.',
+  service: 'service must be imessage or sms.',
   digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
   name: 'name must be a non-empty file name without / or \\.',
   reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, question, or emoji.',

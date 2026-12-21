@@ -10,7 +10,7 @@ import { formatOutput, printable } from './output.js'
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
   'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'since',
-  'reply-to', 'reply-part', 'emoji', 'part', 'kind', 'out']
+  'reply-to', 'reply-part', 'emoji', 'part', 'kind', 'out', 'service']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
   'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments', 'remove', 'stop']
 const options = {
@@ -172,14 +172,16 @@ Demo simulates. Live sends only after owner approval. Use --request-id ID for re
   group --title TEXT --member HANDLE --member HANDLE   Demo only
   chat --chat ID                                    Live only
   direct --address HANDLE --text TEXT                 Live only
-  send --chat ID --text TEXT [--reply-to MESSAGE [--reply-part PART]]
-  send --address HANDLE --text TEXT                   Live only
+  send --chat ID --text TEXT                          [--service imessage|sms]
+  send --address HANDLE --text TEXT                   [--service imessage|sms] Live only
+  send --member HANDLE --member HANDLE --text TEXT    [--title NAME] [--service imessage|sms] Live only
   reply --chat ID --target MESSAGE --text TEXT [--reply-part PART]
   tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question [--remove] [--part N]
   tapback --chat ID --target MESSAGE --reaction emoji --emoji EMOJI [--remove] [--part N]
   read --chat ID [--target MESSAGE]                   Live only. Defaults to the latest received message
   typing --chat ID [--stop]                           Live only
-  send --chat ID --file PATH [--file PATH] [--text TEXT]   Stage and send files, up to 10
+  send ... --reply-to MESSAGE [--reply-part PART]     Reply, with --chat only
+  send ... --file PATH [--file PATH]                  Stage and send files, up to 10. --text is then optional
   download --chat ID --target MESSAGE --part N --out PATH   Save an attachment, live only, up to 100 MiB
 Demo only:
   file --chat ID --digest SHA256 --name NAME
@@ -187,7 +189,7 @@ Demo and live:
   stage PATH             Stage a file for send, up to 4 MiB in demo and 25 MiB in live
   request --request-id ID | approve ID | deny ID
 After setup, live is the default. Use --mode offline for archives.
-Live supports one-to-one text, files, replies, tapbacks, read receipts and typing. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
+Live sends texts, files and replies to one person or a group, and tapbacks, read receipts and typing one-to-one. SMS relays plain text through your paired iPhone and has no group names. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
 See docs/live.md for setup and limits.`)
 }
 
@@ -333,7 +335,8 @@ async function main() {
     return print({ ...provider.status(), ...imported })
   }
   const direct = command === 'send' && v.address !== undefined
-  const tool = tools.find(t => t.command === (direct ? 'direct' : command))
+  const group = command === 'send' && v.member !== undefined
+  const tool = tools.find(t => t.command === (direct ? 'direct' : group ? 'groupsend' : command))
   if (command === 'demo') {
     expect(0)
     check(!v.mode || v.mode === 'demo', 'usage', 'Run freebubbles demo without a mode.')
@@ -354,7 +357,7 @@ async function main() {
     }
     expect(0, fields)
     if (v.file) {
-      check(['send', 'direct'].includes(tool.command) && provider.writable, 'usage', '--file works only with send in demo or live mode.')
+      check(['send', 'direct', 'groupsend'].includes(tool.command) && provider.writable, 'usage', '--file works only with send in demo or live mode.')
       input.files = v.file.map(path => { const { name, digest } = provider.stage(path); return { name, digest } })
     }
     const tail = command === 'watch' && v.follow && input.after === undefined

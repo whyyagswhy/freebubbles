@@ -182,13 +182,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync(path, bytes)
     emit({ id, result: { size: bytes.length } })
   } else if (method === 'push') {
-    const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject } = request
+    const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject, sender, group_name, group_id } = request
     const sent = request.parts
+    const sms = service === 'sms'
     const known = part => part?.type === 'text' || part?.type === 'mention' ||
       (part?.type === 'attachment' && typeof part.upload === 'string' && uploads.has(part.upload))
     const valid = Array.isArray(participants) && participants.length && participants.every(handle => /^(tel|mailto):/.test(handle)) && (
-      kind === 'message' ? service === 'imessage' && Array.isArray(sent) && sent.length && sent.every(known) &&
-        sent.some(part => part.type === 'attachment' || part.text?.trim()) :
+      kind === 'message' ? (service === 'imessage' || sms) && Array.isArray(sent) && sent.length && sent.every(known) &&
+        sent.some(part => part.type === 'attachment' || part.text?.trim()) &&
+        (!sms || (participants.every(handle => handle.startsWith('tel:')) && sent.every(part => part.type === 'text') &&
+          !group_name && !group_id && !reply_to)) :
       kind === 'react' ? typeof request.target === 'string' && request.target &&
         ['heart', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'].includes(request.reaction) &&
         (request.reaction === 'emoji') === Boolean(request.emoji) && typeof request.text === 'string' &&
@@ -215,15 +218,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.FAKE_FAILURE === 'send_failed') {
       emit({ event: 'send_confirm', uuid, ok: false })
       emit({ id, error: 'send_failed' })
-    } else {
-      emit({ event: 'send_confirm', uuid, ok: true })
-      const echo = kind === 'message' ? { parts, service, reply_to, reply_part, effect, subject } : {
-        event: 'react', target: request.target, part: request.part, reaction: request.reaction,
-        emoji: request.emoji, enable: request.enable
-      }
-      emit({ ...message, ...echo, id: uuid, sender: 'me', members: [participants[0]] })
-      emit({ id, result: { message: uuid, confirmed: true } })
+      continue
     }
+    emit({ event: 'send_confirm', uuid, ok: true })
+    const group = participants.length > 1 || Boolean(group_name || group_id)
+    const conversation = group && !sms ? group_id ?? crypto.randomUUID() : undefined
+    const echo = kind === 'message' ? { parts, service, reply_to, reply_part, effect, subject } : {
+      event: 'react', target: request.target, part: request.part, reaction: request.reaction,
+      emoji: request.emoji, enable: request.enable
+    }
+    emit({ ...message, ...echo, id: uuid, sender: 'me', members: [...participants].sort(), isGroup: group,
+      title: group_name, conversation, ...(sms && { sms: { is_phone: false, using_number: sender } }) })
+    if (!sms) {
+      emit({ id, result: { message: uuid, confirmed: true } })
+      continue
+    }
+    const outcome = process.env.FAKE_SMS ?? 'sent'
+    if (outcome !== 'pending') {
+      emit({ event: 'sms_confirm_sent', ok: outcome === 'sent', id: crypto.randomUUID(), ack: crypto.randomUUID(),
+        sender: handles[0], members: [...participants].sort(), target: uuid, isGroup: group, title: group_name, conversation,
+        time: '2026-01-01T00:00:05Z' })
+    }
+    emit({ id, result: { message: uuid, confirmed: true, sms: outcome } })
   } else {
     emit({ id, error: 'invalid_request' })
   }
