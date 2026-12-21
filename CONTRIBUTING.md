@@ -69,6 +69,12 @@ Match the surrounding JavaScript: ES modules, two spaces, single quotes, and no 
    npm test
    ```
 
+### Add an engine event or push kind
+
+- For a received event, emit the frame in [engine/Daemon.kt](engine/Daemon.kt). Add a payload schema in [src/data.js](src/data.js) and a handler in [src/provider.js](src/provider.js) if the event changes stored state beyond the event log. Keep writes in the frame transaction, and acknowledge the event only after commit.
+- For a push kind, add a registry row in [src/tools.js](src/tools.js), the provider action, and a daemon `push` case. Keep owner review in the provider when the action sends a message or modifies a conversation.
+- Update [the fake engine](test/fake-engine.mjs). Add an [intake test](test/intake.test.js) that checks the result and, for received events, replay and acknowledgement.
+
 ## Open a pull request
 
 Keep each change focused. Use a short commit subject such as `docs: explain the demo` or `fix(cli): reject an empty query`. Push your branch and open a pull request against `main`. Explain the user problem, what changed, and how you checked it. Link the issue if there is one. For a docs change, run the examples with invented data and check the links.
