@@ -17,16 +17,25 @@ const errors = {
   engine_error: 'The messaging engine failed. Check the local installation and session.',
   engine_missing: 'Run freebubbles setup on Linux to install or repair the engine.',
   engine_closed: 'The engine disconnected. Check history before retrying any send.',
-  history_locked: 'Connected, but this session cannot read encrypted history. Check Messages in iCloud and iCloud Keychain access, then retry freebubbles setup --history.',
-  history_empty: 'Connected, but iCloud reports no Messages storage. Check Messages in iCloud before retrying setup --history.',
-  history_failed: 'Connected, but the iCloud history download failed. Retry setup --history.',
+  history_locked: 'Connected, but iCloud Keychain does not trust this box yet, so it cannot read Messages in iCloud. Run freebubbles history unlock in a private terminal, then freebubbles history import.',
+  history_empty: 'Connected, but iCloud reports no Messages storage. Check Messages in iCloud before retrying freebubbles history import.',
+  history_failed: 'Connected, but the iCloud history download failed. Run freebubbles history import again to resume.',
+  keychain_unavailable: 'This Apple Account has no iCloud Keychain to join. Turn on iCloud Keychain (Passwords) on your iPhone, then run freebubbles history unlock again.',
+  no_trusted_devices: 'iCloud lists no trusted device to join with. Set a passcode on an iPhone, iPad or Mac signed in to this Apple Account, then run freebubbles history unlock again.',
+  unknown_device: 'Choose a device number from the list.',
+  devices_changed: 'The list of trusted devices changed. Run freebubbles history unlock again. Nothing was sent.',
+  wrong_passcode: 'That passcode did not unlock the chosen device. Run freebubbles history unlock again. Apple limits wrong attempts, so check the passcode first.',
+  keychain_proximity: 'Your trusted device did not approve this box. Run freebubbles history unlock and enter the passcode of one of your devices instead.',
+  keychain_token_missing: 'iCloud did not return the token needed to join iCloud Keychain. Check that iCloud Keychain and Messages in iCloud are on, wait a few minutes, then run freebubbles history unlock again.',
+  download_failed: 'An attachment download failed. Run freebubbles history import --attachments again to retry it.',
+  keychain_failed: 'Joining iCloud Keychain failed. Check your network, then run freebubbles history unlock again.',
   send_failed: 'OpenBubbles reported a failed send.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
   invalid_request: 'The engine rejected the request.',
   invalid_response: 'The engine returned an invalid response.'
 }
 
-function problem(code) {
+export function problem(code) {
   const key = Object.hasOwn(errors, code) ? code : 'engine_error'
   return new Problem(key, errors[key])
 }
@@ -288,12 +297,13 @@ export class Engine {
     const pending = Promise.withResolvers()
     pending.method = method
     this.pending.set(id, pending)
-    const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method)
+    const slow = ['contacts-sync', 'history-chats', 'history-messages', 'history-attachments', 'enroll', 'enroll-code',
+      'keychain-status', 'clique-bottles', 'clique-join'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
       else this.close(error)
-    }, slow ? 300000 : 60000)
+    }, method === 'history-download' ? 1800000 : slow ? 300000 : 60000)
     try {
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise

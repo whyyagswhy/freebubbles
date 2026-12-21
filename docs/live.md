@@ -110,13 +110,46 @@ After setup, live mode is the default. Use `--mode offline` for archives. `freeb
 ### Choose what to import
 
 - **Contacts:** The default is no. `--contacts` imports names and addresses from iCloud Contacts through the engine's CardDAV client. Rerunning the import replaces the imported names. `--no-contacts` skips the import without erasing existing names. The local list also includes participants seen in messages.
-- **History:** Answer yes or run `freebubbles setup --history` to download iMessage chats and text. Setup reports the number of new rows in `imported_chats` and `imported_messages`. Rerunning the import skips existing messages. `--no-history` skips the question and leaves local history alone.
+- **History:** Answer yes or run `freebubbles setup --history` to download Messages in iCloud: iMessage and SMS chats, text, reactions, group events and attachment details. Setup reports the number of new rows in `imported_chats` and `imported_messages`, plus `imported_events` and `imported_attachments` when there are any. Rerunning the import skips existing messages. `--no-history` skips the question and leaves local history alone.
 
-To import only contacts later, run `freebubbles setup --contacts --no-history`. For history alone, run `freebubbles setup --history --no-contacts`.
+To import only contacts later, run `freebubbles setup --contacts --no-history`. For history alone, run `freebubbles history import`.
 
-History requires Messages in iCloud and a session that already has iCloud Keychain access. Signing in alone does not grant that access. If setup reports `history_locked`, `history_empty`, or `history_failed`, check `freebubbles status` before retrying. The live connection is saved. Check Messages in iCloud on your trusted device. If the Linux session lacks Keychain access, skip the import. Repeated sign-ins won't fix that. You can still [read a separate archive](usage.md).
+### Unlock Messages in iCloud
 
-The import skips attachments, reactions, system events, and messages without a matching conversation. It does not upload messages, delete cloud duplicates, or apply cloud deletions locally. The underlying iCloud client can create a missing storage zone when opening it. Freebubbles checks for existing Messages storage before requesting pages.
+Messages in iCloud is end-to-end encrypted. The box can read it only after iCloud Keychain trusts it. At the end of the first sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does. It creates a random six-digit passcode for this box and saves it in `keychain-passcode` in the state directory (owner-only, mode 0600). You don't type it anywhere. Keep it private, like any device passcode. A new passcode replaces that file only after Apple confirms the join. Until then it waits in `keychain-passcode.pending`. Setup reports the result in `keychain`: `joined`, `needs_unlock`, or `unavailable`.
+
+Joining iCloud Keychain is a security change. The box then holds keys that also protect your saved passwords. freebubbles never reads or exposes passwords.
+
+If setup reports `needs_unlock`, or a history import reports `history_locked`, run this yourself in a private terminal:
+
+```sh
+freebubbles history unlock
+```
+
+It lists the trusted devices on your Apple Account and asks once for the passcode of the one you choose. The passcode is hidden as you type and never appears in arguments, output or logs. Apple limits wrong attempts, so check the passcode first. Agents and MCP clients cannot run this step.
+
+| Error | What to do |
+| --- | --- |
+| `wrong_passcode` | Run the command again and enter the passcode you use to unlock that device. |
+| `keychain_proximity` | Your trusted device didn't approve the box. Use the passcode of one of your devices instead. |
+| `keychain_token_missing` | Check that iCloud Keychain and Messages in iCloud are on, wait a few minutes, then try again. |
+| `no_trusted_devices` | Set a passcode on an iPhone, iPad or Mac signed in to the same Apple Account. |
+| `keychain_unavailable` | Turn on iCloud Keychain (Passwords) on your iPhone. Sending and receiving work without it. |
+
+### Import history
+
+```sh
+freebubbles history import [--attachments] [--since 2024-01-31]
+```
+
+The import pages through iCloud and saves its place after every page in the store. If it stops, run the same command again to continue where it left off. Nothing appears in `chats` or `history` until the whole download finishes. If a resumed import fails at the same place twice, the next run starts over. Only one import runs per store at a time. A second one stops with `import_busy`.
+
+- `--since DATE` skips messages and events older than the date. A later run without `--since` adds them.
+- `--attachments` also downloads the files into `openbubbles/attachments` in the data directory, with mode 0600 and names derived from the iCloud record, never from the sender's file name. Downloads resume too. Files that fail are listed in `failed_attachments` and retried on the next run. Attachments can take a lot of space, so check free disk space first.
+
+Imported rows use the same fields as live messages. `service` is `imessage` or `sms`. A tapback is a row with `reaction` (such as `like`, or `-like` when removed) and `reply_to` set to the message it reacts to, and `message` lists it under `reactions`. `files` lists each attachment's name, MIME type, size and part. Group renames and membership changes from iCloud appear in `freebubbles events`.
+
+The import does not upload messages, delete cloud duplicates, or apply cloud deletions locally. The underlying iCloud client can create a missing storage zone when opening it. Freebubbles checks for existing Messages storage before requesting pages. If an import reports `history_empty`, check that Messages in iCloud is on for your iPhone.
 
 ## Keep receiving messages
 

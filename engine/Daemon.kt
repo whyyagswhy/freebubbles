@@ -49,8 +49,10 @@ private class Acknowledger(private val pipeline: EventPipeline) {
 private class Session(
     val handle: SharedPushStateHandle,
     val handles: List<String>,
-    private val acknowledger: Acknowledger
+    private val acknowledger: Acknowledger,
+    state: String
 ) : MessageReceiver {
+    val keychain = Keychain(handle, state)
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     override fun onMessage(id: String, event: PushEvent) {
@@ -248,7 +250,7 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
         } catch (_: Throwable) {
             return mapOf("state" to "session_error")
         }
-        return mapOf("state" to "done", "handle" to handle)
+        return mapOf("state" to "done", "handle" to handle, "keychain" to Keychain(handle, stateDir).joinAtSignIn(circle))
     }
 }
 
@@ -261,7 +263,7 @@ private suspend fun serve(state: String) {
     var enrollment: Enrollment? = null
     val restored = try { restoreSession(state, pipeline) } catch (_: Throwable) { null }
     if (restored != null) {
-        session = Session(restored, getHandles(restored), acknowledger)
+        session = Session(restored, getHandles(restored), acknowledger, state)
         pipeline.setReceiver(session)
     }
     val input = System.`in`.bufferedReader()
@@ -282,10 +284,10 @@ private suspend fun serve(state: String) {
                     val result = active.begin(request.getString("code"), request.getString("email"), request.getString("password"))
                     if (result["state"] == "done") {
                         val handle = result["handle"] as SharedPushStateHandle
-                        val s = Session(handle, getHandles(handle), acknowledger)
+                        val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
@@ -295,10 +297,10 @@ private suspend fun serve(state: String) {
                     val result = active.submit(request.getString("code"))
                     if (result["state"] == "done") {
                         val handle = result["handle"] as SharedPushStateHandle
-                        val s = Session(handle, getHandles(handle), acknowledger)
+                        val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
@@ -316,7 +318,7 @@ private suspend fun serve(state: String) {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     emit("id" to id, "result" to mapOf("contacts" to s.contacts()))
                 }
-                "history-chats", "history-messages" -> {
+                "history-chats", "history-messages", "history-attachments" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     try {
                         val cursor = request.optString("token").takeIf { it.isNotEmpty() }
@@ -330,10 +332,40 @@ private suspend fun serve(state: String) {
                                 continue
                             }
                         }
-                        emit("id" to id, "result" to historyPage(s.handle, s.handles,
-                            request.getString("method") == "history-chats", cursor))
+                        emit("id" to id, "result" to historyPage(s.handle, s.handles, request.getString("method"), cursor))
                     } catch (_: Throwable) {
                         emit("id" to id, "error" to "history_failed")
+                    }
+                }
+                "history-download" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    val files = request.getJSONObject("files")
+                    val targets = files.keySet().associateWith { files.getString(it) }
+                    require(targets.isNotEmpty() && targets.values.all { File(it).isAbsolute })
+                    try {
+                        downloadCloudAttachments(s.handle, targets)
+                        emit("id" to id, "result" to mapOf("downloaded" to targets.values.count { File(it).isFile }))
+                    } catch (_: Throwable) {
+                        emit("id" to id, "error" to "download_failed")
+                    }
+                }
+                "keychain-status" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    emit("id" to id, "result" to s.keychain.status())
+                }
+                "clique-bottles", "clique-join" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    try {
+                        if (request.getString("method") == "clique-bottles") {
+                            emit("id" to id, "result" to mapOf("devices" to s.keychain.devices()))
+                        } else {
+                            s.keychain.join(request.getInt("index"), request.getString("device"), request.getString("passcode"))
+                            emit("id" to id, "result" to mapOf("state" to "joined"))
+                        }
+                    } catch (e: KeychainError) {
+                        emit("id" to id, "error" to e.code)
+                    } catch (_: Throwable) {
+                        emit("id" to id, "error" to "keychain_failed")
                     }
                 }
                 "push" -> {

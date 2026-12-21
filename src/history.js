@@ -1,26 +1,95 @@
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
+import { chmodSync, lstatSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, incoming, memberGroup, retryBusy, transaction } from './data.js'
+import { check, handles, memberGroup, retryBusy, transaction } from './data.js'
 
+const text = z.string().min(1)
+const part = z.int().nonnegative()
 const cloudChat = z.object({
-  id: z.string().min(1), keys: handles, members: handles, title: z.string().nullish()
+  id: text, keys: handles, members: handles, title: z.string().nullish(), service: z.string().nullish()
 })
-const cloudMessage = incoming.pick({ id: true, sender: true, time: true, text: true })
-  .extend({ chat: z.string().min(1), direct: z.string().regex(/^(tel:|mailto:).+/).optional() })
+const common = {
+  id: text, chat: text, sender: text, time: z.iso.datetime(), service: z.string().nullish(),
+  direct: z.string().regex(/^(tel:|mailto:).+/).optional()
+}
+const cloudItem = z.preprocess(item => ({ kind: 'message', ...item }), z.discriminatedUnion('kind', [
+  z.object({ ...common, kind: z.literal('message'), text: z.string().nullish(),
+    files: z.array(z.union([text, z.object({ id: text, part: part })])).default([]), reply_to: z.string().nullish() }),
+  z.object({ ...common, kind: z.literal('reaction'), reaction: text, reply_to: text, part: part.default(0) }),
+  z.object({ ...common, kind: z.literal('event'), event: text, target: z.string().nullish(),
+    data: z.record(z.string(), z.unknown()).default({}) })
+]))
+const cloudFile = z.object({
+  record: text, id: text, name: z.string().nullish(), mime: z.string().nullish(), uti: z.string().nullish(),
+  size: z.number().int().nonnegative().nullish()
+})
 
-async function* historyPages(method, item) {
-  const page = z.object({ items: z.array(item), next: z.string().min(1).nullable() })
-  let token
+function prepareStore(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS import_state (phase TEXT PRIMARY KEY, token TEXT, done INTEGER, stalled INTEGER);
+    CREATE TABLE IF NOT EXISTS import_chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
+    CREATE TABLE IF NOT EXISTS import_keys (key TEXT PRIMARY KEY, chat TEXT);
+    CREATE TABLE IF NOT EXISTS import_items (id TEXT PRIMARY KEY, chat TEXT, direct TEXT, kind TEXT, sender TEXT,
+      time TEXT, service TEXT, text TEXT, reply_to TEXT, reaction TEXT, files TEXT, event TEXT, target TEXT, data TEXT);
+    CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER)`)
+  const columns = db.prepare("SELECT name FROM pragma_table_info('attachments')").all().map(c => c.name)
+  for (const name of ['path', 'state']) if (!columns.includes(name)) db.exec(`ALTER TABLE attachments ADD COLUMN ${name} TEXT`)
+}
+
+const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
+const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
+
+async function request(method, params) {
+  parentPort.postMessage({ method, ...params })
+  const [result] = await once(parentPort, 'message')
+  return result
+}
+
+async function stage(db, method, schema, save) {
+  const state = db.prepare('SELECT token, done, stalled FROM import_state WHERE phase=?')
+  const record = db.prepare(`INSERT INTO import_state VALUES (?,?,?,?)
+    ON CONFLICT(phase) DO UPDATE SET token=excluded.token, done=excluded.done, stalled=excluded.stalled`)
+  const resumed = state.get(method)
+  if (resumed?.done) return
+  if (resumed?.token) await retryBusy(db, () => record.run(method, resumed.token, 0, 1), { worker: true })
+  const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable() })
+  let token = resumed?.token ?? undefined
   do {
-    parentPort.postMessage({ method, token })
-    const [result] = await once(parentPort, 'message')
-    const { items, next } = page.parse(result)
+    const { items, next } = page.parse(await request(method, { token }))
     check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
-    yield items
+    await retryBusy(db, () => transaction(db, () => {
+      for (const item of items) {
+        const parsed = schema.safeParse(item)
+        if (parsed.success) save(parsed.data)
+      }
+      record.run(method, next, next === null ? 1 : 0, 0)
+    }), { worker: true })
     token = next
   } while (token)
+}
+
+async function download(db, directory) {
+  const pending = db.prepare(`SELECT message, part, json_extract(source,'$.cloud') record FROM attachments
+    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY rowid`).all()
+  const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
+  let downloaded = 0
+  for (const { message, part, record } of pending) {
+    const path = join(directory, createHash('sha256').update(record).digest('hex'))
+    const result = await request('history-download', { files: { [record]: path } })
+    let saved = false
+    try {
+      saved = !result?.error && Boolean(lstatSync(path, { throwIfNoEntry: false })?.isFile())
+      if (saved) chmodSync(path, 0o600)
+    } catch {
+      saved = false
+    }
+    await retryBusy(db, () => mark.run(saved ? 'downloaded' : 'failed', saved ? path : null, message, part), { worker: true })
+    if (saved) downloaded++
+  }
+  return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
 }
 
 function reconcileGroups(db) {
@@ -37,43 +106,77 @@ function reconcileGroups(db) {
   }
 }
 
-async function importHistory(db) {
-  const chats = new Map()
-  const aliases = new Map()
-  for await (const page of historyPages('history-chats', cloudChat)) {
-    for (const chat of page) {
-      if (!chats.has(chat.id)) chats.set(chat.id, chat)
-      for (const key of chat.keys) aliases.set(key, chat.id)
-    }
+function publish(db, since) {
+  db.exec(`DROP TABLE IF EXISTS temp.history;
+    CREATE TEMP TABLE history AS SELECT i.*, coalesce(k.chat, i.direct) resolved FROM import_items i
+      LEFT JOIN import_keys k ON k.key=i.chat WHERE coalesce(k.chat, i.direct) IS NOT NULL;
+    UPDATE temp.history SET chat=resolved`)
+  if (since) db.prepare('DELETE FROM temp.history WHERE julianday(time) < julianday(?)').run(since)
+  const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
+  const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
+  let imported_chats = 0
+  const chats = [
+    ...db.prepare('SELECT id, title, members FROM import_chats ORDER BY rowid').all(),
+    ...db.prepare(`SELECT DISTINCT chat id, NULL title, json_array(chat) members FROM temp.history
+      WHERE chat NOT IN (SELECT id FROM import_chats) ORDER BY chat`).all()
+  ]
+  for (const { id, title, members } of chats) {
+    const list = JSON.parse(members)
+    imported_chats += put.run(id, title || list.join(', '), members).changes
+    for (const member of list) contact.run(member, member)
   }
-  db.exec('CREATE TEMP TABLE history (id TEXT PRIMARY KEY, chat TEXT, sender TEXT, time TEXT, text TEXT)')
-  const stage = db.prepare('INSERT OR IGNORE INTO history VALUES (?,?,?,?,?)')
-  for await (const page of historyPages('history-messages', cloudMessage)) {
-    for (const message of page) {
-      const chat = aliases.get(message.chat) ?? message.direct
-      if (chat && !chats.has(chat)) chats.set(chat, { id: chat, members: [chat] })
-      if (chat) stage.run(message.id, chat, message.sender, new Date(message.time).toISOString(), message.text)
-    }
+  reconcileGroups(db)
+  const files = `(SELECT json_group_array(json_object('name', f.name, 'mime', f.mime, 'size', f.size,
+    'part', json_extract(j.value,'$.part'))) FROM json_each(h.files) j
+    LEFT JOIN import_files f ON f.id=json_extract(j.value,'$.id'))`
+  const messages = db.prepare(`INSERT OR IGNORE INTO messages
+    (id,chat,sender,time,text,reply_to,files,reaction,service,content)
+    SELECT id, chat, sender, time, text, reply_to, ${files}, reaction, service,
+      iif(kind='reaction', json_object('part', json_extract(data,'$.part')), NULL) FROM temp.history h
+    WHERE kind IN ('message','reaction') ORDER BY time, id`).run().changes
+  const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
+    SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
+  const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
+    SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
+      json_object('cloud', f.record, 'guid', f.id), 'remote'
+    FROM temp.history h JOIN json_each(h.files) j JOIN import_files f ON f.id=json_extract(j.value,'$.id')
+    WHERE h.kind='message' ON CONFLICT(message, part) DO NOTHING`).run().changes
+  db.exec('DROP TABLE temp.history')
+  discard(db)
+  return {
+    imported_chats, imported_messages: messages,
+    ...(events && { imported_events: events }), ...(attachments && { imported_attachments: attachments })
   }
-  return retryBusy(db, () => transaction(db, () => {
-    const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
-    const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
-    let imported_chats = 0
-    for (const { id, title, members } of chats.values()) {
-      imported_chats += put.run(id, title || members.join(', '), JSON.stringify(members)).changes
-      for (const member of members) contact.run(member, member)
-    }
-    reconcileGroups(db)
-    const result = db.prepare(`INSERT OR IGNORE INTO messages (id,chat,sender,time,text,files)
-      SELECT id,chat,sender,time,text,'[]' FROM history ORDER BY time,id`).run()
-    return { imported_chats, imported_messages: result.changes }
-  }), { worker: true })
 }
 
-const db = new DatabaseSync(workerData, { timeout: 5000 })
+async function importHistory(db, { since, attachments }) {
+  await retryBusy(db, () => transaction(db, () => {
+    prepareStore(db)
+    if (db.prepare('SELECT 1 FROM import_state WHERE stalled=1').get()) discard(db)
+  }), { worker: true })
+  const chat = db.prepare('INSERT OR IGNORE INTO import_chats VALUES (?,?,?)')
+  const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
+  await stage(db, 'history-chats', cloudChat, ({ id, keys, members, title }) => {
+    chat.run(id, title ?? null, JSON.stringify(members))
+    for (const name of keys) key.run(name, id)
+  })
+  const item = db.prepare('INSERT OR IGNORE INTO import_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  await stage(db, 'history-messages', cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
+    new Date(m.time).toISOString(), m.service ?? null, m.text ?? null, m.reply_to ?? null, m.reaction ?? null,
+    JSON.stringify((m.files ?? []).map((file, idx) => typeof file === 'string' ? { id: file, part: idx } : file)),
+    m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})))
+  const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
+  await stage(db, 'history-attachments', cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
+    f.uti ?? null, f.size ?? null))
+  const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
+  parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
+  return attachments ? { ...result, ...await download(db, attachments) } : result
+}
+
+const db = new DatabaseSync(workerData.path, { timeout: 5000 })
 try {
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON')
-  parentPort.postMessage(await importHistory(db))
+  parentPort.postMessage(await importHistory(db, workerData))
 } finally {
   db.close()
 }

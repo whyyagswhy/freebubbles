@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { Engine } from '../src/engine.js'
+import { openProvider } from '../src/provider.js'
+import { cli, liveFixture as fixture } from './support.js'
+
+const terminal = `
+import os, pty, sys
+device, passcode, *args = sys.argv[1:]
+pid, fd = pty.fork()
+if not pid:
+    os.execv("bin/freebubbles", ["freebubbles", *args])
+out, answered = b"", set()
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    for prompt, answer in ((b"Device number", device), (b"(hidden): ", passcode)):
+        if prompt in out and prompt not in answered:
+            os.write(fd, (answer + "\\r").encode())
+            answered.add(prompt)
+print(out.decode())
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`
+
+function owner(device, passcode, ...args) {
+  const child = spawnSync('python3', ['-c', terminal, device, passcode, ...args], { encoding: 'utf8', timeout: 10000 })
+  return { status: child.status, output: child.stdout }
+}
+
+function requests(home) {
+  return readFileSync(join(home, 'requests'), 'utf8').trim().split('\n')
+}
+
+test('full history imports SMS, reactions, events and attachment metadata once', t => {
+  fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  const result = cli('history', 'import')
+  assert.equal(result.imported_messages, 3)
+  assert.equal(result.imported_events, 1)
+  assert.equal(result.imported_attachments, 2)
+  const [liked, photo] = cli('history', '--chat', 'group:team').messages
+  assert.equal(liked.reaction, 'like')
+  assert.equal(liked.reply_to, 'photo')
+  assert.equal(liked.text, null)
+  assert.equal(photo.service, 'imessage')
+  assert.deepEqual(photo.files, [{ name: 'IMG_1.jpeg', mime: 'image/jpeg', size: 5, part: 0 },
+    { name: 'clip.mov', mime: 'video/quicktime', size: 9, part: 1 }])
+  const detail = cli('message', '--chat', 'group:team', '--target', 'photo')
+  assert.deepEqual(detail.reactions.map(r => [r.reaction, r.part]), [['like', 1]])
+  const [renamed] = cli('events', '--chat', 'group:team').events
+  assert.equal(renamed.kind, 'rename_message')
+  assert.equal(renamed.data.name, 'Trip')
+  const [sms] = cli('history', '--chat', 'tel:+15550100001').messages
+  assert.equal(sms.service, 'sms')
+  assert.equal(sms.text, 'via sms')
+  const retry = cli('history', 'import')
+  assert.equal(retry.imported_messages, 0)
+  assert.equal(retry.imported_events, undefined)
+  assert.equal(retry.imported_attachments, undefined)
+})
+
+test('history import --since skips older rows and attachments download privately and resume', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  assert.equal(cli('history', 'import', '--since', 'nope').error.code, 'usage')
+  process.env.FAKE_MISSING = 'record-2'
+  const first = cli('history', 'import', '--since', '2025-01-01', '--attachments')
+  assert.equal(first.imported_messages, 2)
+  assert.equal(first.downloaded_attachments, 1)
+  assert.equal(first.failed_attachments, 1)
+  assert.equal(cli('chats').chats.some(c => c.id === 'tel:+15550100001'), false)
+  delete process.env.FAKE_MISSING
+  const second = cli('history', 'import', '--attachments')
+  assert.equal(second.imported_messages, 1)
+  assert.equal(second.downloaded_attachments, 1)
+  assert.equal(second.failed_attachments, 0)
+  const folder = join(home, 'openbubbles/attachments')
+  assert.equal(statSync(folder).mode & 0o777, 0o700)
+  const files = readdirSync(folder)
+  assert.equal(files.length, 2)
+  for (const name of files) {
+    assert.match(name, /^[0-9a-f]{64}$/)
+    assert.equal(statSync(join(folder, name)).mode & 0o777, 0o600)
+  }
+  assert.equal(cli('history', 'import', '--attachments').downloaded_attachments, 0)
+})
+
+test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_LOG = join(home, 'requests')
+  process.env.FAKE_FAILURE = 'history_failed'
+  assert.equal(cli('history', 'import').error.code, 'history_failed')
+  assert.equal(cli('status').messages, 1)
+  assert.match(cli('history', 'import').error.message, /resume/)
+  delete process.env.FAKE_FAILURE
+  const log = requests(home).length
+  assert.equal(cli('history', 'import').imported_messages, 2)
+  const restarted = requests(home).slice(log)
+  assert.ok(restarted.includes('history-chats '))
+  assert.ok(restarted.includes('history-messages '))
+
+  process.env.FAKE_FAILURE = 'history_failed'
+  assert.equal(cli('history', 'import').error.code, 'history_failed')
+  delete process.env.FAKE_FAILURE
+  const before = requests(home).length
+  assert.equal(cli('history', 'import').imported_messages, 0)
+  const resumed = requests(home).slice(before)
+  assert.ok(!resumed.includes('history-chats '))
+  assert.ok(resumed.includes('history-messages page2'))
+})
+
+test('a locked history points to the unlock command', t => {
+  fixture(t)
+  cli('setup')
+  process.env.FAKE_FAILURE = 'history_locked'
+  const { error } = cli('history', 'import')
+  assert.equal(error.code, 'history_locked')
+  assert.match(error.message, /freebubbles history unlock/)
+  assert.equal(cli('history', 'other').error.code, 'usage')
+  assert.equal(cli('history', 'unlock', '--attachments').error.code, 'usage')
+  assert.equal(cli('history', 'unlock', '--passcode', '1').error.code, 'usage')
+})
+
+test('history unlock needs a private terminal and never echoes the passcode', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_LOG = join(home, 'requests')
+  assert.equal(cli('history', 'unlock').error.code, 'owner_required')
+  const ok = owner('1', '246810', 'history', 'unlock')
+  assert.equal(ok.status, 0, ok.output)
+  assert.match(ok.output, /1\. Test\\u001b\[31m iPhone \(iPhone\)/)
+  assert.match(ok.output, /"unlocked": true/)
+  assert.match(ok.output, /keychain-passcode/)
+  assert.doesNotMatch(ok.output, /246810/)
+  assert.doesNotMatch(readFileSync(join(home, 'requests'), 'utf8'), /246810/)
+
+  const short = owner('1', '1234', 'history', 'unlock')
+  assert.equal(short.status, 1)
+  assert.match(short.output, /invalid_passcode/)
+  const wrong = owner('1', '135791', 'history', 'unlock')
+  assert.equal(wrong.status, 1)
+  assert.match(wrong.output, /wrong_passcode/)
+  assert.doesNotMatch(wrong.output, /135791/)
+  assert.equal(requests(home).filter(line => line.startsWith('clique-join')).length, 2)
+
+  process.env.FAKE_FAILURE = 'keychain_token_missing'
+  assert.match(owner('1', '000000', 'history', 'unlock').output, /keychain_token_missing/)
+  process.env.FAKE_FAILURE = 'keychain_proximity'
+  assert.match(owner('1', '000000', 'history', 'unlock').output, /passcode of one of your devices/)
+  delete process.env.FAKE_FAILURE
+  assert.match(owner('3', '', 'history', 'unlock').output, /unknown_device/)
+  assert.match(owner('2', 'secret', 'history', 'unlock').output, /wrong_passcode/)
+  process.env.FAKE_EMPTY = '1'
+  assert.match(owner('1', '', 'history', 'unlock').output, /no_trusted_devices/)
+  delete process.env.FAKE_EMPTY
+  process.env.FAKE_KEYCHAIN = 'joined'
+  assert.match(owner('1', '', 'history', 'unlock').output, /"unlocked": true/)
+  process.env.FAKE_KEYCHAIN = 'unavailable'
+  assert.match(owner('1', '', 'history', 'unlock').output, /keychain_unavailable/)
+})
+
+test('a terminal reaches the shared engine for unlock and downloads', async t => {
+  fixture(t)
+  cli('setup')
+  const provider = openProvider('live')
+  const peer = new Engine()
+  t.after(() => { peer.close(); provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  await provider.engine.share(provider.handles)
+  await peer.start(join(process.env.HOME, '.freebubbles/state'), () => {})
+  const device = 'Test\u001b[31m iPhone'
+  assert.deepEqual(await peer.call('clique-join', { index: 0, device, passcode: '246810' }), { state: 'joined' })
+  await assert.rejects(peer.call('clique-join', { index: 0, device, passcode: '000000' }), { code: 'wrong_passcode' })
+  await assert.rejects(peer.call('clique-join', { index: 0, device: 'Test Mac', passcode: '246810' }), { code: 'devices_changed' })
+  const path = join(process.env.HOME, 'downloaded')
+  assert.deepEqual(await peer.call('history-download', { files: { 'record-1': path } }), { downloaded: 1 })
+})
+
+test('only one history import runs per store, and a dead owner does not block the next', async t => {
+  fixture(t)
+  cli('setup')
+  const provider = openProvider('live')
+  t.after(() => provider.db.close())
+  provider.db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
+  provider.db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
+  const busy = cli('history', 'import')
+  assert.equal(busy.error.code, 'import_busy')
+  const dead = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim()
+  provider.db.prepare('UPDATE import_owner SET pid=?').run(Number(dead))
+  assert.equal(cli('history', 'import').imported_messages, 2)
+  assert.equal(provider.db.prepare('SELECT count(*) n FROM import_owner').get().n, 0)
+})
+
+test('a committed import wakes watchers before attachment downloads finish', async t => {
+  fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const call = provider.engine.call.bind(provider.engine)
+  let woken = false
+  provider.engine.nextChange().then(() => { woken = true })
+  const seen = []
+  provider.engine.call = async (method, args) => {
+    if (method === 'history-download') {
+      await new Promise(setImmediate)
+      seen.push(woken)
+    }
+    return call(method, args)
+  }
+  const result = await provider.syncHistory({ attachments: true })
+  assert.equal(result.downloaded_attachments, 2)
+  assert.deepEqual(seen, [true, true])
+})

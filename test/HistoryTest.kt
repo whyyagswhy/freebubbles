@@ -1,4 +1,8 @@
 import com.localob.messaging.backend.rust.*
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
 
 fun main() {
     val peer = "friend@example.invalid"
@@ -20,10 +24,33 @@ fun main() {
     val row = CloudMessage(null, 0, "iMessage;-;$peer", peer, 0, "", 4, "out", "iMessage", body)
     check(row.historyMessage()!!["time"] == "2001-01-01T00:00:00Z")
     check(row.historyMessage()!!["sender"] == "me")
-    check(row.copy(service = "SMS").historyMessage() == null)
-    check(row.copy(chatId = "SMS;-;$peer").historyMessage() == null)
-    check(row.copy(service = "").historyMessage() != null)
+    check(row.historyMessage()!!["service"] == "imessage")
+    check(row.historyMessage()!!["kind"] == "message")
+    check(row.copy(service = "SMS").historyMessage()!!["service"] == "sms")
+    check(row.copy(service = "", chatId = "SMS;-;$peer").historyMessage()!!["service"] == "sms")
+    check(row.copy(service = "").historyMessage()!!["service"] == "imessage")
     check(row.copy(message = body.copy(reaction = true)).historyMessage() == null)
+    check(group.copy(serviceName = "SMS").historyChat(listOf(me))!!["service"] == "sms")
+
+    val liked = row.copy(message = body.copy(proto = proto.copy(associatedMessageType = 2001u,
+        associatedMessageGuid = "p:0/target"))).historyMessage()!!
+    check(liked["kind"] == "reaction" && liked["reaction"] == "like" && liked["reply_to"] == "target" && liked["part"] == 0)
+    val second = row.copy(message = body.copy(proto = proto.copy(associatedMessageType = 2000u,
+        associatedMessageGuid = "p:2/target"))).historyMessage()!!
+    check(second["reaction"] == "love" && second["part"] == 2)
+    val removed = row.copy(message = body.copy(reaction = true, proto = proto.copy(associatedMessageType = 3006u,
+        associatedMessageGuid = "bp:target"), proto4 = MessageProto4(associatedMessageEmoji = "x"))).historyMessage()!!
+    check(removed["reaction"] == "-x" && removed["reply_to"] == "target")
+    check(reactionName(2000, null) == "love" && reactionName(3005, null) == "-question")
+    check(reactionName(2007, null) == "sticker" && reactionName(2006, "") == null && reactionName(0, null) == null)
+    val reply = row.copy(message = body.copy(proto2 = MessageProto2(reply = "r:0:0:origin"))).historyMessage()!!
+    check(reply["reply_to"] == "origin")
+
+    val renamed = row.copy(message = CloudMessageBody.TitleChange(GroupTitleChange(groupTitle = "Trip"))).historyMessage()!!
+    check(renamed["kind"] == "event" && renamed["event"] == "rename_message" && (renamed["data"] as Map<*, *>)["name"] == "Trip")
+    val added = row.copy(message = CloudMessageBody.Participants(
+        ParticipantChange(participantChangeType = 0, otherHandle = peer), ExtraSummaryInfo())).historyMessage()!!
+    check(added["event"] == "change_participants" && (added["data"] as Map<*, *>)["added"] == listOf("mailto:$peer"))
 
     fun mapped(text: String, data: ByteArray? = null) =
         row.copy(message = body.copy(proto = proto.copy(text = text, attributedBody = data))).historyMessage()
@@ -34,5 +61,41 @@ fun main() {
     val rich = encodeAttributedBody(AttributedBody("\uFFFC$caption", listOf(file, words)), false)
     check(mapped("", rich)!!["text"] == caption)
     val attachment = encodeAttributedBody(AttributedBody("\uFFFC", listOf(file)), false)
-    check(mapped("", attachment) == null)
+    val photo = mapped("", attachment)!!
+    check(photo["text"] == null && photo["files"] == listOf(mapOf("id" to "file", "part" to 0)))
+    check(mapped("", rich)!!["files"] == listOf(mapOf("id" to "file", "part" to 0)))
+
+    val meta = AttachmentMeta(mimeType = "image/jpeg", startDate = 0, totalBytes = 5, transferState = 5, isSticker = false,
+        guid = "file", hideAttachment = false, userInfo = null, filename = "~/Library/Messages/a/IMG_1.jpeg",
+        extras = null, isOutgoing = false, transferName = "", version = 1, uti = "public.jpeg", createdDate = 0,
+        pathc = null, md5 = null)
+    val described = CloudAttachment(meta).historyAttachment("record")!!
+    check(described["record"] == "record" && described["id"] == "file" && described["name"] == "IMG_1.jpeg")
+    check(described["mime"] == "image/jpeg" && described["size"] == 5L)
+    check(CloudAttachment(meta.copy(guid = "")).historyAttachment("record") == null)
+
+    val codes = (1..200).map { newDevicePasscode(SecureRandom()) }
+    check(codes.all { it.length == 6 && it.all(Char::isDigit) } && codes.toSet().size > 1)
+    val state = Files.createTempDirectory("keychain").toFile()
+    try {
+        val saved = File(state, PASSCODE_FILE)
+        stagePasscode(state.path, "012345")
+        reconcilePasscode(state.path, false)
+        check(!saved.exists())
+        reconcilePasscode(state.path, true)
+        check(saved.readText() == "012345\n")
+        stagePasscode(state.path, "123456")
+        reconcilePasscode(state.path, true)
+        check(saved.readText() == "012345\n")
+        confirmPasscode(state.path)
+        check(saved.readText() == "123456\n")
+        check(PosixFilePermissions.toString(Files.getPosixFilePermissions(saved.toPath())) == "rw-------")
+        check(state.list()!!.toList() == listOf(PASSCODE_FILE))
+    } finally {
+        state.deleteRecursively()
+    }
+    check(keychainError(Exception("Credential is not verified")) == "wrong_passcode")
+    check(keychainError(Exception("Token missing")) == "keychain_token_missing")
+    check(keychainError(Exception("Circle is over!")) == "keychain_proximity")
+    check(keychainError(Exception()) == "keychain_failed")
 }

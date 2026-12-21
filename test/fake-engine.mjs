@@ -63,13 +63,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     continue
   }
+  const { files, index, device, passcode } = request
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${method} ${token ?? ''}\n`)
   if (process.env.FAKE_FAILURE === 'malformed') {
     console.log('unexpected private diagnostic')
     break
   }
   if (method === 'enroll' && process.env.FAKE_ENROLL) {
     if (process.env.FAKE_ENROLL === 'done') deliver([['during-setup', { ...message, id: 'during-setup' }]])
-    emit({ id, result: { state: process.env.FAKE_ENROLL } })
+    emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN } })
   } else if (method === 'status') {
     if (process.env.FAKE_FAILURE === 'not_signed_in') {
       emit({ error: 'not_signed_in' })
@@ -96,6 +98,41 @@ for await (const line of createInterface({ input: process.stdin })) {
       ]
       emit({ id, result: { items, next: null } })
     }
+  } else if (method === 'history-messages' && process.env.FAKE_FULL) {
+    const base = { chat: 'chat42', sender: message.sender, time: '2025-02-01T00:00:00Z', service: 'imessage' }
+    emit({ id, result: { items: [
+      { ...base, kind: 'message', id: 'photo', text: 'look', files: [{ id: 'at_0_photo', part: 0 }, 'at_1_photo'] },
+      { ...base, kind: 'reaction', id: 'liked', reaction: 'like', reply_to: 'photo', part: 1, time: '2025-02-01T00:01:00Z' },
+      { ...base, kind: 'event', id: 'renamed', event: 'rename_message', data: { name: 'Trip' } },
+      { ...base, kind: 'message', id: 'text', chat: '+15550100001', direct: 'tel:+15550100001',
+        sender: 'tel:+15550100001', service: 'sms', text: 'via sms', time: '2024-06-01T00:00:00Z' },
+      { ...base, kind: 'unknown', id: 'ignored' }
+    ], next: null } })
+  } else if (method === 'history-attachments') {
+    const items = !process.env.FAKE_FULL ? [] : [
+      { record: 'record-1', id: 'at_0_photo', name: 'IMG_1.jpeg', mime: 'image/jpeg', uti: 'public.jpeg', size: 5 },
+      { record: 'record-2', id: 'at_1_photo', name: 'clip.mov', mime: 'video/quicktime', size: 9 }
+    ]
+    emit({ id, result: { items, next: null } })
+  } else if (method === 'history-download') {
+    const [[record, path]] = Object.entries(files)
+    if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed' })
+    else {
+      writeFileSync(path, 'bytes', { mode: 0o644 })
+      emit({ id, result: { downloaded: 1 } })
+    }
+  } else if (method === 'keychain-status') {
+    emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined' } })
+  } else if (method === 'clique-bottles') {
+    const devices = process.env.FAKE_EMPTY ? [] : [
+      { index: 0, name: 'Test\u001b[31m iPhone', model: 'iPhone', digits: 6 },
+      { index: 1, name: 'Test Mac', model: 'Mac', digits: 0 }
+    ]
+    emit({ id, result: { devices } })
+  } else if (method === 'clique-join') {
+    if (device !== ['Test\u001b[31m iPhone', 'Test Mac'][index]) emit({ id, error: 'devices_changed' })
+    else if (index === 0 && passcode === '246810') emit({ id, result: { state: 'joined' } })
+    else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode' })
   } else if (method === 'history-messages') {
     const row = { id: 'second', chat: 'chat42', sender: 'me', time: '2025-01-02T00:00:00Z', text: message.id }
     if (process.env.FAKE_EMPTY) emit({ id, result: { items: [], next: null } })

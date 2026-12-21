@@ -3,7 +3,7 @@ import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { basename } from 'node:path'
 import { readFileSync, statSync } from 'node:fs'
-import { append, check, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
+import { append, check, directory, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
 import { configured, Engine, sessionPath } from './engine.js'
 import { z } from 'zod'
 
@@ -200,6 +200,25 @@ export class Simulator extends Reviewed {
     append(this.db, { chats: [], messages: [message] })
     return { message: id }
   }
+}
+
+function running(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
+function claimImport(db) {
+  transaction(db, () => {
+    db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
+    const owner = db.prepare('SELECT pid FROM import_owner WHERE id=1').get()
+    check(!owner || !running(owner.pid), 'import_busy',
+      'Another history import is running for this store. Wait for it to finish, then try again.')
+    db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
+  })
 }
 
 function bindAccount(db, registered) {
@@ -456,20 +475,32 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  async syncHistory() {
-    const worker = new Worker(new URL('./history.js', import.meta.url), { workerData: this.db.location() })
+  async syncHistory({ since, attachments = false } = {}) {
+    const workerData = { path: this.db.location(), since, attachments: attachments && directory('openbubbles/attachments') }
+    await this.write(() => claimImport(this.db))
+    const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })
     try {
       for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
-        if (!request.method) {
-          if (request.imported_messages) this.engine.notifyChange()
-          return request
+        if (request.published !== undefined) {
+          if (request.published) this.engine.notifyChange()
+          continue
         }
-        worker.postMessage(await this.engine.call(request.method, { token: request.token }))
+        if (!request.method) return request
+        const { method, ...params } = request
+        let result
+        try {
+          result = await this.engine.call(method, params)
+        } catch (error) {
+          if (method !== 'history-download' || this.engine.failure || !(error instanceof Problem)) throw error
+          result = { error: error.code }
+        }
+        worker.postMessage(result)
       }
     } catch (error) {
       if (error instanceof Problem) throw error
     } finally {
       await worker.terminate()
+      await retryBusy(this.db, () => this.db.prepare('DELETE FROM import_owner WHERE pid=?').run(process.pid))
     }
     throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
