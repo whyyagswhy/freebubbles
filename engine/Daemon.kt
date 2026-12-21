@@ -46,17 +46,27 @@ private class Acknowledger(private val pipeline: EventPipeline) {
     }
 }
 
+private class SmsRelay(val id: String, val sender: String, val conversation: ConversationData) {
+    val confirmation = CompletableDeferred<Pair<String, MessageInst>>()
+}
+
+private const val SMS_CONFIRM_MS = 60_000L
+
 private class Session(
     val handle: SharedPushStateHandle,
     val handles: List<String>,
     private val acknowledger: Acknowledger
 ) : MessageReceiver {
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    @Volatile private var smsRelay: SmsRelay? = null
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
             is PushEvent.Message -> {
                 try {
+                    val relay = smsRelay
+                    if (event.v1.message is PushChatMessage.SmsConfirmSent && relay != null &&
+                        relay.confirmation.complete(id to event.v1)) return
                     val frame = event.v1.intakeFrame(handles)
                     if (frame == null) acknowledger.ack(id) else emit(frame + ("ack" to id))
                 } catch (_: Throwable) {}
@@ -97,30 +107,51 @@ private class Session(
     suspend fun push(id: Long, request: JSONObject) {
         require((request.opt("id") as? Number)?.toString()?.toLongOrNull() != null)
         val participants = pushParticipants(request)
-        val message = pushMessage(request, participants)
         val requestedSender = request.opt("sender")
         require(request.isNull("sender") || requestedSender is String)
         val sender = handles.firstOrNull { it == requestedSender }
             ?: handles.firstOrNull { it in participants } ?: handles.first()
-        val conversation = ConversationData(participants, null, null, null)
+        val message = pushMessage(request, participants, sender)
+        val conversation = pushConversation(request, participants, handles, sender)
         val instance = newMsg(conversation, sender, message).copy(
             id = UUID.randomUUID().toString().uppercase(),
             sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = null)
+        val relay = if ((message as? PushChatMessage.Message)?.v1?.service is MessageType.Sms)
+            SmsRelay(instance.id, sender, conversation) else null
         val confirm = CompletableDeferred<Boolean>()
         confirmations[instance.id] = confirm
+        smsRelay = relay
         try {
             sendMessage(handle, instance)
             when (withTimeoutOrNull(30_000) { confirm.await() }) {
                 true -> {
                     emit(checkNotNull(instance.intakeFrame(handles)))
-                    emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true))
+                    if (relay == null) {
+                        emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true))
+                    } else {
+                        val outcome = withTimeoutOrNull(SMS_CONFIRM_MS) { relay.confirmation.await() }
+                        if (outcome != null) forwardConfirmation(relay, outcome.first, outcome.second)
+                        val sms = when ((outcome?.second?.message as? PushChatMessage.SmsConfirmSent)?.v1) {
+                            true -> "sent"
+                            false -> "failed"
+                            null -> "pending"
+                        }
+                        emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true, "sms" to sms))
+                    }
                 }
                 false -> emit("id" to id, "error" to "send_failed")
                 null -> emit("id" to id, "error" to "unconfirmed")
             }
         } finally {
             confirmations.remove(instance.id)
+            smsRelay = null
         }
+    }
+
+    private fun forwardConfirmation(relay: SmsRelay, ack: String, received: MessageInst) {
+        val frame = received.copy(sender = received.sender ?: relay.sender, conversation = relay.conversation)
+            .intakeFrame(handles)
+        if (frame == null) acknowledger.ack(ack) else emit(frame + mapOf("ack" to ack, "target" to relay.id))
     }
 }
 

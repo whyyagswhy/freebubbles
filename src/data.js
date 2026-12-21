@@ -140,7 +140,8 @@ export const payloads = {
   edit: z.object({ part: index, parts }),
   unsend: z.object({ part: index }),
   rename_message: z.object({ name: string.nullish() }),
-  change_participants: z.object({ participants: z.array(identifier), group_version: index })
+  change_participants: z.object({ participants: z.array(identifier), group_version: index }),
+  sms_confirm_sent: z.object({ ok: z.boolean() })
 }
 
 export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
