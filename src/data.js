@@ -88,13 +88,13 @@ const source = z.union([
 ])
 const parts = z.array(z.discriminatedUnion('type', [
   z.object({
-    type: z.literal('text'), idx: index, text: string,
+    type: z.literal('text'), idx: index.nullish(), text: string,
     format: z.array(z.enum(['bold', 'italic', 'underline', 'strikethrough'])).nullish(),
     animation: z.enum(['big', 'small', 'shake', 'nod', 'explode', 'ripple', 'bloom', 'jitter']).nullish()
   }),
-  z.object({ type: z.literal('mention'), idx: index, handle: string, text: string }),
-  z.object({ type: z.literal('object'), idx: index, object: string }),
-  z.object({ type: z.literal('attachment'), idx: index, name: string, mime: string, uti: string,
+  z.object({ type: z.literal('mention'), idx: index.nullish(), handle: string, text: string }),
+  z.object({ type: z.literal('object'), idx: index.nullish(), object: string }),
+  z.object({ type: z.literal('attachment'), idx: index.nullish(), name: string, mime: string, uti: string,
     size: index, iris: z.boolean().nullish(), source })
 ]))
 
@@ -130,13 +130,13 @@ export const payloads = {
     service: z.enum(['imessage', 'sms']), parts, effect: string.nullish(), subject: string.nullish(),
     reply_to: identifier.nullish(), reply_part: string.nullish(),
     sms: z.object({ is_phone: z.boolean(), using_number: string.nullish(), from_handle: string.nullish() }).nullish(),
-    app: z.object({ name: string, bundle_id: string }).nullish(),
+    app: z.object({ name: string.nullish(), bundle_id: string.nullish() }).nullish(),
     voice: z.boolean().nullish(), scheduled: index.nullish(), verification_failed: z.boolean().nullish()
   }),
   react: z.object({
-    part: index, reaction: z.enum([...Object.keys(reactions), 'emoji']),
+    part: index.nullish(), reaction: z.enum([...Object.keys(reactions), 'emoji']),
     emoji: string.nullish(), enable: z.boolean(), app: string.nullish()
-  }).refine(value => value.reaction !== 'emoji' || Boolean(value.emoji)),
+  }),
   edit: z.object({ part: index, parts }),
   unsend: z.object({ part: index }),
   rename_message: z.object({ name: string.nullish() }),

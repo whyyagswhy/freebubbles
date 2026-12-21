@@ -135,7 +135,7 @@ Without a systemd user manager, leave `freebubbles watch --follow` or `freebubbl
 
 `chats`, `chat`, `history`, `message`, `events`, `search`, `contacts`, and `watch` without `--follow` show what's already stored. They work without starting the engine. **Without a receiver, the store may be out of date.** Use `status` to check the live connection. Use `watch --follow` to receive new messages.
 
-The receiver retries busy writes in order. While storage is busy, it holds up to 128 messages in memory and queues overflow in a temporary SQLite database up to 64 MiB. If the queue fills or a message is invalid, the receiver skips that message and keeps running. `status --json` reports `skipped_events` for the current receiver.
+The receiver retries busy writes in order. While storage is busy, it holds up to 128 messages in memory and queues overflow in a temporary SQLite database up to 64 MiB. If the queue fills or a message is invalid, the receiver skips that message and keeps running. A skipped event is not acknowledged, so the engine delivers it again at the next start. `status --json` reports `skipped_events` for the current receiver.
 
 Let imports finish before restarting or updating. A restart resets the counter and discards any messages still waiting to reach the store.
 

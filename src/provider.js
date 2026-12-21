@@ -257,7 +257,8 @@ function insertMessage(db, { id, sender, time }, chat, body) {
 
 function recordMessage(db, event, chat) {
   if (event.legacy) return insertMessage(db, event, chat, payloads.legacy.parse(event.data))
-  const { reply_to, service, parts, effect, ...details } = payloads.message.parse(event.data)
+  const { reply_to, service, parts: received, effect, ...details } = payloads.message.parse(event.data)
+  const parts = received.map((part, idx) => ({ ...part, idx: part.idx ?? idx }))
   const content = Object.fromEntries(Object.entries({
     parts: publicParts(parts), effect: effects.get(effect) ?? effect, ...details
   }).filter(([, value]) => value != null))
@@ -268,10 +269,10 @@ function recordMessage(db, event, chat) {
 function recordReaction(db, event, chat) {
   check(event.target, 'invalid_input', 'The reaction has no target.')
   const { part, reaction, emoji, enable, app } = payloads.react.parse(event.data)
-  const name = reaction === 'emoji' ? emoji : reactions[reaction]
+  const name = reaction === 'emoji' ? emoji || 'emoji' : reactions[reaction]
   insertMessage(db, event, chat, {
     text: null, reply_to: event.target, reaction: enable ? name : `-${name}`,
-    content: { part, ...(app != null && { app }) }
+    content: { part: part ?? 0, ...(app != null && { app }) }
   })
 }
 
@@ -299,7 +300,8 @@ function replaceParts(db, target, part, replacement, time, field) {
 
 function recordEdit(db, event) {
   check(event.target, 'invalid_input', 'The edit has no target.')
-  const { part, parts } = payloads.edit.parse(event.data)
+  const { part, parts: received } = payloads.edit.parse(event.data)
+  const parts = received.map(item => ({ ...item, idx: item.idx ?? part }))
   const previous = replaceParts(db, event.target, part, parts, event.time, 'edited') ?? []
   return { part, parts: publicParts(parts), previous }
 }
@@ -317,9 +319,8 @@ function recordUnsend(db, event) {
 function recordRename(db, event, chat) {
   const { name = null } = payloads.rename_message.parse(event.data)
   const previous = db.prepare('SELECT title,members FROM chats WHERE id=?').get(chat.id)
-  append(db, {
-    chats: [{ ...chat, title: name, members: previous ? JSON.parse(previous.members) : chat.members }], messages: []
-  })
+  const members = previous ? JSON.parse(previous.members) : chat.members
+  append(db, { chats: [{ ...chat, title: name?.trim() ? name : members.join(', '), members }], messages: [] })
   return { name, previous: previous?.title ?? null }
 }
 
@@ -422,7 +423,8 @@ export class OpenBubbles extends Reviewed {
 
   record(input) {
     const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, ...data } = frame.parse(input)
-    const event = { kind: kind ?? 'message', legacy: kind == null, id, sender, time, target: target ?? null, data }
+    const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
+      id, sender, time, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return transaction(this.db, () => {
       if (!table) return apply(this.db, event)
