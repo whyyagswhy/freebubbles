@@ -91,6 +91,12 @@ fun main() {
         check(saved.readText() == "123456\n")
         check(PosixFilePermissions.toString(Files.getPosixFilePermissions(saved.toPath())) == "rw-------")
         check(state.list()!!.toList() == listOf(PASSCODE_FILE))
+        check(recordedJoin(state.path).isEmpty())
+        recordJoin(state.path, JoinOutcome("needs_unlock", "circle_over", "circle"))
+        check(recordedJoin(state.path) == mapOf("reason" to "circle_over", "via" to "circle"))
+        check(PosixFilePermissions.toString(Files.getPosixFilePermissions(File(state, JOIN_FILE).toPath())) == "rw-------")
+        check(JoinOutcome("needs_unlock", "circle_over", "circle").fields() ==
+            mapOf("keychain" to "needs_unlock", "keychain_reason" to "circle_over", "keychain_via" to "circle"))
     } finally {
         state.deleteRecursively()
     }
@@ -98,4 +104,8 @@ fun main() {
     check(keychainError(Exception("Token missing")) == "keychain_token_missing")
     check(keychainError(Exception("Circle is over!")) == "keychain_proximity")
     check(keychainError(Exception()) == "keychain_failed")
+    check(joinReason(Exception("Circle is over! +15551234567")) == "circle_over")
+    check(joinReason(Exception("Token missing")) == "token_missing")
+    check(joinReason(Exception("Credential is not verified")) == "credential_not_verified")
+    check(joinReason(IllegalStateException("secret detail")) == "exception:IllegalStateException")
 }

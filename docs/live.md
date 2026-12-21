@@ -116,17 +116,19 @@ To import only contacts later, run `freebubbles setup --contacts --no-history`. 
 
 ### Unlock Messages in iCloud
 
-Messages in iCloud is end-to-end encrypted. The box can read it only after iCloud Keychain trusts it. At the end of the first sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does. It creates a random six-digit passcode for this box and saves it in `keychain-passcode` in the state directory (owner-only, mode 0600). You don't type it anywhere. Keep it private, like any device passcode. A new passcode replaces that file only after Apple confirms the join. Until then it waits in `keychain-passcode.pending`. Setup reports the result in `keychain`: `joined`, `needs_unlock`, or `unavailable`.
+Messages in iCloud is end-to-end encrypted. The box can read it only after iCloud Keychain trusts it. At the end of the first sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does. It creates a random six-digit passcode for this box and saves it in `keychain-passcode` in the state directory (owner-only, mode 0600). You don't type it anywhere. Keep it private, like any device passcode. A new passcode replaces that file only after Apple confirms the join. Until then it waits in `keychain-passcode.pending`. Setup reports the result in `keychain`: `joined`, `needs_unlock`, or `unavailable`. When the box did not join, `keychain_reason` holds a short code such as `circle_over`, `token_missing`, `circle_declined` or `exception:ClassName`, with no secrets or account data. `freebubbles status` and `freebubbles doctor` show the same state, the reason and the next step.
 
 Joining iCloud Keychain is a security change. The box then holds keys that also protect your saved passwords. freebubbles never reads or exposes passwords.
 
-If setup reports `needs_unlock`, or a history import reports `history_locked`, run this yourself in a private terminal:
+If setup or status reports `needs_unlock`, or a history import reports `history_locked`, run this yourself in a private terminal:
 
 ```sh
 freebubbles history unlock
 ```
 
-It lists the trusted devices on your Apple Account and asks once for the passcode of the one you choose. The passcode is hidden as you type and never appears in arguments, output or logs. Apple limits wrong attempts, so check the passcode first. Agents and MCP clients cannot run this step.
+It lists the trusted devices on your Apple Account by number and name and asks once for the unlock passcode of the one you choose. That is the code you type to unlock the iPhone, iPad or Mac, not your Apple ID password or a verification code. The passcode is hidden as you type and never appears in arguments, output or logs. Apple limits wrong attempts, so check the passcode first. When it reports `"unlocked": true`, run `freebubbles history import`. A failed unlock prints the error below and, when known, a `reason` code.
+
+Agents and MCP clients cannot run this step. An agent that sees `needs_unlock` asks the owner to run `freebubbles history unlock` in a private terminal, then runs `freebubbles history import` after the owner confirms the unlock.
 
 | Error | What to do |
 | --- | --- |
