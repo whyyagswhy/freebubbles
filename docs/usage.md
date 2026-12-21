@@ -73,10 +73,13 @@ freebubbles --mode offline --json status
 freebubbles --mode offline chats --limit 10
 freebubbles --mode offline contacts --query Lee
 freebubbles --mode offline history --chat "$chat_id" --limit 20
+freebubbles --mode offline message --chat "$chat_id" --target "$message_id" --json
 freebubbles --mode offline search --query map --chat "$chat_id" --json
 ```
 
 Set `chat_id` to an ID from `chats`. History and search show the newest **message times** first, even after importing older messages. Ties use the latest insertion first. Undated rows appear last. Pass the returned cursor unchanged as `--before N` for older rows. Search matches a literal substring, ignoring ASCII case. Page through chats or contacts with `--offset N`. Results are limited to 100 rows per page.
+
+Set `message_id` to an ID from history or search. `message` (`get_message` in MCP) reads one message. Archive and demo rows do not have live message parts or receipt timestamps.
 
 Run `freebubbles --mode offline watch --after 0 --json` for an ascending page in insertion order. An import can add older messages at new positions. A blank `--after` is an error. For a continuing stream, set `cursor` to the latest sequence number from `status`:
 
