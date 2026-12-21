@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { application } from '../src/server.js'
+import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 
 export function isolate(t) {
@@ -57,6 +58,25 @@ export function cli(...args) {
   return result
 }
 
+export function stored(id, mode = 'live') {
+  const provider = openProvider(mode)
+  try {
+    return provider.message(provider.locate(id))
+  } finally {
+    provider.db.close()
+  }
+}
+
+export function storedEvents(kind) {
+  const db = openDatabase('openbubbles')
+  try {
+    return db.prepare('SELECT * FROM events WHERE kind=? OR ? IS NULL ORDER BY seq').all(kind ?? null, kind ?? null)
+      .map(event => ({ ...event, data: JSON.parse(event.data) }))
+  } finally {
+    db.close()
+  }
+}
+
 export function owner(command, id, answer = id) {
   const child = spawnSync('python3', ['test/terminal.py', command, id, answer], {
     timeout: 10000, encoding: 'utf8'
@@ -65,8 +85,8 @@ export function owner(command, id, answer = id) {
   return child.stdout
 }
 
-export async function service(t, { mode = 'demo', write = true, callback } = {}) {
-  const provider = openProvider(mode)
+export async function service(t, { mode = 'demo', write = true, callback, shared } = {}) {
+  const provider = shared ?? openProvider(mode)
   const listener = createServer()
   listener.listen(0, '127.0.0.1')
   await once(listener, 'listening')
@@ -74,7 +94,7 @@ export async function service(t, { mode = 'demo', write = true, callback } = {})
   const origin = `http://127.0.0.1:${port}`
   t.after(() => {
     listener.close()
-    provider.db.close()
+    if (!shared) provider.db.close()
   })
   listener.on('request', application(provider, origin, callback, write))
   return { port, origin, resource: origin + '/mcp' }
@@ -88,5 +108,9 @@ export async function connect(t, url, token, mode = 'legacy', request = fetch) {
   })
   t.after(() => client.close())
   await client.connect(transport)
-  return { client, call: (name, args = {}) => client.callTool({ name, arguments: args }) }
+  const call = async (name, args = {}) => {
+    const response = await client.callTool({ name, arguments: args })
+    return { ...response, result: JSON.parse(response.content[0].text) }
+  }
+  return { client, call }
 }

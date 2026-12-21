@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Provider, errors } from 'oidc-provider'
 import { check } from './data.js'
+import { readScope, writeScope } from './mcp.js'
 import { providerStorage } from './grants.js'
 import { registerReview } from './review.mjs'
 
@@ -8,8 +9,6 @@ export const clientId = 'freebubbles'
 export const chatgptId = 'https://chatgpt.com/oauth/client.json'
 export const chatgptCallback = 'https://chatgpt.com/connector_platform_oauth_redirect'
 const webCallbacks = [chatgptCallback, 'https://claude.ai/api/mcp/auth_callback']
-export const readScope = 'messages:read'
-export const writeScope = 'messages:write'
 const grantLife = 30 * 24 * 3600
 
 function registerClient(ctx) {

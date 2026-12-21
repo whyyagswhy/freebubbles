@@ -13,8 +13,8 @@ bin/freebubbles docs/connect.md docs/demo.svg docs/design.md docs/usage.md docs/
 docs/assets/hero.webp docs/assets/icon.webp docs/assets/privacy.webp docs/assets/social.png docs/assets/terminal.webp
 engine/Daemon.kt engine/History.kt engine/Keychain.kt engine/build.sh engine/daemon.jar engine/Intake.kt
 scripts/package.py skills/freebubbles/SKILL.md
-src/attachments.js src/engine.js src/cli.js src/data.js src/grants.js src/history.js src/mac-hardware.mjs src/maintenance.js src/oauth.js src/on-message.js src/output.js src/provider.js src/review.mjs src/server.js src/tools.js src/tunnel.js
-test/HistoryTest.kt test/history.test.js test/archive.test.js test/first-run.test.js test/issuer.js test/engine.test.js test/fake-engine.mjs test/local.test.js test/mac-hardware.test.js test/oauth.test.js test/remote.test.js test/IntakeTest.kt
+src/attachments.js src/engine.js src/access.js src/help.js src/mcp.js src/people.js src/send.js src/view.js src/cli.js src/data.js src/grants.js src/history.js src/mac-hardware.mjs src/maintenance.js src/oauth.js src/on-message.js src/output.js src/provider.js src/review.mjs src/server.js src/tools.js src/tunnel.js
+test/mcp.test.js test/people.test.js test/HistoryTest.kt test/history.test.js test/archive.test.js test/first-run.test.js test/issuer.js test/engine.test.js test/fake-engine.mjs test/local.test.js test/mac-hardware.test.js test/oauth.test.js test/remote.test.js test/IntakeTest.kt
 test/installer.test.js test/maintenance.test.js test/review-terminal.py test/review.test.js test/service.test.js test/setup.test.js test/snapshot.test.js test/support.js test/terminal.py
 test/cli-regression.test.js test/imsg-regression.test.js test/receiver.test.js test/request-status.test.js test/store.test.js test/update-regression.test.js test/intake.test.js test/interactions.test.js test/attachments.test.js test/sms-groups.test.js test/search.test.js test/wait.test.js
 """.split()

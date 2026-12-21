@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process'
 import { InMemoryTransport } from '@modelcontextprotocol/server'
 import { Client } from '@modelcontextprotocol/client'
 import { openProvider } from '../src/provider.js'
-import { createServer } from '../src/server.js'
+import { createServer, Session } from '../src/mcp.js'
+import { stored } from './support.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -57,7 +58,7 @@ test('snapshot preserves nanoseconds without rounding, including before the Appl
   add('before', null, 'earlier', -1999999999999n)
   add('legacy', null, 'old format', 100)
   load()
-  const times = Object.fromEntries(cli('history', '--chat', 'sample').messages.map(m => [m.id, m.time]))
+  const times = Object.fromEntries(cli('read', 'sample').messages.map(m => [m.id, stored(m.id, 'offline').time]))
   assert.equal(times.nano, '2026-01-01T00:00:00.123456789Z')
   assert.equal(times.before, '2000-12-31T23:26:40.000000001Z')
   assert.equal(times.legacy, '2001-01-01T00:01:40Z')
@@ -73,7 +74,7 @@ test('a single snapshot message can belong to two chats without doubling on reim
   assert.equal(load().inserted, 2)
   assert.equal(load().inserted, 0)
   for (const chat of ['sample', 'other']) {
-    const messages = cli('history', '--chat', chat).messages
+    const messages = cli('read', chat).messages
     assert.deepEqual(messages.map(m => m.id), ['shared'])
   }
 })
@@ -91,8 +92,8 @@ test('snapshot import preserves existing cursors in a pre-0.5.1 offline store', 
   previous.close()
   add('shared', null, 'fixture')
   assert.equal(load().inserted, 1)
-  assert.equal(cli('watch', '--after', '42').cursor, 43)
-  assert.equal(cli('history', '--chat', 'other').cursor, 42)
+  assert.equal(cli('wait', '--after', '42', '--timeout', '0').cursor, 43)
+  assert.equal(cli('read', 'other', '--limit', '1').older, 42)
   assert.equal(load().inserted, 0)
 })
 
@@ -110,12 +111,12 @@ test('snapshot decodes length-prefixed body text without scanning unrelated byte
   assert.equal(result.without_text, 2)
   assert.equal(result.decoded_bodies, 3)
   assert.equal(load().inserted, 0)
-  const rows = cli('history', '--chat', 'sample').messages
-  assert.deepEqual(Object.fromEntries(rows.map(m => [m.id, m.text])), {
-    long, short: 'Comet 🌙', attachment: '\ufffc', plain: 'keep', bad: null, other: null
-  })
+  const rows = cli('read', 'sample').messages
+  const texts = { long, short: 'Comet 🌙', attachment: '\ufffc', plain: 'keep', bad: null, other: null }
+  assert.deepEqual(Object.fromEntries(rows.map(m => [m.id, m.text ?? null])), texts)
+  assert.deepEqual(Object.fromEntries(rows.map(m => [m.id, stored(m.id, 'offline').text])), texts)
   const provider = openProvider('offline')
-  const server = createServer(provider)
+  const server = createServer(new Session(provider))
   const [a, b] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'offline-check', version: '1' })
   t.after(async () => {
@@ -127,9 +128,9 @@ test('snapshot decodes length-prefixed body text without scanning unrelated byte
   await client.connect(b)
   const list = await client.listTools()
   assert.ok(list.tools.every(tool => tool.annotations.readOnlyHint))
-  const history = await client.callTool({ name: 'get_history', arguments: { chat: 'sample' } })
-  assert.deepEqual(history.structuredContent.messages, rows)
-  const resultPage = await client.callTool({ name: 'search_messages', arguments: { query: 'comet' } })
-  assert.deepEqual(resultPage.structuredContent, cli('search', '--query', 'comet'))
-  assert.equal(resultPage.structuredContent.messages[0].id, 'short')
+  const call = async (name, args) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text)
+  assert.deepEqual((await call('read_chat', { chat: 'sample' })).messages, rows)
+  const resultPage = await call('search_messages', { query: 'comet' })
+  assert.deepEqual(resultPage, cli('search', 'comet'))
+  assert.equal(resultPage.messages[0].id, 'short')
 })

@@ -19,7 +19,7 @@ const units = resolve(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'sys
 const service = 'freebubbles.service'
 const timer = 'freebubbles-update.timer'
 const updater = 'freebubbles-update.service'
-const unavailable = 'A running Linux systemd user manager is required. On Windows use Ubuntu on WSL2 with systemd. Otherwise run freebubbles watch --follow and update manually.'
+const unavailable = 'A running Linux systemd user manager is required. On Windows use Ubuntu on WSL2 with systemd. Otherwise run freebubbles wait --follow and update manually.'
 const marker = '[Unit]\nX-Freebubbles-Managed=yes\n'
 
 function systemctl(...args) {
@@ -91,7 +91,7 @@ function receiver(previous) {
   return `Description=Receive live messages with freebubbles
 StartLimitIntervalSec=300
 StartLimitBurst=5
-${command('--mode live watch --follow --json', previous)}
+${command('--mode live wait --follow --json', previous)}
 Restart=always
 RestartSec=10
 [Install]
@@ -134,7 +134,7 @@ function installReceiver(present) {
     }
     throw error
   }
-  return { unit: service, enabled: true, ...(restart && { next: 'Reconnect any dependent watch or serve commands.' }) }
+  return { unit: service, enabled: true, ...(restart && { next: 'Reconnect any dependent wait, mcp or serve commands.' }) }
 }
 
 function unitsFor(name, enable) {
@@ -216,6 +216,6 @@ export function update(options) {
   }
   return {
     updated: Boolean(managed || engine || restart), cli: managed, engine,
-    next: managed ? 'Restart any foreground watch or serve commands.' : 'Use your package manager to update the CLI.'
+    next: managed ? 'Restart any foreground wait, mcp or serve commands.' : 'Use your package manager to update the CLI.'
   }
 }
