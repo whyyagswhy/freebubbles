@@ -332,7 +332,7 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
         } catch (_: Throwable) {
             return mapOf("state" to "session_error")
         }
-        return mapOf("state" to "done", "handle" to handle, "keychain" to Keychain(handle, stateDir).joinAtSignIn(circle))
+        return mapOf("state" to "done", "handle" to handle) + Keychain(handle, stateDir).joinAtSignIn(circle).fields()
     }
 }
 
@@ -369,7 +369,9 @@ private suspend fun serve(state: String) {
                         val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles,
+                            "keychain" to result["keychain"], "keychain_reason" to result["keychain_reason"],
+                            "keychain_via" to result["keychain_via"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
@@ -382,7 +384,9 @@ private suspend fun serve(state: String) {
                         val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles,
+                            "keychain" to result["keychain"], "keychain_reason" to result["keychain_reason"],
+                            "keychain_via" to result["keychain_via"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
@@ -433,7 +437,11 @@ private suspend fun serve(state: String) {
                 }
                 "keychain-status" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    emit("id" to id, "result" to s.keychain.status())
+                    try {
+                        emit("id" to id, "result" to s.keychain.status())
+                    } catch (e: Throwable) {
+                        emit("id" to id, "error" to "keychain_failed", "reason" to joinReason(e))
+                    }
                 }
                 "clique-bottles", "clique-join" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
@@ -445,9 +453,9 @@ private suspend fun serve(state: String) {
                             emit("id" to id, "result" to mapOf("state" to "joined"))
                         }
                     } catch (e: KeychainError) {
-                        emit("id" to id, "error" to e.code)
-                    } catch (_: Throwable) {
-                        emit("id" to id, "error" to "keychain_failed")
+                        emit("id" to id, "error" to e.code, "reason" to e.reason)
+                    } catch (e: Throwable) {
+                        emit("id" to id, "error" to "keychain_failed", "reason" to joinReason(e))
                     }
                 }
                 "push" -> {

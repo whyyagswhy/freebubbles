@@ -37,9 +37,25 @@ const errors = {
   invalid_response: 'The engine returned an invalid response.'
 }
 
-export function problem(code) {
+export const safeReason = reason =>
+  typeof reason === 'string' && /^[a-z][a-z_]{0,40}(:[A-Za-z][\w.]{0,60})?$/.test(reason) ? reason : undefined
+
+export function problem(code, reason) {
   const key = Object.hasOwn(errors, code) ? code : 'engine_error'
-  return new Problem(key, errors[key])
+  const error = new Problem(key, errors[key])
+  if (safeReason(reason)) error.reason = reason
+  return error
+}
+
+const unlockStep = 'Owner only, because an agent cannot type the device passcode: run freebubbles history unlock in a private terminal, then freebubbles history import.'
+
+export function keychainFields({ available, joined, reason, via } = {}) {
+  if (joined) return { keychain: 'joined', history: 'unlocked' }
+  return {
+    keychain: available ? 'needs_unlock' : 'unavailable', keychain_reason: safeReason(reason),
+    keychain_via: ['circle', 'previous_device'].includes(via) ? via : undefined, history: 'locked',
+    history_next: available ? unlockStep : `Turn on iCloud Keychain (Passwords) on your iPhone. ${unlockStep}`
+  }
 }
 
 const config = () => join(dataPath('openbubbles'), 'session.json')
@@ -256,7 +272,7 @@ export class Engine {
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
-        if (frame.error) pending.reject(problem(frame.error))
+        if (frame.error) pending.reject(problem(frame.error, frame.reason))
         else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
         else pending.resolve(frame.result)
       }
@@ -351,7 +367,7 @@ export class Engine {
             : await this.call(method, params)
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {
-          peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error' }) + '\n')
+          peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error', reason: err.reason }) + '\n')
         }
       })
     })
