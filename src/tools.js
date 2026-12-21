@@ -8,6 +8,7 @@ const target = id.describe('Exact message ID from this chat.')
 const address = z.string().max(256).regex(/^(?:(?:tel:)?\+[1-9]\d{6,14}|(?:mailto:)?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/)
 const query = z.string().trim().min(1).max(512).describe('Literal substring. ASCII case insensitive.')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const service = z.enum(['imessage', 'sms']).describe('Delivery service. Defaults to imessage. sms relays through the paired iPhone and needs phone numbers.')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
   .describe('Choose a unique ID. Reuse it only to retry the same action.')
 
@@ -44,8 +45,12 @@ export const tools = [
     { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
   { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
     { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
-  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address.', { address, text }, 'live'),
-  proposal('send', 'propose_message', 'Propose a new message in an existing chat.', { chat, text }),
+  proposal('direct', 'propose_direct', 'Propose a text to one exact address. Add service sms to relay it through the paired iPhone.',
+    { address, text, service: service.optional() }, 'live'),
+  proposal('send', 'propose_message', 'Propose a new message in an existing one-to-one or group chat. Add service sms to relay it through the paired iPhone.',
+    { chat, text, service: service.optional() }),
+  proposal('groupsend', 'propose_groupsend', 'Propose a message to a group of at least two other addresses. imessage creates a new named or unnamed group chat. sms sends to an unnamed text group through the paired iPhone.',
+    { members: z.array(address).min(2).max(32), title: id.optional(), text, service: service.optional() }, 'live'),
   proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text }, 'demo'),
   proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
     { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
@@ -76,7 +81,8 @@ const hints = {
   address: 'address must be an email or international phone number starting with +.',
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
   title: 'title must be non-empty text (up to 512 characters).',
-  members: 'members must list 2 to 32 distinct non-empty handles.',
+  members: 'members must list 2 to 32 distinct non-empty handles. For a live group message use phone numbers or emails.',
+  service: 'service must be imessage or sms.',
   digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
   name: 'name must be a non-empty file name without / or \\.',
   reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, or question.'

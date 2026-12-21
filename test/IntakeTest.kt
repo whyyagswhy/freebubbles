@@ -116,6 +116,57 @@ fun main() {
     check(sentFrame.getString("service") == "imessage")
     check(listOf("sms", "app", "voice", "scheduled", "verification_failed").none { sentFrame.has(it) })
 
+    val smsRequest = JSONObject("""
+        {"kind":"message","service":"sms","participants":["$PHONE"],"parts":[{"type":"text","idx":0,"text":"Plain"}]}
+    """.trimIndent())
+    val smsSent = (pushMessage(smsRequest, sender = ME) as PushChatMessage.Message).v1
+    val smsType = smsSent.service as MessageType.Sms
+    check(!smsType.isPhone && smsType.usingNumber == ME && smsType.fromHandle == null)
+    val smsFrame = JSONObject(checkNotNull(self.copy(message = PushChatMessage.Message(smsSent), verificationFailed = false)
+        .intakeFrame(listOf(ME))))
+    check(smsFrame.getString("service") == "sms" && !smsFrame.getJSONObject("sms").getBoolean("is_phone"))
+    fun rejectsSms(edit: JSONObject.() -> Unit, sender: String? = ME) {
+        val invalid = JSONObject(smsRequest.toString()).apply(edit)
+        check(runCatching { pushMessage(invalid, sender = sender) }.exceptionOrNull() is IllegalArgumentException)
+    }
+    rejectsSms({}, sender = null)
+    rejectsSms({ put("participants", listOf(PEER)) })
+    rejectsSms({ put("participants", listOf(PHONE, PEER)) })
+    rejectsSms({ put("effect", "raw-effect") })
+    rejectsSms({ put("subject", "Subject") })
+    rejectsSms({ put("reply_to", "REPLY") })
+    rejectsSms({ getJSONArray("parts").getJSONObject(0).put("format", listOf("bold")) })
+    rejectsSms({ getJSONArray("parts").getJSONObject(0).put("animation", "bloom") })
+    rejectsSms({ put("parts", listOf(JSONObject("""{"type":"mention","idx":0,"handle":"$PHONE","text":"x"}"""))) })
+
+    val direct = pushConversation(JSONObject("""{"participants":["$PEER"]}"""), listOf(PEER), listOf(ME), ME)
+    check(direct.participants == listOf(PEER) && direct.cvName == null && direct.senderGuid == null && !direct.isGroupChat())
+    val groupJson = JSONObject("""{"group_name":" Team ","group_id":"0a1b2c3d-0000-4000-8000-000000000001"}""")
+    val group = pushConversation(groupJson, listOf(PHONE, PEER), listOf(ME), ME)
+    check(group.participants == listOf(PHONE, PEER, ME) && group.cvName == "Team")
+    check(group.senderGuid == "0a1b2c3d-0000-4000-8000-000000000001" && group.isGroupChat())
+    val groupFrame = JSONObject(checkNotNull(self.copy(conversation = group,
+        message = PushChatMessage.Message(sent), verificationFailed = false).intakeFrame(listOf(ME))))
+    check(groupFrame.getString("sender") == "me" && groupFrame.getBoolean("isGroup") &&
+        groupFrame.getString("title") == "Team" && groupFrame.getString("conversation") == group.senderGuid)
+    check(groupFrame.getJSONArray("members").toList() == listOf(PEER, PHONE))
+    val unnamed = pushConversation(JSONObject("""{}"""), listOf(PHONE, PEER), listOf(ME), ME)
+    check(unnamed.cvName == null && unnamed.senderGuid != null && unnamed.participants.size == 3)
+    check(pushConversation(JSONObject("""{}"""), listOf(PHONE, PEER), listOf(ME), ME).senderGuid != unnamed.senderGuid)
+    val named = pushConversation(JSONObject("""{"group_name":"Solo"}"""), listOf(PEER), listOf(ME), ME)
+    check(named.participants == listOf(PEER, ME) && named.cvName == "Solo" && named.isGroupChat())
+    val smsGroup = pushConversation(JSONObject("""{"service":"sms"}"""), listOf(PHONE, "tel:+15550100002"), listOf(ME), ME)
+    check(smsGroup.participants.size == 3 && smsGroup.cvName == null && smsGroup.senderGuid == null)
+    fun rejectsConversation(json: String, participants: List<String>) {
+        check(runCatching { pushConversation(JSONObject(json), participants, listOf(ME), ME) }
+            .exceptionOrNull() is IllegalArgumentException)
+    }
+    rejectsConversation("{}", listOf(PHONE, ME))
+    rejectsConversation("{}", listOf(PHONE, PHONE))
+    rejectsConversation("""{"group_id":"not-a-guid"}""", listOf(PHONE, PEER))
+    rejectsConversation("""{"service":"sms","group_name":"Name"}""", listOf(PHONE, PEER))
+    rejectsConversation("""{"service":"sms","group_id":"0a1b2c3d-0000-4000-8000-000000000001"}""", listOf(PHONE, PEER))
+
     fun rejects(edit: JSONObject.() -> Unit) {
         val invalid = JSONObject(requestJson).apply(edit)
         check(runCatching { pushMessage(invalid) }.exceptionOrNull() is IllegalArgumentException)

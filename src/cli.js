@@ -9,7 +9,7 @@ import { formatOutput, printable } from './output.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'chat', 'limit', 'offset',
-  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state']
+  'query', 'before', 'after', 'request-id', 'target', 'text', 'title', 'digest', 'name', 'reaction', 'until', 'address', 'state', 'service']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
   'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled']
 const options = {
@@ -135,8 +135,9 @@ Demo simulates. Live sends only after owner approval. Use --request-id ID for re
   group --title TEXT --member HANDLE --member HANDLE   Demo only
   chat --chat ID                                    Live only
   direct --address HANDLE --text TEXT                 Live only
-  send --chat ID --text TEXT
-  send --address HANDLE --text TEXT                   Live only
+  send --chat ID --text TEXT                          [--service imessage|sms]
+  send --address HANDLE --text TEXT                   [--service imessage|sms] Live only
+  send --member HANDLE --member HANDLE --text TEXT    [--title NAME] [--service imessage|sms] Live only
 Demo only:
   reply --chat ID --target MESSAGE --text TEXT
   tapback --chat ID --target MESSAGE --reaction love|like|dislike|laugh|emphasize|question
@@ -144,7 +145,7 @@ Demo only:
 Demo and live:
   request --request-id ID | approve ID | deny ID
 After setup, live is the default. Use --mode offline for archives.
-Live supports one-to-one text. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
+Live sends text to one person or a group. SMS relays through your paired iPhone and has no group names. Remote MCP requires an HTTPS proxy. Windows requires Ubuntu on WSL2.
 See docs/live.md for setup and limits.`)
 }
 
@@ -275,7 +276,8 @@ async function main() {
     return print(await engine.call('handles'))
   }
   const direct = command === 'send' && v.address !== undefined
-  const tool = tools.find(t => t.command === (direct ? 'direct' : command))
+  const group = command === 'send' && v.member !== undefined
+  const tool = tools.find(t => t.command === (direct ? 'direct' : group ? 'groupsend' : command))
   if (command === 'demo') {
     expect(0)
     check(!v.mode || v.mode === 'demo', 'usage', 'Run freebubbles demo without a mode.')

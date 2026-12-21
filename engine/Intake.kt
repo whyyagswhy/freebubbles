@@ -2,6 +2,7 @@ import com.localob.messaging.backend.rust.*
 import org.json.JSONObject
 import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 
 internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? {
     val sender = sender ?: return null
@@ -161,17 +162,52 @@ internal fun pushParticipants(request: JSONObject): List<String> {
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }
 }
 
-internal fun pushMessage(request: JSONObject, participants: List<String> = pushParticipants(request)): PushChatMessage =
-    when (request.opt("kind")) {
-        "message" -> {
-            require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
-            require((request.stringOrNull("service") ?: "imessage") == "imessage")
-            val array = requireNotNull(request.optJSONArray("parts"))
-            val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it))) }
-            require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true })
-            PushChatMessage.Message(NormalMessage(
-                parts, request.stringOrNull("effect"), request.stringOrNull("reply_to"), request.stringOrNull("reply_part"),
-                MessageType.IMessage, request.stringOrNull("subject"), null, null, false, null, null))
+private val groupId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+private fun JSONObject.service(): String = stringOrNull("service") ?: "imessage"
+
+private fun IndexedMessagePart.isPlainText(): Boolean {
+    val text = part as? MessagePart.Text ?: return false
+    val format = text.v2 as? TextFormat.Flags ?: return false
+    return !format.v1.bold && !format.v1.italic && !format.v1.underline && !format.v1.strikethrough
+}
+
+internal fun pushMessage(
+    request: JSONObject, participants: List<String> = pushParticipants(request), sender: String? = null
+): PushChatMessage = when (request.opt("kind")) {
+    "message" -> {
+        require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
+        val array = requireNotNull(request.optJSONArray("parts"))
+        val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it))) }
+        require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true })
+        val effect = request.stringOrNull("effect")
+        val replyGuid = request.stringOrNull("reply_to")
+        val subject = request.stringOrNull("subject")
+        val service = when (request.service()) {
+            "imessage" -> MessageType.IMessage
+            "sms" -> {
+                require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() })
+                require(effect == null && replyGuid == null && subject == null)
+                MessageType.Sms(false, requireNotNull(sender), null)
+            }
+            else -> throw IllegalArgumentException("Unsupported service")
         }
-        else -> throw IllegalArgumentException("Unsupported push kind")
+        PushChatMessage.Message(NormalMessage(
+            parts, effect, replyGuid, request.stringOrNull("reply_part"),
+            service, subject, null, null, false, null, null))
     }
+    else -> throw IllegalArgumentException("Unsupported push kind")
+}
+
+internal fun pushConversation(request: JSONObject, participants: List<String>, handles: List<String>, sender: String): ConversationData {
+    val name = request.stringOrNull("group_name")?.trim()?.takeIf { it.isNotEmpty() }
+    val id = request.stringOrNull("group_id")
+    require(id == null || groupId.matches(id))
+    if (participants.size == 1 && name == null && id == null) return ConversationData(participants, null, null, null)
+    require(participants.distinct().size == participants.size && participants.none { it in handles })
+    if (request.service() == "sms") {
+        require(name == null && id == null)
+        return ConversationData(participants + sender, null, null, null)
+    }
+    return ConversationData(participants + sender, name, id ?: UUID.randomUUID().toString(), null)
+}

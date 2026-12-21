@@ -106,9 +106,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     ], next: null } })
     else emit({ id, error: 'invalid_request' })
   } else if (method === 'push') {
-    const { kind, participants, parts, service = 'imessage', reply_to, reply_part, effect, subject } = request
-    if (kind !== 'message' || service !== 'imessage' || !Array.isArray(participants) || !participants.length ||
-        !Array.isArray(parts) || !parts.length || parts.some(part => part?.type !== 'text' && part?.type !== 'mention')) {
+    const { kind, participants, parts, service = 'imessage', reply_to, reply_part, effect, subject, sender,
+      group_name, group_id } = request
+    const sms = service === 'sms'
+    if (kind !== 'message' || (service !== 'imessage' && !sms) || !Array.isArray(participants) || !participants.length ||
+        !Array.isArray(parts) || !parts.length || parts.some(part => part?.type !== 'text' && part?.type !== 'mention') ||
+        (sms && (participants.some(handle => !handle.startsWith('tel:')) || group_name || group_id))) {
       emit({ id, error: 'invalid_request' })
       continue
     }
@@ -117,12 +120,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.FAKE_FAILURE === 'send_failed') {
       emit({ event: 'send_confirm', uuid, ok: false })
       emit({ id, error: 'send_failed' })
-    } else {
-      emit({ event: 'send_confirm', uuid, ok: true })
-      emit({ ...message, id: uuid, sender: 'me', members: [participants[0]], parts, service,
-        reply_to, reply_part, effect, subject })
-      emit({ id, result: { message: uuid, confirmed: true } })
+      continue
     }
+    emit({ event: 'send_confirm', uuid, ok: true })
+    const group = participants.length > 1 || Boolean(group_name || group_id)
+    const conversation = group && !sms ? group_id ?? crypto.randomUUID() : undefined
+    emit({ ...message, id: uuid, sender: 'me', members: [...participants].sort(), parts, service,
+      reply_to, reply_part, effect, subject, isGroup: group, title: group_name, conversation,
+      ...(sms && { sms: { is_phone: false, using_number: sender } }) })
+    if (!sms) {
+      emit({ id, result: { message: uuid, confirmed: true } })
+      continue
+    }
+    const outcome = process.env.FAKE_SMS ?? 'sent'
+    if (outcome !== 'pending') {
+      emit({ event: 'sms_confirm_sent', ok: outcome === 'sent', id: crypto.randomUUID(), ack: crypto.randomUUID(),
+        sender: handles[0], members: [...participants].sort(), target: uuid, isGroup: group, title: group_name, conversation,
+        time: '2026-01-01T00:00:05Z' })
+    }
+    emit({ id, result: { message: uuid, confirmed: true, sms: outcome } })
   } else {
     emit({ id, error: 'invalid_request' })
   }

@@ -155,7 +155,7 @@ Use a message ID from `history` as `MESSAGE_ID`. `message` (`get_message` in MCP
 
 `events` (`list_events` in MCP) lists stored events such as edits, retractions, and chat changes. Omit `--chat` for all chats. Start with `--after 0`, then use the last non-null event cursor for the next page. Event cursors and `watch` cursors are separate. `watch` reports message insertions, not changes to existing rows.
 
-## Send one-to-one text
+## Send a text, SMS or group message
 
 Your shell history and process list can expose the recipient and text. To test, use `freebubbles handles` to find your own address. Replace `you@example.com` with that address before you run:
 
@@ -192,7 +192,26 @@ Check `destination` and `text`. To send, type the `id` value exactly, here `7e34
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
-Group sends, files, replies, and reactions are unavailable in live mode.
+### SMS through your iPhone
+
+Add `--service sms` to `send` to relay a text through an iPhone that is signed in to the same Apple ID with Text Message Forwarding enabled. The iPhone sends it over its carrier. SMS needs phone numbers, a plain text body, and no group name.
+
+```sh
+freebubbles send --address "+15550100001" --service sms --text "Running late"
+```
+
+`result.sms` in the request reports the iPhone's answer: `sent`, `failed` (request state `failed`) or `pending` when no answer arrived within 60 seconds. `get_message` shows it as `sms.sent`. A late answer attaches to your most recent unconfirmed SMS from the previous ten minutes. Check `get_message` before you retry a `pending` text.
+
+### Group messages
+
+```sh
+freebubbles send --member "+15550100001" --member "friend@example.com" --title "Picnic" --text "Hello all"
+freebubbles send --chat "group:CHAT_ID" --text "Hello again"
+```
+
+`--member` needs at least two other addresses, never your own. It makes a new iMessage group each time and reports its chat ID in `result.chat`. Use that ID to send again. An iMessage group chat can be reused only when its chat ID is `group:` followed by a UUID, as for groups seen in live iMessage traffic. A chat imported from history or a text group has no such ID. Add `--service sms` to send an unnamed text group to phone numbers. Reuse it with its `group:` chat ID and `--service sms`. MCP uses `propose_groupsend` with the same fields, and `propose_direct` and `propose_message` take the same `service`.
+
+Files, replies, and reactions are unavailable in live mode.
 
 ## Protect local data
 
