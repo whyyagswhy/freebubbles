@@ -144,9 +144,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     else emit({ id, error: 'invalid_request' })
   } else if (method === 'push') {
     const { kind, participants, parts, service = 'imessage', reply_to, reply_part, effect, subject } = request
-    if (kind !== 'message' || service !== 'imessage' || !Array.isArray(participants) || !participants.length ||
-        !Array.isArray(parts) || !parts.length || parts.some(part => part?.type !== 'text' && part?.type !== 'mention')) {
+    const valid = Array.isArray(participants) && participants.length && participants.every(handle => /^(tel|mailto):/.test(handle)) && (
+      kind === 'message' ? service === 'imessage' && Array.isArray(parts) && parts.length &&
+        parts.every(part => part?.type === 'text' || part?.type === 'mention') :
+      kind === 'react' ? typeof request.target === 'string' && request.target &&
+        ['heart', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'].includes(request.reaction) &&
+        (request.reaction === 'emoji') === Boolean(request.emoji) && typeof request.text === 'string' &&
+        Number.isInteger(request.part) && typeof request.enable === 'boolean' :
+      kind === 'read' ? typeof request.target === 'string' && request.target :
+      kind === 'typing' && typeof request.typing === 'boolean')
+    if (!valid) {
       emit({ id, error: 'invalid_request' })
+      continue
+    }
+    if (kind === 'read' || kind === 'typing') {
+      emit({ id, result: { message: kind === 'read' ? request.target : crypto.randomUUID(), sent: true } })
       continue
     }
     const uuid = crypto.randomUUID()
@@ -156,8 +168,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, error: 'send_failed' })
     } else {
       emit({ event: 'send_confirm', uuid, ok: true })
-      emit({ ...message, id: uuid, sender: 'me', members: [participants[0]], parts, service,
-        reply_to, reply_part, effect, subject })
+      const echo = kind === 'message' ? { parts, service, reply_to, reply_part, effect, subject } : {
+        event: 'react', target: request.target, part: request.part, reaction: request.reaction,
+        emoji: request.emoji, enable: request.enable
+      }
+      emit({ ...message, ...echo, id: uuid, sender: 'me', members: [participants[0]] })
       emit({ id, result: { message: uuid, confirmed: true } })
     }
   } else {

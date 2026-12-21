@@ -108,10 +108,11 @@ export class Archive {
     return { ...decode(fields), ...JSON.parse(content), reactions: [...active.values()], events }
   }
 
-  events({ chat, after, limit }) {
+  events({ chat, kind, after, limit }) {
     if (chat) this.chat(chat)
     const rows = this.db.prepare(`SELECT seq,id,kind,chat,sender,time,target,data FROM events
-      WHERE ${chat ? 'chat=? AND ' : ''}seq>? ORDER BY seq LIMIT ?`).all(...(chat ? [chat] : []), after, limit)
+      WHERE ${chat ? 'chat=? AND ' : ''}${kind ? 'kind=?' : "kind<>'typing'"} AND seq>? ORDER BY seq LIMIT ?`)
+      .all(...(chat ? [chat] : []), ...(kind ? [kind] : []), after, limit)
     return { events: rows.map(decodeEvent), cursor: rows.at(-1)?.seq ?? null }
   }
 
@@ -131,6 +132,11 @@ class Reviewed extends Archive {
     const digest = createHash('sha256').update(bytes).digest('hex')
     this.db.prepare('INSERT OR IGNORE INTO uploads VALUES (?,?)').run(digest, bytes)
     return { name: basename(path), digest, size: bytes.length }
+  }
+
+  requireMessage(chat, id) {
+    check(this.db.prepare('SELECT 1 FROM messages WHERE chat=? AND id=? AND reaction IS NULL').get(chat, id),
+      'unknown_message', 'Use a message ID from this chat.')
   }
 
   proposal(id) {
@@ -167,15 +173,23 @@ class Reviewed extends Archive {
   }
 }
 
+const reactionLabel = ({ reaction, emoji, remove }) =>
+  reaction && (remove ? '-' : '') + (reaction === 'emoji' ? emoji : reaction)
+
+function checkAction({ reaction, emoji, reply_to, reply_part }) {
+  check((reaction === 'emoji') === (emoji !== undefined), 'invalid_input', 'Use emoji with reaction emoji, and only then.')
+  check(reply_part === undefined || reply_to !== undefined, 'invalid_input', 'Use reply_part only with reply_to.')
+}
+
 export class Simulator extends Reviewed {
   get mode() { return 'demo' }
 
   propose(kind, { request_id, ...params }) {
     const action = { kind, ...params }
+    checkAction(params)
     if (params.chat) action.destination = this.chat(params.chat)
-    if (params.target) {
-      check(this.db.prepare('SELECT 1 FROM messages WHERE chat=? AND id=?').get(params.chat, params.target),
-        'unknown_message', 'Use a message ID from this chat.')
+    for (const target of [params.target, params.reply_to]) {
+      if (target) this.requireMessage(params.chat, target)
     }
     return this.queue(request_id, action)
   }
@@ -194,7 +208,7 @@ export class Simulator extends Reviewed {
       'destination_changed', 'The recipient list changed. Create a new request.')
     const message = {
       id, chat: action.chat, sender: 'me', time: new Date().toISOString(),
-      text: action.text ?? null, reply_to: action.target, reaction: action.reaction,
+      text: action.text ?? null, reply_to: action.target ?? action.reply_to, reaction: reactionLabel(action),
       files: action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : []
     }
     append(this.db, { chats: [], messages: [message] })
@@ -505,25 +519,83 @@ export class OpenBubbles extends Reviewed {
     throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
 
-  prepare({ kind, chat, address }) {
-    check(kind === 'direct' || kind === 'send', 'unsupported_action', 'Live mode supports text sends only.')
-    const target = kind === 'direct' ? (address.includes('@') ? 'mailto:' : 'tel:') + address.replace(/^(mailto:|tel:)/, '') : chat
-    const destination = kind === 'direct' ? { members: [target] } : this.chat(chat)
-    check(destination.members.length === 1 && destination.members[0] === target && /^(tel:|mailto:)/.test(target),
+  prepare({ kind, chat, address, target, reply_to, ...rest }) {
+    const direct = kind === 'direct'
+    check(direct || ['send', 'reply', 'tapback', 'read', 'typing'].includes(kind), 'unsupported_action',
+      'Live mode supports one-to-one iMessage text, replies, tapbacks, read receipts and typing only.')
+    checkAction({ ...rest, reply_to: reply_to ?? (kind === 'reply' ? target : undefined) })
+    const peer = direct ? (address.includes('@') ? 'mailto:' : 'tel:') + address.replace(/^(mailto:|tel:)/, '') : chat
+    const destination = direct ? { members: [peer] } : this.chat(chat)
+    const member = destination.members[0]
+    check(destination.members.length === 1 && member === peer && /^(tel:|mailto:)/.test(peer),
       'unsupported_action', 'Choose a one-to-one iMessage chat.')
-    const sender = this.handles.includes(target) ? target : this.handles[0]
-    return { account: this.account, sender, destination }
+    for (const message of [reply_to, target]) {
+      if (message) this.requireMessage(chat, message)
+    }
+    const sender = this.handles.includes(member) ? member : this.handles[0]
+    const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
+    return { account: this.account, sender, destination, ...resolved }
+  }
+
+  latestReceived(chat) {
+    const row = this.db.prepare(`SELECT id FROM messages WHERE chat=? AND sender<>'me' AND reaction IS NULL
+      ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`).get(chat)
+    check(row, 'unknown_message', 'This chat has no received message to mark read.')
+    return row.id
+  }
+
+  async push(address, action, request) {
+    const result = await this.engine.call('push', { ...request, participants: [address], sender: action.sender })
+    check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
+    return result
   }
 
   async deliver(action) {
     const address = action.destination.members[0]
-    const result = await this.engine.call('push', {
-      kind: 'message', participants: [address], sender: action.sender,
-      parts: [{ type: 'text', idx: 0, text: action.text }]
+    const handlers = { tapback: this.react, read: this.markRead, typing: this.type }
+    if (action.kind in handlers) return handlers[action.kind].call(this, action, address)
+    const reply_to = action.kind === 'reply' ? action.target : action.reply_to
+    const reply = reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) }
+    const result = await this.push(address, action, {
+      kind: 'message', parts: [{ type: 'text', idx: 0, text: action.text }], ...reply
     })
-    check(result?.confirmed === true && result.message && this.db.prepare('SELECT 1 FROM messages WHERE id=? AND chat=?').get(result.message, address),
+    return this.confirmed(result, address)
+  }
+
+  replyPart(chat, id) {
+    const { text } = this.db.prepare('SELECT text FROM messages WHERE chat=? AND id=?').get(chat, id)
+    return text === null ? undefined : `0:0:${text.length}`
+  }
+
+  confirmed(result, address) {
+    check(result.confirmed === true && this.db.prepare('SELECT 1 FROM messages WHERE id=? AND chat=?').get(result.message, address),
       'unconfirmed', 'Send not recorded. Check history before retrying.')
     return { message: result.message, chat: address, confirmed: true }
+  }
+
+  async react(action, address) {
+    const { text } = this.db.prepare('SELECT text FROM messages WHERE chat=? AND id=?').get(action.chat, action.target)
+    const result = await this.push(address, action, {
+      kind: 'react', target: action.target, part: action.part ?? 0, enable: !action.remove, text: text ?? '',
+      reaction: action.reaction === 'love' ? 'heart' : action.reaction, emoji: action.emoji
+    })
+    return this.confirmed(result, address)
+  }
+
+  async markRead(action, address) {
+    const result = await this.push(address, action, { kind: 'read', target: action.target })
+    check(result.sent === true, 'unconfirmed', 'The read receipt was not confirmed.')
+    const marked = await this.write(() => this.db.prepare(`UPDATE messages SET read=? WHERE chat=? AND sender<>'me' AND reaction IS NULL
+      AND read IS NULL AND (${messageTime},seq) <= (SELECT ${messageTime},seq FROM messages WHERE chat=? AND id=?)`)
+      .run(new Date().toISOString(), action.chat, action.chat, action.target).changes)
+    return { chat: address, target: action.target, sent: true, marked }
+  }
+
+  async type(action, address) {
+    const typing = !action.stop
+    const result = await this.push(address, action, { kind: 'typing', typing })
+    check(result.sent === true, 'unconfirmed', 'The typing indicator was not confirmed.')
+    return { chat: address, typing, sent: true }
   }
 }
 

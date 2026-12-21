@@ -121,6 +121,8 @@ fun main() {
         check(runCatching { pushMessage(invalid) }.exceptionOrNull() is IllegalArgumentException)
     }
     rejects { put("kind", "react") }
+    rejects { put("kind", "read") }
+    rejects { put("kind", "typing") }
     rejects { put("service", "sms") }
     rejects { put("participants", listOf("bad@example.invalid")) }
     rejects { put("participants", emptyList<String>()) }
@@ -128,4 +130,31 @@ fun main() {
     rejects { getJSONArray("parts").getJSONObject(0).put("text", " "); getJSONArray("parts").getJSONObject(2).put("text", "") }
     rejects { getJSONArray("parts").getJSONObject(1).put("type", "attachment") }
     rejects { getJSONArray("parts").getJSONObject(0).put("text", 27) }
+
+    fun push(json: String) = JSONObject("""{"participants":["$PEER"],$json}""")
+    val heart = pushMessage(push(""""kind":"react","target":"T","part":1,"reaction":"heart","text":"Hello"""")) as PushChatMessage.React
+    check(heart.v1.toUuid == "T" && heart.v1.toPart == 1uL && heart.v1.toText == "Hello")
+    check((heart.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Heart && it.enable })
+    val removal = pushMessage(push(""""kind":"react","target":"T","reaction":"emoji","emoji":"🎉","enable":false""")) as PushChatMessage.React
+    check(removal.v1.toPart == 0uL && removal.v1.toText == "")
+    check((removal.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Emoji("🎉") && !it.enable })
+    for (kind in listOf("like", "dislike", "laugh", "emphasize", "question")) {
+        check(pushMessage(push(""""kind":"react","target":"T","reaction":"$kind"""")) is PushChatMessage.React)
+    }
+    check(pushMessage(push(""""kind":"read","target":"T"""")) == PushChatMessage.Read)
+    check(pushId(push(""""kind":"read","target":"T""""), PushChatMessage.Read) == "T")
+    val typing = pushMessage(push(""""kind":"typing","typing":false""")) as PushChatMessage.Typing
+    check(!typing.v1 && typing.v2 == null)
+    check(PushChatMessage.React(heart.v1).awaitsConfirmation() && PushChatMessage.Message(sent).awaitsConfirmation())
+    check(!PushChatMessage.Read.awaitsConfirmation() && !typing.awaitsConfirmation())
+    for (bad in listOf(
+        """"kind":"react","reaction":"heart"""", """"kind":"react","target":"T"""", """"kind":"react","target":"T","reaction":"sticker"""",
+        """"kind":"react","target":"T","reaction":"emoji"""", """"kind":"react","target":"T","reaction":"emoji","emoji":" """",
+        """"kind":"react","target":"T","reaction":"heart","emoji":"x"""", """"kind":"react","target":"T","reaction":"heart","part":-1""",
+        """"kind":"react","target":"T","reaction":"heart","enable":"no"""", """"kind":"read"""", """"kind":"typing"""",
+        """"kind":"typing","typing":"yes"""")) {
+        check(runCatching { pushMessage(push(bad)) }.exceptionOrNull() is IllegalArgumentException) { bad }
+    }
+    check(runCatching { pushMessage(JSONObject("""{"kind":"read","target":"T","participants":["nobody"]}""")) }
+        .exceptionOrNull() is IllegalArgumentException)
 }

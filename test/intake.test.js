@@ -149,11 +149,14 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   const more = cli('events', '--after', String(cursor), '--chat', chat)
   assert.deepEqual(more.events.map(e => [e.kind, e.data]), [
     ['change_participants', { members: [friend, guest], added: [guest], removed: [neighbor], group_version: 3 }],
-    ['typing', { typing: true, app: app.bundle_id }],
     ['error', { status: 15, reason: 'Invented reason' }],
     ['future_kind', { color: 'lavender' }]
   ])
+  assert.deepEqual(cli('events', '--chat', chat, '--kind', 'typing').events.map(e => [e.kind, e.data]),
+    [['typing', { typing: true, app: app.bundle_id }]])
+  assert.equal(cli('events', '--kind', 'rename_message').events.length, 1)
   const all = cli('events')
+  assert.ok(all.events.every(e => e.kind !== 'typing'))
   assert.equal(all.events.at(-1).chat, 'group:auxiliary')
   assert.equal(cli('events', '--after', String(all.cursor)).cursor, null)
   const chats = cli('chats').chats
@@ -196,7 +199,8 @@ test('journal acks all committed frames, including duplicates and no-op receipts
   assert.equal(state.acked.length, 6)
   assert.deepEqual(state.acked, Object.values(state.delivered))
   assert.deepEqual(ackTokens(), state.acked)
-  assert.equal(cli('events').events.length, 1)
+  assert.equal(cli('events').events.length, 0)
+  assert.deepEqual(cli('events', '--kind', 'typing').events.map(e => e.id), ['typing'])
   assert.equal(cli('status').messages, 2)
   assert.deepEqual(journal(), state)
   assert.deepEqual(ackTokens(), state.acked)
