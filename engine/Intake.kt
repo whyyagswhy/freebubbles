@@ -161,10 +161,10 @@ internal fun pushParticipants(request: JSONObject): List<String> {
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }
 }
 
-internal fun pushMessage(request: JSONObject, participants: List<String> = pushParticipants(request)): PushChatMessage =
-    when (request.opt("kind")) {
+internal fun pushMessage(request: JSONObject, participants: List<String> = pushParticipants(request)): PushChatMessage {
+    require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
+    return when (request.opt("kind")) {
         "message" -> {
-            require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
             require((request.stringOrNull("service") ?: "imessage") == "imessage")
             val array = requireNotNull(request.optJSONArray("parts"))
             val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it))) }
@@ -173,5 +173,35 @@ internal fun pushMessage(request: JSONObject, participants: List<String> = pushP
                 parts, request.stringOrNull("effect"), request.stringOrNull("reply_to"), request.stringOrNull("reply_part"),
                 MessageType.IMessage, request.stringOrNull("subject"), null, null, false, null, null))
         }
+        "react" -> {
+            val part = if (request.isNull("part")) 0uL else
+                requireNotNull((request.opt("part") as? Number)?.toString()?.toULongOrNull())
+            val enable = if (request.isNull("enable")) true else requireNotNull(request.opt("enable") as? Boolean)
+            val emoji = request.stringOrNull("emoji")
+            val reaction = when (request.stringOrNull("reaction")) {
+                "heart" -> Reaction.Heart
+                "like" -> Reaction.Like
+                "dislike" -> Reaction.Dislike
+                "laugh" -> Reaction.Laugh
+                "emphasize" -> Reaction.Emphasize
+                "question" -> Reaction.Question
+                "emoji" -> Reaction.Emoji(requireNotNull(emoji?.takeIf { it.isNotBlank() }))
+                else -> throw IllegalArgumentException("Unsupported reaction")
+            }
+            require(emoji == null || reaction is Reaction.Emoji)
+            PushChatMessage.React(ReactMessage(requireNotNull(request.stringOrNull("target")?.takeIf { it.isNotEmpty() }),
+                part, ReactMessageType.React(reaction, enable), request.stringOrNull("text") ?: "", null))
+        }
+        "read" -> {
+            require(!request.stringOrNull("target").isNullOrEmpty())
+            PushChatMessage.Read
+        }
+        "typing" -> PushChatMessage.Typing(requireNotNull(request.opt("typing") as? Boolean), null)
         else -> throw IllegalArgumentException("Unsupported push kind")
     }
+}
+
+internal fun PushChatMessage.awaitsConfirmation(): Boolean = this is PushChatMessage.Message || this is PushChatMessage.React
+
+internal fun pushId(request: JSONObject, message: PushChatMessage): String =
+    if (message is PushChatMessage.Read) requireNotNull(request.stringOrNull("target")) else java.util.UUID.randomUUID().toString().uppercase()

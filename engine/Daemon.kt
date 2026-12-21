@@ -10,7 +10,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Base64
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -106,8 +105,13 @@ private class Session(
             ?: handles.firstOrNull { it in participants } ?: handles.first()
         val conversation = ConversationData(participants, null, null, null)
         val instance = newMsg(conversation, sender, message).copy(
-            id = UUID.randomUUID().toString().uppercase(),
+            id = pushId(request, message),
             sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = null)
+        if (!message.awaitsConfirmation()) {
+            sendMessage(handle, instance)
+            emit("id" to id, "result" to mapOf("message" to instance.id, "sent" to true))
+            return
+        }
         val confirm = CompletableDeferred<Boolean>()
         confirmations[instance.id] = confirm
         try {
