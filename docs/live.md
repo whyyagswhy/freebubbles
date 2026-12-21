@@ -13,9 +13,9 @@ The CLI is the `freebubbles` command. Install it once per computer with one of t
 | Method | What you get | Upgrade |
 | --- | --- | --- |
 | [Shell installer](#shell-installer) | The latest `main` branch | `freebubbles update` on Linux, or rerun the installer |
-| [npm](#npm) | The numbered release on npm, currently 0.5.1 | `npm install -g --ignore-scripts freebubbles@latest` |
+| [npm](#npm) | The latest numbered release on npm | `npm install -g --ignore-scripts freebubbles@latest` |
 | [Homebrew](#homebrew) | The numbered release in the `whyyagswhy/tap` tap | `brew upgrade freebubbles` |
-| [Release archive](#release-archive) | A fixed, checksummed release from GitHub | Download the next release |
+| [Release archive](#release-archive) | A fixed, checksummed release from GitHub, currently 0.5.2 | Download the next release |
 
 After an npm, Homebrew, or archive upgrade on Linux, run `freebubbles update` to update the installed engine and restart an active receiver. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0`, `brew list --versions freebubbles`, or the `version` field in the `package.json` of a release archive or shell install.
 
@@ -53,19 +53,19 @@ The formula lives in [whyyagswhy/homebrew-tap](https://github.com/whyyagswhy/hom
 
 ### Release archive
 
-Each [GitHub release](https://github.com/whyyagswhy/freebubbles/releases) has a `freebubbles-VERSION.tar.gz` file. The release page lists its SHA-256 checksum. For 0.5.1:
+Each [GitHub release](https://github.com/whyyagswhy/freebubbles/releases) has a `freebubbles-VERSION.tar.gz` file. The release page lists its SHA-256 checksum. For 0.5.2:
 
 ```sh
 folder=$(mktemp -d) && cd "$folder" &&
-curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.1/freebubbles-0.5.1.tar.gz &&
-echo "c032267239bf46b6fa40c659b83a73587d2133c48f13fc49415fd97418df59d9  freebubbles-0.5.1.tar.gz" | shasum -a 256 -c -
+curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.2/freebubbles-0.5.2.tar.gz &&
+echo "b030c582adb1448e551885b24d1cbe8eec683dd9627c4ccb02da0e9d1b070b0c  freebubbles-0.5.2.tar.gz" | shasum -a 256 -c -
 ```
 
 Look for `OK`. On Linux without `shasum`, use `sha256sum -c -` instead. In the same window, unpack it into a permanent folder, install its locked dependencies, and link the command:
 
 ```sh
 mkdir -p ~/.local/opt ~/.local/bin &&
-tar xzf "$folder/freebubbles-0.5.1.tar.gz" -C ~/.local/opt &&
+tar xzf "$folder/freebubbles-0.5.2.tar.gz" -C ~/.local/opt &&
 cd ~/.local/opt/freebubbles &&
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
 ln -sf ~/.local/opt/freebubbles/bin/freebubbles ~/.local/bin/freebubbles &&
