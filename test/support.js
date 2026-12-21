@@ -43,6 +43,7 @@ export function liveFixture(t) {
     delete process.env.FAKE_KEYCHAIN
     delete process.env.FAKE_LOG
     delete process.env.FAKE_MISSING
+    delete process.env.FAKE_SMS
   })
   return home
 }

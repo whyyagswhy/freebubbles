@@ -152,7 +152,7 @@ class Reviewed extends Archive {
   }
 
   queue(request_id, action) {
-    check(!['send', 'direct'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
+    check(!['send', 'direct', 'groupsend'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
     const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
     for (const file of [action, ...action.files ?? []].filter(item => item.digest)) {
       const row = staged.get(file.digest)
@@ -192,6 +192,7 @@ export class Simulator extends Reviewed {
   get mode() { return 'demo' }
 
   propose(kind, { request_id, ...params }) {
+    check(!params.service, 'unsupported_action', 'Use live mode to send SMS.')
     const action = { kind, ...params }
     checkAction(params)
     if (params.chat) action.destination = this.chat(params.chat)
@@ -379,6 +380,19 @@ function receipt(field) {
     WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
 }
 
+function recordSmsConfirm(db, event) {
+  const { ok } = payloads.sms_confirm_sent.parse(event.data)
+  const sent = event.target ? { id: event.target } : db.prepare(`SELECT id FROM messages
+    WHERE sender='me' AND service='sms' AND json_extract(content,'$.sms.sent') IS NULL
+      AND abs(julianday(time) - julianday(?)) <= 10 / 1440.0 ORDER BY seq LIMIT 1`).get(event.time)
+  if (sent) {
+    db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
+      WHERE id=? AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), sent.id)
+    event.target = sent.id
+  }
+  return { ok }
+}
+
 const intake = {
   message: [recordMessage, 'messages'],
   react: [recordReaction, 'messages'],
@@ -389,7 +403,8 @@ const intake = {
   message_read_on_device: [receipt('read')],
   mark_unread: [(db, { id }) => Boolean(db.prepare('UPDATE messages SET read=NULL WHERE id=? AND read IS NOT NULL').run(id).changes)],
   rename_message: [recordRename, 'events'],
-  change_participants: [recordParticipants, 'events']
+  change_participants: [recordParticipants, 'events'],
+  sms_confirm_sent: [recordSmsConfirm, 'events']
 }
 const generic = [(db, event) => event.data, 'events']
 
@@ -398,6 +413,10 @@ function eventJSON(data) {
     return key === 'source' && this.type === 'attachment' ? undefined : value
   })
 }
+
+const handleOf = value => (value.includes('@') ? 'mailto:' : 'tel:') + value.replace(/^(mailto:|tel:)/, '')
+const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destination.id?.startsWith('group:'))
+const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
@@ -426,7 +445,8 @@ export class OpenBubbles extends Reviewed {
       this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
       throw error
     }
-    this.db.prepare("UPDATE proposals SET state='accepted',result=? WHERE id=?").run(JSON.stringify(result), item.id)
+    this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
+      .run(result.sms === 'failed' ? 'failed' : 'accepted', JSON.stringify(result), item.id)
     return this.proposal(item.id)
   }
 
@@ -527,20 +547,34 @@ export class OpenBubbles extends Reviewed {
     throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
 
-  prepare({ kind, chat, address, target, reply_to, ...rest }) {
-    const direct = kind === 'direct'
-    check(direct || ['send', 'reply', 'tapback', 'read', 'typing'].includes(kind), 'unsupported_action',
-      'Live mode supports one-to-one iMessage text, files, replies, tapbacks, read receipts and typing only.')
-    checkAction({ ...rest, reply_to: reply_to ?? (kind === 'reply' ? target : undefined) })
-    const peer = direct ? (address.includes('@') ? 'mailto:' : 'tel:') + address.replace(/^(mailto:|tel:)/, '') : chat
-    const destination = direct ? { members: [peer] } : this.chat(chat)
-    const member = destination.members[0]
-    check(destination.members.length === 1 && member === peer && /^(tel:|mailto:)/.test(peer),
-      'unsupported_action', 'Choose a one-to-one iMessage chat.')
+  prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', ...rest }) {
+    check(['direct', 'send', 'groupsend', 'reply', 'tapback', 'read', 'typing'].includes(kind), 'unsupported_action',
+      'Live mode supports texts, files, replies, tapbacks, read receipts and typing only.')
+    const quoted = kind === 'reply' ? target : reply_to
+    checkAction({ ...rest, reply_to: quoted })
+    const destination = kind === 'direct' ? { members: [handleOf(address)] }
+      : kind === 'groupsend' ? { members: members.map(handleOf).toSorted(), ...(title && { title }) }
+      : this.chat(chat)
+    const peers = destination.members
+    const group = isGroup(kind, destination)
+    check(peers.length && peers.every(peer => /^(tel:|mailto:)/.test(peer)), 'unsupported_action', 'Choose a chat with phone or email recipients.')
+    if (group) {
+      check(['send', 'reply', 'groupsend'].includes(kind), 'unsupported_action', 'Tapbacks, read receipts and typing work only in one-to-one chats.')
+      const guid = kind !== 'groupsend' && groupGuid.test(destination.id.slice(6))
+      check(service === 'sms' ? !guid && !title && peers.length >= 2 : kind === 'groupsend' || guid, 'unsupported_action',
+        service === 'sms' ? 'SMS groups have no name and cannot reuse an iMessage group. Send to its members instead.'
+          : 'This group has no known group ID. Send to its members or use sms.')
+      check(new Set(peers).size === peers.length && !peers.some(peer => this.handles.includes(peer)) &&
+        (kind !== 'groupsend' || peers.length >= 2), 'unsupported_action', 'Choose at least two distinct recipients other than your own addresses.')
+    } else {
+      check(peers.length === 1 && (kind === 'direct' || peers[0] === chat), 'unsupported_action', 'Choose a one-to-one or group chat.')
+    }
+    check(service !== 'sms' || peers.every(peer => peer.startsWith('tel:')), 'unsupported_action', 'SMS needs phone numbers.')
+    check(service !== 'sms' || (!files && !quoted), 'unsupported_action', 'SMS sends plain text only, without files or replies.')
     for (const message of [reply_to, target]) {
       if (message) this.requireMessage(chat, message)
     }
-    const sender = this.handles.includes(member) ? member : this.handles[0]
+    const sender = !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
     const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
     return { account: this.account, sender, destination, ...resolved }
   }
@@ -552,8 +586,8 @@ export class OpenBubbles extends Reviewed {
     return row.id
   }
 
-  async push(address, action, request) {
-    const result = await this.engine.call('push', { ...request, participants: [address], sender: action.sender })
+  async push({ destination, sender }, request) {
+    const result = await this.engine.call('push', { ...request, participants: destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
     return result
   }
@@ -593,16 +627,25 @@ export class OpenBubbles extends Reviewed {
   }
 
   async deliver(action) {
-    const address = action.destination.members[0]
+    const { kind, destination, service = 'imessage' } = action
     const handlers = { tapback: this.react, read: this.markRead, typing: this.type }
-    if (action.kind in handlers) return handlers[action.kind].call(this, action, address)
-    const reply_to = action.kind === 'reply' ? action.target : action.reply_to
-    const reply = reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) }
+    if (kind in handlers) return handlers[kind].call(this, action)
+    const reply_to = kind === 'reply' ? action.target : action.reply_to
+    const request = {
+      kind: 'message', ...(service !== 'imessage' && { service }),
+      ...(reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) })
+    }
+    if (isGroup(kind, destination) && service === 'imessage') {
+      const named = destination.title && destination.title !== destination.members.join(', ')
+      if (named) request.group_name = destination.title
+      if (destination.id) request.group_id = destination.id.slice('group:'.length)
+    }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     try {
       const parts = await this.upload(action.files ?? [], work)
       if (action.text) parts.push({ type: 'text', idx: parts.length, text: action.text })
-      return this.confirmed(await this.push(address, action, { kind: 'message', parts, ...reply }), address)
+      const result = await this.push(action, { ...request, parts })
+      return { ...this.confirmed(action, result), ...(service === 'sms' && { sms: result.sms }) }
     } finally {
       rmSync(work, { recursive: true, force: true })
     }
@@ -613,35 +656,36 @@ export class OpenBubbles extends Reviewed {
     return text === null ? undefined : `0:0:${text.length}`
   }
 
-  confirmed(result, address) {
-    check(result.confirmed === true && this.db.prepare('SELECT 1 FROM messages WHERE id=? AND chat=?').get(result.message, address),
-      'unconfirmed', 'Send not recorded. Check history before retrying.')
-    return { message: result.message, chat: address, confirmed: true }
+  confirmed({ kind, destination }, result) {
+    const row = result.confirmed === true && this.db.prepare('SELECT chat FROM messages WHERE id=?').get(result.message)
+    const expected = destination.id ?? (kind === 'direct' ? destination.members[0] : row?.chat)
+    check(row && row.chat === expected, 'unconfirmed', 'Send not recorded. Check history before retrying.')
+    return { message: result.message, chat: row.chat, confirmed: true }
   }
 
-  async react(action, address) {
+  async react(action) {
     const { text } = this.db.prepare('SELECT text FROM messages WHERE chat=? AND id=?').get(action.chat, action.target)
-    const result = await this.push(address, action, {
+    const result = await this.push(action, {
       kind: 'react', target: action.target, part: action.part ?? 0, enable: !action.remove, text: text ?? '',
       reaction: action.reaction === 'love' ? 'heart' : action.reaction, emoji: action.emoji
     })
-    return this.confirmed(result, address)
+    return this.confirmed(action, result)
   }
 
-  async markRead(action, address) {
-    const result = await this.push(address, action, { kind: 'read', target: action.target })
+  async markRead(action) {
+    const result = await this.push(action, { kind: 'read', target: action.target })
     check(result.sent === true, 'unconfirmed', 'The read receipt was not confirmed.')
     const marked = await this.write(() => this.db.prepare(`UPDATE messages SET read=? WHERE chat=? AND sender<>'me' AND reaction IS NULL
       AND read IS NULL AND (${messageTime},seq) <= (SELECT ${messageTime},seq FROM messages WHERE chat=? AND id=?)`)
       .run(new Date().toISOString(), action.chat, action.chat, action.target).changes)
-    return { chat: address, target: action.target, sent: true, marked }
+    return { chat: action.chat, target: action.target, sent: true, marked }
   }
 
-  async type(action, address) {
+  async type(action) {
     const typing = !action.stop
-    const result = await this.push(address, action, { kind: 'typing', typing })
+    const result = await this.push(action, { kind: 'typing', typing })
     check(result.sent === true, 'unconfirmed', 'The typing indicator was not confirmed.')
-    return { chat: address, typing, sent: true }
+    return { chat: action.chat, typing, sent: true }
   }
 }
 

@@ -390,7 +390,7 @@ test('live MCP reads the shared local store and cannot approve proposals', { tim
   assert.equal((await reader.call('propose_direct')).structuredContent.error.code, 'insufficient_scope')
   const writer = await connect(t, url, token('write'))
   const tools = (await writer.client.listTools()).tools.filter(t => !t.annotations.readOnlyHint)
-  assert.deepEqual(tools.map(t => t.name).sort(), ['propose_direct', 'propose_message', 'propose_read', 'propose_reply', 'propose_tapback', 'propose_typing', 'save_attachment'])
+  assert.deepEqual(tools.map(t => t.name).sort(), ['propose_direct', 'propose_groupsend', 'propose_message', 'propose_read', 'propose_reply', 'propose_tapback', 'propose_typing', 'save_attachment'])
   const item = await writer.call('propose_message', { chat, text: 'pending', request_id: 'mcp-proposal' })
   assert.equal(item.structuredContent.state, 'pending')
   const direct = await writer.call('propose_direct', { address: chat, text: 'pending', request_id: 'mcp-direct' })

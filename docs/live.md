@@ -188,7 +188,7 @@ Use a message ID from `history` as `MESSAGE_ID`. `message` (`get_message` in MCP
 
 `events` (`list_events` in MCP) lists stored events such as edits, retractions, and chat changes. Omit `--chat` for all chats. Typing events are hidden unless you pass `--kind typing`. Start with `--after 0`, then use the last non-null event cursor for the next page. Event cursors and `watch` cursors are separate. `watch` reports message insertions, not changes to existing rows.
 
-## Send one-to-one text
+## Send a text, SMS or group message
 
 Your shell history and process list can expose the recipient and text. To test, use `freebubbles handles` to find your own address. Replace `you@example.com` with that address before you run:
 
@@ -225,11 +225,28 @@ Check `destination` and `text`. To send, type the `id` value exactly, here `7e34
 
 With `--json`, a noninteractive command, or MCP, the message waits for review. Replace `ID` with the request ID in `freebubbles approve ID` or `freebubbles deny ID`. Confirm your decision within five minutes. `accepted` means the engine confirmed the send, not that a recipient read it. If a request stays `sending` or `unknown`, check Messages before you try again.
 
-Group sends and SMS are unavailable in live mode.
+### SMS through your iPhone
+
+Add `--service sms` to `send` to relay a text through an iPhone that is signed in to the same Apple ID with Text Message Forwarding enabled. The iPhone sends it over its carrier. SMS needs phone numbers, a plain text body, and no group name.
+
+```sh
+freebubbles send --address "+15550100001" --service sms --text "Running late"
+```
+
+`result.sms` in the request reports the iPhone's answer: `sent`, `failed` (request state `failed`) or `pending` when no answer arrived within 60 seconds. `get_message` shows it as `sms.sent`. A late answer attaches to your most recent unconfirmed SMS from the previous ten minutes. Check `get_message` before you retry a `pending` text.
+
+### Group messages
+
+```sh
+freebubbles send --member "+15550100001" --member "friend@example.com" --title "Picnic" --text "Hello all"
+freebubbles send --chat "group:CHAT_ID" --text "Hello again"
+```
+
+`--member` needs at least two other addresses, never your own. It makes a new iMessage group each time and reports its chat ID in `result.chat`. Use that ID to send again. An iMessage group chat can be reused only when its chat ID is `group:` followed by a UUID, as for groups seen in live iMessage traffic. A chat imported from history or a text group has no such ID. Add `--service sms` to send an unnamed text group to phone numbers. Reuse it with its `group:` chat ID and `--service sms`. MCP uses `propose_groupsend` with the same fields, and `propose_direct` and `propose_message` take the same `service`.
 
 ## Reply, react, mark read and show typing
 
-Each of these queues the same owner-reviewed request as a text, and works in a one-to-one live chat. Use IDs from `chats` and `history`. Nothing is sent until the owner approves. `accepted` means the engine accepted the send, not that the other person saw it.
+Each of these queues the same owner-reviewed request as a text. Replies work in one-to-one and iMessage group chats. Tapbacks, read receipts and typing work only in one-to-one chats. SMS takes none of them. Use IDs from `chats` and `history`. Nothing is sent until the owner approves. `accepted` means the engine accepted the send, not that the other person saw it.
 
 | Do this | CLI | MCP tool |
 | --- | --- | --- |
@@ -256,7 +273,7 @@ Stage the files first, then review the request in your terminal like any other s
 freebubbles send --chat "CHAT_ID" --file "$HOME/photo.png" --file "$HOME/notes.pdf" --text "Optional caption"
 ```
 
-`--file` repeats up to 10 times. Each file must be an existing regular file up to 25 MiB. You can omit `--text`. The review shows each file's name, size and SHA-256 digest. After approval, freebubbles uploads the bytes to Apple's attachment service and sends them in the same message, so a failed upload sends nothing. An assistant cannot read your disk. Stage first with `freebubbles stage PATH`, then give it the `digest` and a display `name` through `propose_message` or `propose_direct` in the `files` list. Names with `/` or `\` are rejected.
+`--file` works with `--chat`, `--address` or `--member`, but not with `--service sms`. It repeats up to 10 times. Each file must be an existing regular file up to 25 MiB. You can omit `--text`. The review shows each file's name, size and SHA-256 digest. After approval, freebubbles uploads the bytes to Apple's attachment service and sends them in the same message, so a failed upload sends nothing. An assistant cannot read your disk. Stage first with `freebubbles stage PATH`, then give it the `digest` and a display `name` through `propose_message`, `propose_direct` or `propose_groupsend` in the `files` list. Names with `/` or `\` are rejected.
 
 To save an attachment, find its `part` number in `message` or `history` output, then run:
 

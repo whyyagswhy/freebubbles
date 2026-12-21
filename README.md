@@ -6,7 +6,7 @@ Send and receive iMessages on Linux after one visit to a Mac.
 
 [Try the demo](#try-it-without-an-account) · [Get the code on a Mac](#get-the-code-on-a-mac) · [Connect on Linux](#connect-on-linux) · [Windows (experimental)](#on-windows-experimental) · [Get help](#troubleshooting)
 
-You use freebubbles in a **terminal**, a window where you type commands instead of clicking buttons. You can search chats, save received attachments, and send one-to-one texts, files, replies, tapbacks, read receipts, and typing indicators. You can't send group messages or SMS.
+You use freebubbles in a **terminal**, a window where you type commands instead of clicking buttons. You can search chats, save received attachments, and send texts, files and replies to one person or a group, including SMS relayed through your paired iPhone. One-to-one chats also take tapbacks, read receipts, and typing indicators.
 
 **How it works:** freebubbles is a terminal app and assistant connector for the messaging engine from [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app). A Mac lends its hardware identity once. After that, your Linux computer signs in to iMessage by itself and the Mac can stay off.
 
@@ -119,7 +119,7 @@ You're done with the Mac. To remove freebubbles from it, follow [Remove freebubb
 
    Your new conversation should appear. An empty list before the first message is normal if you skipped the import.
 
-Next: [Send a text](docs/live.md#send-one-to-one-text) · [Search and read chats](docs/live.md#keep-receiving-messages) · [Update freebubbles](docs/live.md#update-the-cli-and-engine)
+Next: [Send a text](docs/live.md#send-a-text-sms-or-group-message) · [Search and read chats](docs/live.md#keep-receiving-messages) · [Update freebubbles](docs/live.md#update-the-cli-and-engine)
 
 <a id="on-windows"></a>
 
