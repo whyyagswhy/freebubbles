@@ -4,7 +4,8 @@ import { Worker } from 'node:worker_threads'
 import { basename, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, check, directory, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { append, check, directory, effects, frame, handles, indexSearchChunk, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, place, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, sessionPath } from './engine.js'
 import { z } from 'zod'
@@ -16,7 +17,31 @@ function decode(row) {
 const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
   m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
+const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
+const recentRows = 3000
+const sendLimitMs = 120000
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
+
+function containing(query) {
+  const needle = query.toLowerCase()
+  return text => text !== null && text.toLowerCase().includes(needle)
+}
+
+function caseForms(letter) {
+  const upper = letter.toUpperCase()
+  return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase()].map(form => [...form][0]))]
+}
+
+function searchCandidates(query) {
+  const letters = [...query]
+  if (letters.length < 3) {
+    const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
+    return [prefixes.map(() => 'SELECT DISTINCT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION '),
+      ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'])]
+  }
+  const grams = new Set(letters.slice(2).map((_, i) => `"${letters.slice(i, i + 3).join('').replaceAll('"', '""')}"`))
+  return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...grams].join(' AND ')]
+}
 
 export class Archive {
   get mode() { return 'offline' }
@@ -36,15 +61,55 @@ export class Archive {
     }
   }
 
-  listChats({ limit, offset }) {
-    const rows = this.db.prepare(`WITH page AS MATERIALIZED (
-      SELECT c.*, (SELECT max(seq) FROM messages WHERE chat=c.id) last_seq
-      FROM chats c ORDER BY last_seq DESC, c.id LIMIT ? OFFSET ?
-    )
-    SELECT page.*, (SELECT count(*) FROM messages WHERE chat=page.id) messages,
-      (SELECT service FROM messages WHERE chat=page.id AND service IS NOT NULL ORDER BY seq DESC LIMIT 1) service
-    FROM page ORDER BY last_seq DESC, id`).all(limit, offset)
-    return { chats: rows.map(c => ({ ...c, members: JSON.parse(c.members) })) }
+  listChats({ query, unread, limit, offset }) {
+    const countUnread = this.unreadCounter()
+    const chosen = this.matchingChats(query, unread && countUnread)
+    const page = (chosen ? this.orderChats(chosen) : this.latestChats(offset + limit) ?? this.orderChats())
+      .slice(offset, offset + limit)
+    const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
+    return { chats: page.map(({ id, seq }) => ({
+      ...this.chat(id), last: seq === null ? null : decode(message.get(seq)), unread: countUnread(id)
+    })) }
+  }
+
+  matchingChats(query, countUnread) {
+    if (!query && !countUnread) return
+    let chats = this.db.prepare(`SELECT * FROM chats ${countUnread ? `WHERE id IN (SELECT chat FROM messages WHERE ${unreadRow})` : ''}`).all()
+    if (countUnread) chats = chats.filter(({ id }) => countUnread(id))
+    if (query) {
+      const matches = containing(query)
+      const people = new Set(this.db.prepare('SELECT handle, name FROM contacts').all()
+        .filter(({ handle, name }) => matches(name) || matches(handle)).map(({ handle }) => handle))
+      chats = chats.filter(({ title, members }) => matches(title) ||
+        JSON.parse(members).some(member => people.has(member) || matches(member)))
+    }
+    return chats.map(({ id }) => id)
+  }
+
+  latestChats(count) {
+    const found = new Map()
+    const rows = this.db.prepare(`SELECT chat id, seq, reaction FROM messages ${newestFirst} LIMIT ?`).all(recentRows)
+    for (const { id, seq, reaction } of rows) {
+      if (reaction === null && !found.has(id)) found.set(id, { id, seq })
+      if (found.size === count) return [...found.values()]
+    }
+  }
+
+  orderChats(ids) {
+    return this.db.prepare(`SELECT c.id, m.seq FROM ${ids ? 'json_each(?) j JOIN chats c ON c.id=j.value' : 'chats c'}
+      LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE chat=c.id AND reaction IS NULL ${newestFirst} LIMIT 1)
+      ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []))
+  }
+
+  unreadCounter() {
+    const lastSeen = this.db.prepare(`SELECT ${messageTime} instant, seq FROM messages
+      WHERE chat=? AND (sender='me' OR read IS NOT NULL OR content IS NULL) ${newestFirst} LIMIT 1`)
+    const newer = this.db.prepare(`SELECT count(*) unread FROM messages WHERE chat=? AND ${unreadRow}
+      AND (${messageTime}, seq) > (?,?)`)
+    return chat => {
+      const seen = lastSeen.get(chat)
+      return newer.get(chat, seen?.instant ?? '', seen?.seq ?? 0).unread
+    }
   }
 
   listContacts({ query, limit, offset }) {
@@ -59,37 +124,62 @@ export class Archive {
     return { ...row, members: JSON.parse(row.members) }
   }
 
-  messages({ chat, query, limit, before, after }) {
+  messages({ query, limit, from, ...filter }) {
+    const { where, args, order } = this.filterMessages({ ...filter, from: query ? undefined : from })
+    const rows = query
+      ? this.search(query, from, limit, where, args, order, filter.after === undefined)
+      : this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ${order} LIMIT ?`).all(...args, limit)
+    return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
+  }
+
+  filterMessages({ chat, from, since, until, before, after }) {
     const conditions = []
     const args = []
+    const add = (condition, ...values) => { conditions.push(condition); args.push(...values) }
+    const instant = time => this.db.prepare(`SELECT ${messageTime} instant FROM (SELECT ? time)`).get(time).instant
     if (chat) {
       this.chat(chat)
-      conditions.push('m.chat=?')
-      args.push(chat)
+      add('m.chat=?', chat)
     }
-    if (query) {
-      conditions.push('instr(lower(m.text),lower(?))')
-      args.push(query)
-    }
+    if (from) add('m.sender IN (SELECT value FROM json_each(?))', JSON.stringify(from))
+    if (since !== undefined) add(`${messageTime} >= ?`, instant(since))
+    if (until !== undefined) add(`${messageTime} < ?`, instant(until))
     if (before !== undefined) {
       const row = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(before)
-      if (row) {
-        conditions.push(`(${messageTime},seq) < (?,?)`)
-        args.push(row.instant)
-      } else {
-        conditions.push('m.seq<?')
+      if (row) add(`(${messageTime},seq) < (?,?)`, row.instant, before)
+      else add('m.seq<?', before)
+    }
+    if (after !== undefined) add('m.seq>?', after)
+    return { args, where: conditions.length ? 'WHERE ' + conditions.join(' AND ') : '',
+      order: after === undefined ? newestFirst : 'ORDER BY seq ASC' }
+  }
+
+  search(query, from, limit, where, args, order, indexed) {
+    const matches = containing(query)
+    const pick = rows => {
+      const found = []
+      let scanned = 0
+      for (const { seq, sender, text } of rows) {
+        scanned++
+        if ((!from || from.includes(sender)) && matches(text) && found.push(seq) === limit) break
       }
-      args.push(before)
+      return { found, scanned }
     }
-    if (after !== undefined) {
-      conditions.push('m.seq>?')
-      args.push(after)
+    const broad = from && [...query].length < 3
+    const window = indexed && !broad && !searchBacklog(this.db) ? recentRows : -1
+    const sentBy = '(? OR m.sender IN (SELECT value FROM json_each(?)))'
+    const senders = active => [active ? 0 : 1, JSON.stringify(from ?? [])]
+    const recent = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m
+      ${where ? `${where} AND` : 'WHERE'} ${sentBy} ${order} LIMIT ?`).iterate(...args, ...senders(from && window < 0), window))
+    let { found } = recent
+    if (found.length < limit && recent.scanned === window) {
+      const [candidates, ...terms] = searchCandidates(query)
+      ;({ found } = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM (${candidates}) s CROSS JOIN messages m ON m.seq=s.hit
+          AND ${sentBy}
+        ${where} ${order}`).iterate(...terms, ...senders(from), ...args)))
     }
-    const order = after === undefined ? `${messageTime} DESC, seq DESC` : 'seq ASC'
-    const rows = this.db.prepare(`SELECT ${messageFields} ${fromMessages}
-      ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''}
-      ORDER BY ${order} LIMIT ?`).all(...args, limit)
-    return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
+    const row = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
+    return found.map(seq => row.get(seq))
   }
 
   message({ chat, target }) {
@@ -107,7 +197,8 @@ export class Archive {
     }
     const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
       .all(target).map(decodeEvent)
-    return { ...decode(fields), ...JSON.parse(content), reactions: [...active.values()], events }
+    const { imported, ...details } = JSON.parse(content) ?? {}
+    return { ...decode(fields), ...details, reactions: [...active.values()], events }
   }
 
   events({ chat, kind, after, limit }) {
@@ -118,8 +209,49 @@ export class Archive {
     return { events: rows.map(decodeEvent), cursor: rows.at(-1)?.seq ?? null }
   }
 
+  get arrived() { return 'TRUE' }
+
+  arrivals({ chat, after, limit }) {
+    const { last } = this.db.prepare('SELECT coalesce(max(seq),0) last FROM messages').get()
+    const rows = this.db.prepare(`SELECT ${messageFields} ${fromMessages}
+      WHERE m.seq>? AND m.seq<=? ${chat ? 'AND m.chat=?' : ''} AND ${this.arrived}
+        AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=m.id)
+        AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
+          AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
+      ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(decode)
+    return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : Math.max(after, last) }
+  }
+
+  async waitForMessages({ chat, after, timeout = 30000, signal, limit = 100 }) {
+    if (chat) this.chat(chat)
+    after ??= this.db.prepare('SELECT coalesce(max(seq),0) last FROM messages').get().last
+    const deadline = performance.now() + timeout
+    for (;;) {
+      signal?.throwIfAborted()
+      const change = this.engine?.failure ? undefined : this.engine?.nextChange()
+      const { messages, cursor } = this.arrivals({ chat, after, limit })
+      const remaining = deadline - performance.now()
+      if (messages.length || remaining <= 0) return { messages, cursor }
+      after = cursor
+      await changeOrTimeout(change, Math.min(remaining, change ? 2 ** 31 - 1 : 1000), signal)
+    }
+  }
+
   propose() {
     check(false, 'read_only', 'This archive is read-only.')
+  }
+}
+
+async function changeOrTimeout(change, ms, signal) {
+  const done = new AbortController()
+  const timer = sleep(ms, undefined, { signal: signal ? AbortSignal.any([signal, done.signal]) : done.signal })
+  try {
+    await Promise.race([timer, ...(change ? [change] : [])])
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw error
+  } finally {
+    done.abort()
   }
 }
 
@@ -298,7 +430,7 @@ function insertMessage(db, { id, sender, time }, chat, body) {
 }
 
 function recordMessage(db, event, chat) {
-  if (event.legacy) return insertMessage(db, event, chat, payloads.legacy.parse(event.data))
+  if (event.legacy) return insertMessage(db, event, chat, { ...payloads.legacy.parse(event.data), content: {} })
   const { reply_to, service, parts: received, effect, ...details } = payloads.message.parse(event.data)
   const parts = received.map((part, idx) => ({ ...part, idx: part.idx ?? idx }))
   const content = Object.fromEntries(Object.entries({
@@ -423,6 +555,7 @@ export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
   get fileLimit() { return sendLimit }
+  get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
   engine = new Engine()
 
   propose(kind, { request_id, ...params }) {
@@ -469,6 +602,15 @@ export class OpenBubbles extends Reviewed {
     ready.resolve(true)
     await this.engine.received
     if (this.engine.failure) throw this.engine.failure
+    if (this.engine.child) this.indexSearch().catch(() => {})
+  }
+
+  async indexSearch() {
+    while (!this.engine.failure && searchBacklog(this.db)) {
+      const start = performance.now()
+      await this.write(() => indexSearchChunk(this.db))
+      await sleep(performance.now() - start)
+    }
   }
 
   write(change) {

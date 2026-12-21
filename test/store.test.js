@@ -61,12 +61,13 @@ for (const [command, args] of [['history', {}], ['watch', { after: 1 }]]) {
   })
 }
 
-test('chat pagination counts the selected page and keeps empty chats in ID order', t => {
+test('chat pagination previews the selected page, newest message first, and keeps empty chats in ID order', t => {
   const store = archive(t)
-  const { plan, result } = explain(t, store, () => store.listChats({ limit: 3, offset: 1 }))
-  assert.deepEqual(result.chats.map(c => [c.id, c.messages, c.last_seq]), [['a', 1, 2], ['b', 0, null], ['z', 0, null]])
-  assert.doesNotMatch(plan, /LEFT-JOIN|SCAN messages/)
-  assert.match(plan, /SEARCH .* USING COVERING INDEX .*chat=\?/)
+  const { chats } = store.listChats({ limit: 3, offset: 1 })
+  assert.deepEqual(chats.map(c => [c.id, c.last?.seq ?? null]), [['c', 1], ['b', null], ['z', null]])
+  const { plan } = explain(t, store, () => store.orderChats())
+  assert.doesNotMatch(plan, /SCAN messages/)
+  assert.match(plan, /SEARCH .* USING .*INDEX .*chat=\?/)
 })
 
 test('status uses a fast count for each table and a sequence lookup', t => {

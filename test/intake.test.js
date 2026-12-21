@@ -163,7 +163,7 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   assert.equal(chats.length, 2)
   const group = chats.find(c => c.id === chat)
   assert.equal(group.title, 'Picnic plans')
-  assert.equal(group.service, 'imessage')
+  assert.equal(group.last.service, 'imessage')
   assert.deepEqual(group.members, [friend, guest])
   const history = cli('history', '--chat', chat)
   assert.equal(history.messages.find(m => m.id === 'emoji-remove').reaction, '-🍐')

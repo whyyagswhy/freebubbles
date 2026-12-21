@@ -25,7 +25,8 @@ function formatMessage(m, includeChat = false) {
 
 function formatChat(c) {
   const label = c.title === c.id ? clean(c.id) : `${clean(c.title)}  (${clean(c.id)})`
-  return `${label}  ${c.messages} ${c.messages === 1 ? 'message' : 'messages'}`
+  const last = c.last ? `  ${clean(c.last.time)}  ${clean(c.last.text ?? '[no text]').slice(0, 80)}` : ''
+  return `${label}${c.unread ? `  ${c.unread} unread` : ''}${last}`
 }
 
 export function formatOutput(command, result) {
