@@ -18,8 +18,7 @@ function live(t) {
 }
 
 function message(id, sender = 'peer') {
-  const frame = { event: 'message', id, sender, members: ['peer'], time: new Date().toISOString(),
-    service: 'imessage', parts: [{ type: 'text', idx: 0, text: '' }] }
+  const frame = { event: 'message', id, sender, members: ['peer'], time: new Date().toISOString(), text: '' }
   return JSON.stringify(frame) + '\n'
 }
 

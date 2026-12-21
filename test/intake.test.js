@@ -260,6 +260,26 @@ test('frame order controls edits, retractions, reaction removal and the final ch
   assert.deepEqual(ackTokens(), Object.values(journal().delivered))
 })
 
+test('frames that omit optional engine fields are still recorded and acknowledged', t => {
+  script(t, [
+    message('loose', 1, [{ type: 'text', text: 'Hi ' }, { type: 'mention', handle: neighbor, text: 'Neighbor' }]),
+    frame('edit', 'loose-edit', 2, { target: 'loose', part: 0, parts: [{ type: 'text', text: 'Hello ' }] }),
+    frame('react', 'bare-emoji', 3, { target: 'loose', reaction: 'emoji', enable: true }),
+    frame('message', 'plain', 4, { text: 'Plain text' }),
+    frame('rename_message', 'unnamed', 5, { name: '' })
+  ])
+  const status = setup()
+  assert.equal(status.messages, 4)
+  assert.equal(status.skipped_events, undefined)
+  const loose = detail('loose')
+  assert.equal(loose.text, 'Hello Neighbor')
+  assert.deepEqual(loose.parts.map(part => part.idx), [0, 1])
+  assert.deepEqual(loose.reactions.map(({ reaction, part }) => [reaction, part]), [['emoji', 0]])
+  assert.equal(detail('plain').text, 'Plain text')
+  assert.equal(cli('chat', '--chat', chat).title, `${friend}, ${neighbor}`)
+  assert.deepEqual(journal().pending, [])
+})
+
 test('read tools validate IDs and cursor, and get_message also works in demo and offline', t => {
   const home = script(t, [])
   assert.ok(setup().connected)
