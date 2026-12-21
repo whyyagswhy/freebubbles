@@ -120,7 +120,9 @@ test('MCP save_attachment needs write access, stays inside the downloads folder 
   mkdirSync(outside)
   symlinkSync(outside, join(home, 'downloads/link'))
   assert.equal((await writer.call('save_attachment', { ...args, out: 'link/map.png' })).structuredContent.error.code, 'unsafe_path')
+  assert.equal((await writer.call('save_attachment', { ...args, out: 'link/new/map.png' })).structuredContent.error.code, 'unsafe_path')
   assert.deepEqual(readdirSync(outside), [])
+  assert.equal((await writer.call('save_attachment', { ...args, out: '..photos/map.png' })).structuredContent.path, '..photos/map.png')
 })
 
 test('send --file stages, uploads by token, pushes attachment parts and the sent files can be saved', async t => {
