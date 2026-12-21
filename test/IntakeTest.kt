@@ -129,6 +129,11 @@ fun main() {
     val onlyFile = JSONObject(withFile.toString()).apply { getJSONArray("parts").remove(1) }
     check(pushMessage(onlyFile, pushParticipants(onlyFile)) { uploaded } is PushChatMessage.Message)
     check(runCatching { pushMessage(withFile) }.exceptionOrNull() is IllegalArgumentException)
+    val uploads = Uploads()
+    val abandoned = (1..200).map { uploads.hold(uploaded) }
+    val fresh = (1..10).map { uploads.hold(uploaded) }
+    check(abandoned.count { uploads.take(it) != null } == 54)
+    check(fresh.all { uploads.take(it) == uploaded } && fresh.all { uploads.take(it) == null })
     val roundTrip = mmcsFromJson(JSONObject(
         """{"signature":"AQI=","object":"one","url":"https://example.invalid/one","key":"Aw==","size":5}"""))
     check(roundTrip.signature.contentEquals(byteArrayOf(1, 2)) && roundTrip.key.contentEquals(byteArrayOf(3)) && roundTrip.size == 5uL)

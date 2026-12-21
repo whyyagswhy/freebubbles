@@ -10,7 +10,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
 import java.util.Base64
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -64,7 +63,7 @@ private class Session(
 ) : MessageReceiver {
     val keychain = Keychain(handle, state)
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-    private val uploads = ConcurrentHashMap<String, MessageAttachment>()
+    private val uploads = Uploads()
     @Volatile private var smsRelay: SmsRelay? = null
 
     override fun onMessage(id: String, event: PushEvent) {
@@ -141,16 +140,20 @@ private class Session(
     suspend fun upload(id: Long, request: JSONObject) {
         val path = requireNotNull(request.stringOrNull("path"))
         val file = File(path)
-        require(file.isAbsolute && file.isFile && uploads.size < 16)
+        require(file.isAbsolute && file.isFile)
         val attachment = try {
             uploadMmcsAttachment(handle, path, requireNotNull(request.stringOrNull("mime")),
                 requireNotNull(request.stringOrNull("uti")), requireNotNull(request.stringOrNull("name")), NoProgress)
         } catch (_: Throwable) {
             return emit("id" to id, "error" to "upload_failed")
         }
-        val token = UUID.randomUUID().toString()
-        uploads[token] = attachment
-        emit("id" to id, "result" to mapOf("upload" to token, "size" to file.length()))
+        emit("id" to id, "result" to mapOf("upload" to uploads.hold(attachment), "size" to file.length()))
+    }
+
+    fun releaseUploads(id: Long, request: JSONObject) {
+        val tokens = requireNotNull(request.optJSONArray("uploads"))
+        val released = (0 until tokens.length()).count { uploads.take(requireNotNull(tokens.opt(it) as? String)) != null }
+        emit("id" to id, "result" to mapOf("released" to released))
     }
 
     suspend fun push(id: Long, request: JSONObject) {
@@ -160,7 +163,7 @@ private class Session(
         require(request.isNull("sender") || requestedSender is String)
         val sender = handles.firstOrNull { it == requestedSender }
             ?: handles.firstOrNull { it in participants } ?: handles.first()
-        val message = pushMessage(request, participants, sender, uploads::remove)
+        val message = pushMessage(request, participants, sender, uploads::take)
         val conversation = pushConversation(request, participants, handles, sender)
         val instance = newMsg(conversation, sender, message).copy(
             id = pushId(request, message),
@@ -467,10 +470,14 @@ private suspend fun serve(state: String) {
                         emit("id" to id, "error" to "invalid_request")
                     }
                 }
-                "download", "upload" -> {
+                "download", "upload", "release-uploads" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     try {
-                        if (request.getString("method") == "download") s.download(id, request) else s.upload(id, request)
+                        when (request.getString("method")) {
+                            "download" -> s.download(id, request)
+                            "upload" -> s.upload(id, request)
+                            else -> s.releaseUploads(id, request)
+                        }
                     } catch (_: IllegalArgumentException) {
                         emit("id" to id, "error" to "invalid_request")
                     }

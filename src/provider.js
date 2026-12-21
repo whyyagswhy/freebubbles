@@ -621,8 +621,7 @@ export class OpenBubbles extends Reviewed {
     }
   }
 
-  async upload(files, work) {
-    const parts = []
+  async upload(files, work, parts) {
     for (const [idx, { digest, name }] of files.entries()) {
       const staged = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
       check(staged, 'unknown_file', 'The owner must stage this file in the same mode first.')
@@ -632,7 +631,11 @@ export class OpenBubbles extends Reviewed {
       check(typeof upload === 'string', 'upload_failed', 'The file could not be uploaded. Nothing was sent. Check the network and try again.')
       parts.push({ type: 'attachment', idx, upload })
     }
-    return parts
+  }
+
+  async releaseUploads(parts) {
+    const uploads = parts.flatMap(part => part.upload ?? [])
+    if (uploads.length) await this.engine.call('release-uploads', { uploads }).catch(() => {})
   }
 
   async deliver(action) {
@@ -650,11 +653,15 @@ export class OpenBubbles extends Reviewed {
       if (destination.id) request.group_id = destination.id.slice('group:'.length)
     }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
+    const parts = []
     try {
-      const parts = await this.upload(action.files ?? [], work)
+      await this.upload(action.files ?? [], work, parts)
       if (action.text) parts.push({ type: 'text', idx: parts.length, text: action.text })
       const result = await this.push(action, { ...request, parts })
       return { ...this.confirmed(action, result), ...(service === 'sms' && { sms: result.sms }) }
+    } catch (error) {
+      await this.releaseUploads(parts)
+      throw error
     } finally {
       rmSync(work, { recursive: true, force: true })
     }

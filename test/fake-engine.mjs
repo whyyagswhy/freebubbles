@@ -151,7 +151,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     else emit({ id, error: 'invalid_request' })
   } else if (method === 'upload') {
     const { path, name, mime, uti } = request
-    if (process.env.FAKE_FAILURE === 'upload_failed') {
+    if (process.env.FAKE_FAILURE === 'upload_failed' || name === process.env.FAKE_MISSING) {
       emit({ id, error: 'upload_failed' })
       continue
     }
@@ -165,6 +165,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const token = crypto.randomUUID()
     uploads.set(token, { name, mime, uti, size: bytes.length })
     emit({ id, result: { upload: token, size: bytes.length } })
+  } else if (method === 'release-uploads') {
+    emit({ id, result: { released: request.uploads.filter(token => uploads.delete(token)).length } })
   } else if (method === 'download') {
     const { source, path, limit } = request
     if (process.env.FAKE_FAILURE === 'download_failed') {
