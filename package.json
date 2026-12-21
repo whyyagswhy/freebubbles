@@ -1,6 +1,6 @@
 {
   "name": "freebubbles",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Send and receive iMessages on Linux after a one-time Mac step, or search archives from a terminal or MCP client.",
   "homepage": "https://github.com/whyyagswhy/freebubbles#readme",
   "bugs": { "url": "https://github.com/whyyagswhy/freebubbles/issues" },

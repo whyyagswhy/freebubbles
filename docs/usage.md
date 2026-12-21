@@ -1,6 +1,6 @@
 # Read an archive or try the simulator
 
-For live iMessage, [get the code on a Mac](../README.md#get-the-code-on-a-mac) and [connect on Linux](../README.md#connect-on-linux). For a practice chat, [try the demo](../README.md#try-it-without-an-account). For an archive, [install freebubbles](../README.md#install-freebubbles) first. Always pass `--mode offline` so a signed-in account stays separate. Keep the same account and data directory in each terminal. `--json` emits one JSON object per result. A failed command exits nonzero with `error.code` and `error.message`.
+For live iMessage, [get the code on a Mac](../README.md#get-the-code-on-a-mac) and [connect on Linux](../README.md#connect-on-linux). For a practice chat, [try the demo](../README.md#try-it-without-an-account). For an archive, [install freebubbles](../README.md#install-freebubbles) first. Always pass `--mode offline` so a signed-in account stays separate. Keep the same account and data directory in each terminal. The terminal shows readable rows for common queries. Use `--json` in scripts for one JSON object per result. A failed command exits nonzero with `error.code` and `error.message`.
 
 [Import a file](#import-a-private-archive) · [Find messages](#find-messages) · [Practice a reply](#review-a-simulated-action) · [Connect MCP](connect.md)
 
@@ -46,7 +46,7 @@ Get permission to store and read the export first. The owner account can read ev
 
 Choose one input. Set `export_path` in the terminal to the trusted file on Linux.
 
-- For an existing newline-delimited [imsg history export](https://github.com/openclaw/imsg/blob/main/docs/json.md), use `freebubbles --mode offline import-imsg "$export_path"`. Use history output, not a JSON array or a watch stream. Each row needs the message and chat GUIDs, participants, sender, direction, timestamp and text. This path can preserve text that imsg recovered from an attributed body.
+- For an existing newline-delimited [imsg history export](https://github.com/openclaw/imsg/blob/main/docs/json.md), use `freebubbles --mode offline import-imsg "$export_path"`. Use history output, not a JSON array or a watch stream. Each row needs the message and chat GUIDs, participants, sender, direction, timestamp and text. Each line can contain up to 4 MiB. The import stages one row at a time and saves the whole export together. Leave room for a temporary copy on disk.
 - For a trusted, consistent, standalone SQLite copy of Messages `chat.db`, use `freebubbles --mode offline import-db "$export_path"`. Do not use a running database or a partial copy. The importer reads common `chat`, `handle`, `message` and join tables without modifying the copy. File names and raw association codes are metadata. The importer does not read attachment paths or file contents. Other schema versions may fail.
 - For freebubbles JSON, use `freebubbles --mode offline import "$export_path"`. Use the shape below. The example shows invented data, not your archive. Give messages unique IDs, include each referenced chat and supply ISO timestamps with a time zone.
 
@@ -76,9 +76,9 @@ freebubbles --mode offline history --chat "$chat_id" --limit 20
 freebubbles --mode offline search --query map --chat "$chat_id" --json
 ```
 
-Set `chat_id` to an ID from `chats`. History and search return the newest **insertions** first. Use `--before N` with the returned cursor for older rows. Search matches a literal substring, ignoring ASCII case. Page through chats or contacts with `--offset N`. Results are limited to 100 rows per page.
+Set `chat_id` to an ID from `chats`. History and search show the newest **message times** first, even after importing older messages. Ties use the latest insertion first. Undated rows appear last. Pass the returned cursor unchanged as `--before N` for older rows. Search matches a literal substring, ignoring ASCII case. Page through chats or contacts with `--offset N`. Results are limited to 100 rows per page.
 
-Run `freebubbles --mode offline watch --after 0 --json` for an ascending page. For a continuing stream, set `cursor` to the latest sequence number from `status`:
+Run `freebubbles --mode offline watch --after 0 --json` for an ascending page in insertion order. An import can add older messages at new positions. A blank `--after` is an error. For a continuing stream, set `cursor` to the latest sequence number from `status`:
 
 ```sh
 freebubbles --mode offline --json watch --after "$cursor" --follow
@@ -118,4 +118,4 @@ Set `sample_file` to a disposable regular file up to 4 MiB. Staging copies the b
 
 ## Retention
 
-There is no automatic purge of messages, staged files or proposal history. Stop the service before moving a store. Keep personal exports and client files outside the source tree. Treat any process with access to the owner account as trusted. A terminal prompt is not a security boundary against code running as that account.
+There is no automatic purge of messages, staged files or proposal history. Stop the service and all other freebubbles processes before moving a store. On supported local disks, SQLite uses a write-ahead log. A copy of `store.sqlite` alone can miss committed data. Use SQLite’s backup command or copy the entire stopped store. Keep personal exports and client files outside the source tree. Treat any process with access to the owner account as trusted. A terminal prompt is not a security boundary against code running as that account.

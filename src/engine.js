@@ -6,6 +6,8 @@ import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
+import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
 
@@ -63,7 +65,7 @@ function validateState(path, { allowEmpty = false } = {}) {
 export async function install(path, { allowEmpty = false } = {}) {
   const state = validateState(path, { allowEmpty })
   check(!configured() || sessionPath() === state, 'session_changed',
-    'Use a separate FREEBUBBLES_HOME for a different OpenBubbles session.')
+    'For another account, choose both a separate FREEBUBBLES_HOME and a different setup --state directory.')
   const dest = installation()
   const jar = join(dest, 'daemon.jar')
   const refresh = !runtimeReady(dest)
@@ -85,19 +87,106 @@ export function saveSession(state) {
   renameSync(tmp, config())
 }
 
+function receiverSocket() {
+  const store = realpathSync(directory('openbubbles'))
+  const name = `fb-${createHash('sha256').update(store).digest('base64url').slice(0, 24)}.sock`
+  const runtime = `/run/user/${process.getuid()}`
+  const path = join(runtime, name)
+  if (Buffer.byteLength(path) < 104) {
+    const info = lstatSync(runtime, { throwIfNoEntry: false })
+    if (info?.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077)) return path
+  }
+  const dir = `/tmp/freebubbles-${process.getuid()}`
+  try {
+    mkdirSync(dir, { mode: 0o700 })
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err
+  }
+  const info = lstatSync(dir)
+  check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077),
+    'unsafe_directory', 'The receiver needs a private runtime directory owned by you.')
+  return join(dir, name)
+}
+
+function openBacklog() {
+  const db = new DatabaseSync('')
+  try {
+    db.exec(`PRAGMA page_size=4096; PRAGMA max_page_count=16384; PRAGMA cache_size=-1024;
+      CREATE TABLE backlog (seq INTEGER PRIMARY KEY, line TEXT)`)
+    const put = db.prepare('INSERT INTO backlog VALUES (?, ?)')
+    const take = db.prepare('DELETE FROM backlog WHERE seq=? RETURNING line')
+    return { db, put, take }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+class MessageQueue {
+  memory = []
+  accepted = 0
+  completed = 0
+  checkpoints = new Map()
+
+  get busy() { return this.completed < this.accepted }
+
+  get received() {
+    if (!this.busy) return Promise.resolve()
+    if (!this.checkpoints.has(this.accepted)) this.checkpoints.set(this.accepted, Promise.withResolvers())
+    return this.checkpoints.get(this.accepted).promise
+  }
+
+  push(frame, line) {
+    if (!this.spill && this.accepted - this.completed < 128) {
+      this.memory.push(frame)
+    } else {
+      this.spill ??= openBacklog()
+      this.spill.put.run(this.accepted + 1, line)
+    }
+    this.accepted++
+  }
+
+  async drain(receive, engine) {
+    while (this.busy && !engine.failure) {
+      const seq = this.completed + 1
+      try {
+        const event = this.memory.shift() ?? JSON.parse(this.spill.take.get(seq).line)
+        await receive(event)
+      } catch {
+        if (!engine.failure) engine.skipEvent()
+      }
+      this.completed = seq
+      this.checkpoints.get(seq)?.resolve()
+      this.checkpoints.delete(seq)
+      if (this.busy && seq % 32 === 0) await yieldTurn()
+    }
+    this.spill?.db.close()
+    this.spill = undefined
+    this.memory.length = 0
+    this.completed = this.accepted
+    for (const checkpoint of this.checkpoints.values()) checkpoint.resolve()
+    this.checkpoints.clear()
+  }
+}
+
 export class Engine {
   closed = Promise.withResolvers()
   pending = new Map()
   peers = new Set()
+  messages = new MessageQueue()
+  skipped = 0
   serial = 0
-  socket = join(directory('openbubbles'), 'engine.sock')
+
+  get received() { return this.messages.received }
 
   async start(state, receive, { allowEmpty = false } = {}) {
-    this.receive = receive
     if (this.child && this.child.exitCode === null) return
     const path = validateState(state, { allowEmpty })
-    if (existsSync(this.socket)) {
-      const peer = createConnection(this.socket)
+    this.socket = receiverSocket()
+    const previous = join(dataPath('openbubbles'), 'engine.sock')
+    for (const endpoint of [this.socket, previous]) {
+      if (Buffer.byteLength(endpoint) >= 104 || !existsSync(endpoint)) continue
+      const peer = createConnection(endpoint)
       try {
         await once(peer, 'connect')
         this.attach(peer, peer, receive)
@@ -124,31 +213,50 @@ export class Engine {
     this.attach(child.stdout, child.stdin, receive)
   }
 
-  attach(input, output, receive) {
+  async attach(input, output, receive) {
     this.output = output
     output.on('error', () => this.close())
     input.on('error', () => this.close())
     const lines = createInterface({ input })
-    lines.on('error', () => this.close())
-    lines.on('close', () => this.close())
-    lines.on('line', line => {
-      try {
-        const frame = JSON.parse(line)
-        if (frame.event === 'message') {
-          this.receive?.(frame)
-          return this.notifyChange()
+    try {
+      for await (const line of lines) {
+        if (this.failure) return
+        let frame
+        try {
+          frame = JSON.parse(line)
+        } catch {
+          return this.close(problem('invalid_response'))
         }
-        if (frame.event === 'change') return this.wake()
-        if (frame.event === 'send_confirm') return
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
+        if (frame.event === 'message') {
+          const busy = this.messages.busy
+          try {
+            this.messages.push(frame, line)
+          } catch {
+            this.skipEvent()
+            continue
+          }
+          if (!busy) this.messages.drain(receive, this)
+          continue
+        }
+        if (frame.event === 'change') { this.wake(); continue }
+        if (frame.event === 'send_confirm') continue
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
         const pending = this.pending.get(frame.id)
-        if (!pending) return
+        if (!pending) continue
         if (frame.error) pending.reject(problem(frame.error))
+        else if (pending.method === 'send') this.received.then(() => pending.resolve(frame.result))
         else pending.resolve(frame.result)
-      } catch {
-        this.close(problem('invalid_response'))
       }
-    })
+    } catch {
+      return this.close()
+    }
+    this.close()
+  }
+
+  skipEvent() {
+    this.skipped++
+    process.emitWarning('Could not save a message. Check freebubbles doctor and available disk space.')
   }
 
   nextChange() {
@@ -173,13 +281,21 @@ export class Engine {
     if (this.pending.size) throw problem('engine_busy')
     const id = ++this.serial
     const pending = Promise.withResolvers()
+    pending.method = method
     this.pending.set(id, pending)
-    const timeout = setTimeout(() => this.close(problem(method === 'send' ? 'unconfirmed' : 'engine_closed')),
-      ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method) ? 300000 : 60000)
+    const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method)
+    const timeout = setTimeout(() => {
+      const error = problem(method === 'send' ? 'unconfirmed' : 'engine_closed')
+      if (this.messages.busy) pending.reject(error)
+      else this.close(error)
+    }, slow ? 300000 : 60000)
     try {
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise
-      if (method === 'status') this.notifications = result?.notifications
+      if (method === 'status') {
+        this.notifications = result?.notifications
+        if (this.notifications) this.skipped = result.skipped_events ?? 0
+      }
       return result
     } finally {
       this.pending.delete(id)
@@ -213,7 +329,7 @@ export class Engine {
           const { method, address, text, token } = request
           if (this.failure) throw this.failure
           const result = method === 'status' || method === 'handles'
-            ? { connected: true, handles, ...(method === 'status' && { notifications: true }) }
+            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped }) }
             : await this.call(method, { address, text, token })
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {

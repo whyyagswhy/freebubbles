@@ -13,11 +13,11 @@ The CLI is the `freebubbles` command. Install it once per computer with one of t
 | Method | What you get | Upgrade |
 | --- | --- | --- |
 | [Shell installer](#shell-installer) | The latest `main` branch | `freebubbles update` on Linux, or rerun the installer |
-| [npm](#npm) | The numbered release on npm, currently 0.5.0 | `npm install -g --ignore-scripts freebubbles@latest` |
+| [npm](#npm) | The numbered release on npm, currently 0.5.1 | `npm install -g --ignore-scripts freebubbles@latest` |
 | [Homebrew](#homebrew) | The numbered release in the `whyyagswhy/tap` tap | `brew upgrade freebubbles` |
 | [Release archive](#release-archive) | A fixed, checksummed release from GitHub | Download the next release |
 
-After an npm, Homebrew, or archive upgrade, run `freebubbles update` on Linux to refresh the engine. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0`, `brew list --versions freebubbles`, or the `version` field in the `package.json` of a release archive or shell install.
+After an npm, Homebrew, or archive upgrade on Linux, run `freebubbles update` to update the installed engine and restart an active receiver. Check the installed version with `freebubbles --version`. Version 0.5.0 predates that option. On 0.5.0, use `npm list -g freebubbles --depth=0`, `brew list --versions freebubbles`, or the `version` field in the `package.json` of a release archive or shell install.
 
 ### Shell installer
 
@@ -53,30 +53,32 @@ The formula lives in [whyyagswhy/homebrew-tap](https://github.com/whyyagswhy/hom
 
 ### Release archive
 
-Each [GitHub release](https://github.com/whyyagswhy/freebubbles/releases) has a `freebubbles-VERSION.tar.gz` file. The release page lists its SHA-256 checksum. For 0.5.0:
+Each [GitHub release](https://github.com/whyyagswhy/freebubbles/releases) has a `freebubbles-VERSION.tar.gz` file. The release page lists its SHA-256 checksum. For 0.5.1:
 
 ```sh
 folder=$(mktemp -d) && cd "$folder" &&
-curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz &&
-echo "60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb  freebubbles-0.5.0.tar.gz" | shasum -a 256 -c -
+curl -fsSLO https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.1/freebubbles-0.5.1.tar.gz &&
+echo "c032267239bf46b6fa40c659b83a73587d2133c48f13fc49415fd97418df59d9  freebubbles-0.5.1.tar.gz" | shasum -a 256 -c -
 ```
 
 Look for `OK`. On Linux without `shasum`, use `sha256sum -c -` instead. In the same window, unpack it into a permanent folder, install its locked dependencies, and link the command:
 
 ```sh
 mkdir -p ~/.local/opt ~/.local/bin &&
-tar xzf "$folder/freebubbles-0.5.0.tar.gz" -C ~/.local/opt &&
+tar xzf "$folder/freebubbles-0.5.1.tar.gz" -C ~/.local/opt &&
 cd ~/.local/opt/freebubbles &&
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
 ln -sf ~/.local/opt/freebubbles/bin/freebubbles ~/.local/bin/freebubbles &&
 freebubbles --help
 ```
 
-If `freebubbles` isn't found, add `~/.local/bin` to your `PATH`. To remove an archive install, run `rm -rf ~/.local/opt/freebubbles ~/.local/bin/freebubbles`.
+If `freebubbles` isn't found, add `~/.local/bin` to your `PATH`. To remove an archive install, [check the link and extracted files first](../README.md#sign-out-and-remove-everything).
 
 ## Update the CLI and engine
 
-`freebubbles update` downloads and verifies the pinned engine again on Linux. If you used the shell installer, it also refreshes the CLI from the tracked branch, `main` by default. It does not change your session or message store. Restart any foreground `serve` or `watch` commands after an update.
+If you used the shell installer, `freebubbles update` fetches the CLI from your tracked branch (`main` by default). On Linux, it also updates an installed engine. A matching runtime stays in place when only the adapter changes. A new runtime version or missing components can require a full download. An archive-only update does not install the engine.
+
+The update keeps your session and message store. It preserves the receiver's saved settings when updating its executable. Restart any foreground `serve` or `watch` commands after an update.
 
 The shell installer supports an optional daily update check on Linux with systemd. Run `freebubbles update --auto` to enable it, or `freebubbles update --no-auto` to remove the timer. The check needs GitHub access from the user service. It skips the download if the installed revision already matches the tracked branch. No automatic checks run by default.
 
@@ -86,7 +88,7 @@ Setup checks for a saved account in the selected state directory. The default is
 
 ### Get an activation code on a Mac
 
-`freebubbles setup --hardware-only` reads this Mac's hardware details and prints the activation code. On a Mac without a saved account, `freebubbles setup` prints the same code first. Paste the code into `freebubbles setup` on one Linux machine.
+`freebubbles setup --hardware-only` reads this Mac's hardware details and prints the activation code. On a Mac without a saved account, plain `freebubbles setup` prints instructions to run `freebubbles setup --hardware-only` rather than exporting the code automatically. Paste the code into `freebubbles setup` on one Linux machine.
 
 The reader is freebubbles' own code in `src/mac-hardware.mjs`. It runs on the Mac and makes no network requests. No third-party program is downloaded or bundled for it. It needs:
 
@@ -125,9 +127,17 @@ freebubbles service install
 freebubbles service status
 ```
 
-This installs and starts a systemd **user** service. It receives messages without publishing an MCP endpoint. It discards watch output so message text stays out of the journal. To start it at boot without logging in, review `loginctl enable-linger "$USER"` with your administrator. That setting affects all your user services. `freebubbles service uninstall` removes the receiver without deleting messages. Disable automatic updates separately.
+This starts a systemd **user** service. It receives messages without publishing an MCP endpoint. It discards watch output so message text stays out of the journal. The unit saves `FREEBUBBLES_HOME`, `FREEBUBBLES_ENGINE`, and `XDG_CONFIG_HOME` if set. Run `freebubbles service install` again after changing those paths or the executable. A changed unit restarts an active receiver. Reconnect foreground commands that shared it.
 
-Without a systemd user manager, including some WSL2 installations, leave `freebubbles watch --follow` or `freebubbles serve` running instead. Other terminals share its connection. Short commands open the engine only while they run. If the terminal that owns the connection stops, restart any other long-running command that was using it.
+To start at boot without logging in, review `loginctl enable-linger "$USER"` with your administrator. That setting affects all your user services. `freebubbles service uninstall` removes the receiver without deleting messages. Disable automatic updates separately.
+
+Without a systemd user manager, leave `freebubbles watch --follow` or `freebubbles serve` running instead. If that terminal closes, restart any commands sharing its connection.
+
+`chats`, `chat`, `history`, `search`, `contacts`, and `watch` without `--follow` show what's already stored. They work without starting the engine. **Without a receiver, the store may be out of date.** Use `status` to check the live connection. Use `watch --follow` to receive new messages.
+
+The receiver retries busy writes in order. While storage is busy, it holds up to 128 messages in memory and queues overflow in a temporary SQLite database up to 64 MiB. If the queue fills or a message is invalid, the receiver skips that message and keeps running. `status --json` reports `skipped_events` for the current receiver.
+
+Let imports finish before restarting or updating. A restart resets the counter and discards any messages still waiting to reach the store.
 
 | Task | Command |
 | --- | --- |
@@ -137,7 +147,7 @@ Without a systemd user manager, including some WSL2 installations, leave `freebu
 | Find a contact | `freebubbles contacts --query "NAME"` |
 | Resume watching after a saved position | `freebubbles watch --after NUMBER --follow` |
 
-Replace `CHAT_ID` with an exact ID from `chats` and `NAME` with the name to find. For `NUMBER`, use the last `cursor` value you received. Without `--after`, `watch --follow` waits for the next message. Messages appear in insertion order, newest first for history and oldest first for watch. An import appends older messages as new rows, so watch can return them too.
+Replace `CHAT_ID` with an exact ID from `chats` and `NAME` with the name to find. For `NUMBER`, use the last `cursor` value you received. Without `--after`, `watch --follow` waits for the next message. `history` and `search` return messages ordered by message timestamp (newest first), even after a later history import. `watch` follows the local store's ascending insertion sequence (`seq`), oldest first, so a later import appends older messages with new sequence numbers that `watch` can still emit.
 
 ## Send one-to-one text
 
@@ -180,6 +190,14 @@ Group sends, files, replies, and reactions are unavailable in live mode.
 
 ## Protect local data
 
-The default session is in `~/.freebubbles/state`. The unencrypted message database and MCP credentials live under `~/.local/share/freebubbles`, or `FREEBUBBLES_HOME` if set. Keep both folders on a private, encrypted disk and out of shared backups. To sign out and delete them, see [Sign out and remove everything](../README.md#sign-out-and-remove-everything). Use a separate `FREEBUBBLES_HOME` if the session or its registered addresses change.
+The messaging session defaults to `~/.freebubbles/state`. The unencrypted message store and MCP credentials are under `~/.local/share/freebubbles` or `FREEBUBBLES_HOME`. Use private, encrypted local storage. Keep both out of shared backups.
+
+On recognized local filesystems with SQLite 3.51.3 or newer, readers can keep working during imports. Older Node builds, including 24.13.0, can bundle SQLite versions affected by the [WAL reset bug](https://sqlite.org/wal.html#the_wal_reset_bug). New stores on those builds keep the rollback journal. Readers can then wait for a writer or time out. Use a current Node release on every process sharing a store.
+
+**A new `FREEBUBBLES_HOME` is not a new session.** Without saved settings or an explicit `--state`, setup uses the default state directory, even if it already contains another account. For a different account, select both a separate `FREEBUBBLES_HOME` and a different private `--state` directory before importing.
+
+An address change keeps your history when at least one registered address still matches. On the first live connection after upgrading from 0.5.1, connect with the previous set of addresses. Older stores recorded only a fingerprint of the whole set. If no match can be verified, `session_changed` prevents mixing accounts. You can still read stored messages. Restore the previous addresses before reconnecting.
+
+See [Sign out and remove everything](../README.md#sign-out-and-remove-everything) before removing local data.
 
 Live MCP stays on loopback. For [remote access](connect.md#connect-to-live-messages-over-https), set both `--mode live` and `--origin` on a separate server behind an HTTPS proxy. Omitting the explicit mode still returns `local_only` after setup. The receiver service never starts a tunnel or an MCP listener.

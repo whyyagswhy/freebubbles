@@ -111,9 +111,10 @@ export function accessSummary(details) {
     service: 'freebubbles', origin, resource: `${origin}/mcp`, client, callback, mode,
     data: mode === 'live' ? 'Live iMessage, including stored history, new messages and imported contacts.' :
       mode === 'demo' ? 'Synthetic demo store only. No live iMessage.' : 'Entire offline archive, including imported personal data. No live iMessage.',
-    permissions: !write ? 'Read all chats, messages and contacts. No writes.' :
+    permissions: (!write ? 'Read all chats, messages and contacts. No writes.' :
       mode === 'live' ? 'Read all chats, messages and contacts. Propose real texts. Each send needs separate terminal approval.' :
-        'Read all chats, messages and contacts. Propose simulated changes for separate owner approval.',
+        'Read all chats, messages and contacts. Propose simulated changes for separate owner approval.') +
+      (mode === 'offline' ? '' : ' Look up request status by ID, not draft contents.'),
     scopes, renewable_days
   }
 }

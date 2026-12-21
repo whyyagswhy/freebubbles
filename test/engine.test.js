@@ -211,7 +211,8 @@ test('a matching cloud message identifies a legacy group without merging groups 
   const result = cli('setup', '--history')
   assert.equal(result.imported_messages, 1)
   assert.equal(result.chats, 3)
-  assert.deepEqual(cli('history', '--chat', 'group:team').messages.map(m => m.id), ['older', 'live', 'second'])
+  assert.deepEqual(cli('history', '--chat', 'group:team').messages.map(m => m.id), ['live', 'second', 'older'])
+  assert.deepEqual(cli('watch', '--chat', 'group:team', '--after', '0').messages.map(m => m.id), ['second', 'live', 'older'])
   assert.deepEqual(cli('history', '--chat', 'group:another').messages.map(m => m.id), ['unrelated'])
 })
 

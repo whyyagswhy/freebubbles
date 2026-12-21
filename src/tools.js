@@ -30,13 +30,13 @@ export const tools = [
     { limit, offset }, (p, args) => p.listChats(args)),
   read('contacts', 'list_contacts', 'Find contacts by name or handle. Omit query to list all pages.',
     { query: query.default(''), limit, offset }, (p, args) => p.listContacts(args)),
-  read('history', 'get_history', 'Read one chat newest insertion first. Pass cursor as before for older rows.',
+  read('history', 'get_history', 'Read one chat by message time, newest first. Pass cursor as before for older rows.',
     { chat, before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
   read('search', 'search_messages', 'Search plain text, optionally in one chat. Page backwards with before.',
     { query, chat: chat.optional(), before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
   read('watch', 'list_changes', 'Poll for insertions after a sequence number. Keep the previous cursor on an empty page.',
     { after: z.int().nonnegative(), chat: chat.optional(), limit }, (p, args) => p.messages(args)),
-  { ...read('request', 'get_request', 'Inspect one request, its exact action and review state.',
+  { ...read('request', 'get_request', 'Check a known request ID for review state and expiry. No draft contents.',
     { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
   { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
     { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
@@ -60,10 +60,35 @@ export async function invoke(provider, tool, input) {
   return { mode: provider.mode, ...await tool.call(provider, tool.schema.parse(input)) }
 }
 
+const hints = {
+  limit: 'limit must be a whole number from 1 to 100.',
+  offset: 'offset must be a whole number 0 or greater.',
+  before: 'before must be a positive whole number.',
+  after: 'after must be a whole number 0 or greater.',
+  chat: 'chat must be a non-empty chat ID (up to 512 characters).',
+  target: 'target must be a non-empty message ID (up to 512 characters).',
+  query: 'query must be non-empty text (1 to 512 characters).',
+  text: 'text must be non-empty message text (1 to 4096 characters).',
+  address: 'address must be an email or international phone number starting with +.',
+  request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
+  title: 'title must be non-empty text (up to 512 characters).',
+  members: 'members must list 2 to 32 distinct non-empty handles.',
+  digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
+  name: 'name must be a non-empty file name without / or \\.',
+  reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, or question.'
+}
+
+function describeIssue(issue) {
+  const field = issue.path[0]
+  if (Object.hasOwn(hints, field)) return hints[field]
+  if (issue.code === 'unrecognized_keys') return 'Unexpected option or field. Check the command with --help.'
+  return 'Check the input format and required fields. See freebubbles --help.'
+}
+
 export function failure(error) {
   if (error instanceof Problem) return { code: error.code, message: error.message }
   if (error instanceof z.ZodError) {
-    return { code: 'invalid_input', message: `Check ${error.issues[0].path.join('.') || 'input'} against the schema.` }
+    return { code: 'invalid_input', message: describeIssue(error.issues[0]) }
   }
   if (error.code === 'EADDRINUSE') return { code: 'port_in_use', message: 'Choose a free loopback port.' }
   return { code: 'operation_failed', message: 'Check file permissions, input format and available space.' }

@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { on } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import { basename } from 'node:path'
 import { readFileSync, statSync } from 'node:fs'
-import { append, check, openDatabase, transaction } from './data.js'
+import { append, check, handles, incoming, memberGroup, messageTime, openDatabase, Problem, retryBusy, transaction } from './data.js'
 import { configured, Engine, sessionPath } from './engine.js'
 import { z } from 'zod'
 
@@ -22,15 +24,18 @@ export class Archive {
     return {
       live: false, writable: this.writable,
       ...this.db.prepare(`SELECT (SELECT count(*) FROM chats) chats,
-        (SELECT count(*) FROM contacts) contacts, count(*) messages,
-        coalesce(max(seq),0) cursor FROM messages`).get()
+        (SELECT count(*) FROM contacts) contacts, (SELECT count(*) FROM messages) messages,
+        (SELECT coalesce(max(seq),0) FROM messages) cursor`).get()
     }
   }
 
   listChats({ limit, offset }) {
-    const rows = this.db.prepare(`SELECT c.*, max(m.seq) last_seq, count(m.seq) messages
-      FROM chats c LEFT JOIN messages m ON c.id=m.chat GROUP BY c.id
-      ORDER BY last_seq DESC, c.id LIMIT ? OFFSET ?`).all(limit, offset)
+    const rows = this.db.prepare(`WITH page AS MATERIALIZED (
+      SELECT c.*, (SELECT max(seq) FROM messages WHERE chat=c.id) last_seq
+      FROM chats c ORDER BY last_seq DESC, c.id LIMIT ? OFFSET ?
+    )
+    SELECT page.*, (SELECT count(*) FROM messages WHERE chat=page.id) messages
+    FROM page ORDER BY last_seq DESC, id`).all(limit, offset)
     return { chats: rows.map(c => ({ ...c, members: JSON.parse(c.members) })) }
   }
 
@@ -46,14 +51,37 @@ export class Archive {
     return { ...row, members: JSON.parse(row.members) }
   }
 
-  messages({ chat = null, query = '', limit, before = Number.MAX_SAFE_INTEGER, after }) {
-    if (chat) this.chat(chat)
-    const order = after === undefined ? 'DESC' : 'ASC'
+  messages({ chat, query, limit, before, after }) {
+    const conditions = []
+    const args = []
+    if (chat) {
+      this.chat(chat)
+      conditions.push('m.chat=?')
+      args.push(chat)
+    }
+    if (query) {
+      conditions.push('instr(lower(m.text),lower(?))')
+      args.push(query)
+    }
+    if (before !== undefined) {
+      const row = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(before)
+      if (row) {
+        conditions.push(`(${messageTime},seq) < (?,?)`)
+        args.push(row.instant)
+      } else {
+        conditions.push('m.seq<?')
+      }
+      args.push(before)
+    }
+    if (after !== undefined) {
+      conditions.push('m.seq>?')
+      args.push(after)
+    }
+    const order = after === undefined ? `${messageTime} DESC, seq DESC` : 'seq ASC'
     const rows = this.db.prepare(`SELECT m.*, c.name contact FROM messages m
       LEFT JOIN contacts c ON c.handle=m.sender
-      WHERE (? IS NULL OR chat=?) AND seq<? AND seq>?
-      AND (?='' OR instr(lower(text),lower(?)))
-      ORDER BY seq ${order} LIMIT ?`).all(chat, chat, before, after ?? 0, query, query, limit)
+      ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''}
+      ORDER BY ${order} LIMIT ?`).all(...args, limit)
     return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
   }
 
@@ -144,43 +172,25 @@ export class Simulator extends Reviewed {
   }
 }
 
-const handles = z.array(z.string().min(1)).min(1)
-const incoming = z.object({
-  id: z.string().min(1), members: handles, sender: z.string().min(1),
-  title: z.string().nullish(), conversation: z.string().nullish(), isGroup: z.boolean().optional(),
-  time: z.iso.datetime(), text: z.string()
-})
-const cloudChat = z.object({
-  id: z.string().min(1), keys: handles, members: handles, title: z.string().nullish()
-})
-const cloudMessage = incoming.pick({ id: true, sender: true, time: true, text: true })
-  .extend({ chat: z.string().min(1), direct: z.string().regex(/^(tel:|mailto:).+/).optional() })
-
-async function* historyPages(engine, method, item) {
-  const page = z.object({ items: z.array(item), next: z.string().min(1).nullable() })
-  let token
-  do {
-    const { items, next } = page.parse(await engine.call(method, { token }))
-    check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
-    yield items
-    token = next
-  } while (token)
-}
-
-const memberGroup = members => 'group:' + createHash('sha256').update(members).digest('hex')
-
-function reconcileGroups(db) {
-  const groups = db.prepare(`SELECT DISTINCT c.id, c.members FROM history h
-    JOIN messages m ON m.id=h.id JOIN chats c ON c.id=m.chat
-    WHERE h.chat LIKE 'group:%' AND h.chat<>m.chat`).all()
-  const move = db.prepare(`UPDATE messages AS m SET chat=h.chat FROM history h
-    WHERE m.chat=? AND m.id=h.id AND h.chat LIKE 'group:%'`)
-  const prune = db.prepare('DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=?)')
-  for (const { id, members } of groups) {
-    if (id.startsWith('group:') && id !== memberGroup(members)) continue
-    move.run(id)
-    prune.run(id, id)
-  }
+function bindAccount(db, registered) {
+  const hash = value => createHash('sha256').update(value).digest('hex')
+  const account = hash(JSON.stringify(registered.toSorted()))
+  const aliases = registered.map(hash)
+  db.exec(`CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, account TEXT);
+    CREATE TABLE IF NOT EXISTS session_aliases (alias TEXT PRIMARY KEY)`)
+  const current = db.prepare('SELECT account FROM session WHERE id=1')
+  const known = db.prepare('SELECT 1 FROM session_aliases WHERE alias=?')
+  if (current.get()?.account === account && known.get(aliases[0])) return account
+  return transaction(db, () => {
+    const previous = current.get()
+    check(!previous || previous.account === account || aliases.some(alias => known.get(alias)),
+      'session_changed', 'No matching account aliases. Restore the previous aliases for this store. For another account, use a separate FREEBUBBLES_HOME and setup --state directory.')
+    db.prepare('INSERT OR REPLACE INTO session VALUES (1, ?)').run(account)
+    db.exec('DELETE FROM session_aliases')
+    const add = db.prepare('INSERT OR IGNORE INTO session_aliases VALUES (?)')
+    for (const alias of aliases) add.run(alias)
+    return account
+  })
 }
 
 export class OpenBubbles extends Reviewed {
@@ -214,25 +224,40 @@ export class OpenBubbles extends Reviewed {
   }
 
   async connect(state = sessionPath(), enroll) {
-    const queue = []
-    await this.engine.start(state, event => this.account ? this.record(event) : queue.push(event), { allowEmpty: Boolean(enroll) })
-    if (enroll) await enroll(this.engine)
-    const status = await this.engine.call('status')
-    check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
-    this.handles = handles.parse(status.handles)
-    const account = createHash('sha256').update(JSON.stringify(this.handles.toSorted())).digest('hex')
-    this.db.exec('CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, account TEXT)')
-    this.db.prepare('INSERT OR IGNORE INTO session VALUES (1, ?)').run(account)
-    check(this.db.prepare('SELECT account FROM session WHERE id=1').get().account === account,
-      'session_changed', 'The registered handles changed. Use a separate FREEBUBBLES_HOME for a new session.')
-    this.account = account
-    for (const event of queue) this.record(event)
+    const ready = Promise.withResolvers()
+    try {
+      await this.engine.start(state, async event => {
+        if (await ready.promise) await this.receive(event)
+      }, { allowEmpty: Boolean(enroll) })
+      if (enroll) await enroll(this.engine)
+      const status = await this.engine.call('status')
+      check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
+      this.handles = handles.parse(status.handles)
+      this.account = await this.write(() => bindAccount(this.db, this.handles))
+    } catch (error) {
+      ready.resolve(false)
+      throw error
+    }
+    ready.resolve(true)
+    await this.engine.received
+    if (this.engine.failure) throw this.engine.failure
+  }
+
+  write(change) {
+    return retryBusy(this.db, () => {
+      if (this.engine.failure) throw this.engine.failure
+      return change()
+    })
+  }
+
+  async receive(event) {
+    if (await this.write(() => this.record(event))) this.engine.notifyChange()
   }
 
   record(event) {
     const { id, members, sender, title, time, text, conversation, isGroup } = incoming.parse(event)
     const group = conversation ? `group:${conversation.toLowerCase()}` : null
-    transaction(this.db, () => {
+    return transaction(this.db, () => {
       if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)) return
       const known = group && this.db.prepare('SELECT title FROM chats WHERE id=?').get(group)
       const chat = isGroup || members.length > 1 || title?.trim() || known
@@ -244,12 +269,14 @@ export class OpenBubbles extends Reviewed {
       })
       const put = this.db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
       for (const member of members) put.run(member, member)
+      return true
     })
   }
 
   status() {
     if (this.engine.failure) throw this.engine.failure
-    return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles }
+    return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles,
+      ...(this.engine.skipped && { skipped_events: this.engine.skipped }) }
   }
 
   async syncContacts() {
@@ -266,43 +293,21 @@ export class OpenBubbles extends Reviewed {
   }
 
   async syncHistory() {
-    const chats = new Map()
-    const aliases = new Map()
-    for await (const page of historyPages(this.engine, 'history-chats', cloudChat)) {
-      for (const chat of page) {
-        if (!chats.has(chat.id)) chats.set(chat.id, chat)
-        for (const key of chat.keys) aliases.set(key, chat.id)
-      }
-    }
-    const db = this.db
-    db.exec('CREATE TEMP TABLE history (id TEXT PRIMARY KEY, chat TEXT, sender TEXT, time TEXT, text TEXT)')
+    const worker = new Worker(new URL('./history.js', import.meta.url), { workerData: this.db.location() })
     try {
-      const stage = db.prepare('INSERT OR IGNORE INTO history VALUES (?,?,?,?,?)')
-      for await (const page of historyPages(this.engine, 'history-messages', cloudMessage)) {
-        for (const message of page) {
-          const chat = aliases.get(message.chat) ?? message.direct
-          if (chat && !chats.has(chat)) chats.set(chat, { id: chat, members: [chat] })
-          if (chat) stage.run(message.id, chat, message.sender, new Date(message.time).toISOString(), message.text)
+      for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
+        if (!request.method) {
+          if (request.imported_messages) this.engine.notifyChange()
+          return request
         }
+        worker.postMessage(await this.engine.call(request.method, { token: request.token }))
       }
-      const imported = transaction(db, () => {
-        const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
-        const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
-        let imported_chats = 0
-        for (const { id, title, members } of chats.values()) {
-          imported_chats += put.run(id, title || members.join(', '), JSON.stringify(members)).changes
-          for (const member of members) contact.run(member, member)
-        }
-        reconcileGroups(db)
-        const result = db.prepare(`INSERT OR IGNORE INTO messages (id,chat,sender,time,text,files)
-          SELECT id,chat,sender,time,text,'[]' FROM history ORDER BY time,id`).run()
-        return { imported_chats, imported_messages: result.changes }
-      })
-      if (imported.imported_messages) this.engine.notifyChange()
-      return imported
+    } catch (error) {
+      if (error instanceof Problem) throw error
     } finally {
-      db.exec('DROP TABLE temp.history')
+      await worker.terminate()
     }
+    throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
 
   prepare({ kind, chat, address }) {
