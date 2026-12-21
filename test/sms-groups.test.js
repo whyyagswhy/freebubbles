@@ -58,7 +58,7 @@ test('an SMS to one number is relayed to the iPhone and the true outcome is reco
   assert.equal(row.sender, 'me')
   assert.deepEqual(row.sms, { is_phone: false, using_number: me, sent: true })
   assert.deepEqual(row.events.map(({ kind, data }) => [kind, data]), [['sms_confirm_sent', { ok: true }]])
-  assert.equal(cli('chats').chats.find(chat => chat.id === neighbor).service, 'sms')
+  assert.equal(cli('chats').chats.find(chat => chat.id === neighbor).last.service, 'sms')
   assert.equal(acks().length, 2)
 })
 

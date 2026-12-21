@@ -150,7 +150,21 @@ export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
   ELSE '' END`
 
 const indexes = `CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, seq);
-  CREATE INDEX IF NOT EXISTS by_chat_time ON messages(chat, ${messageTime}, seq)`
+  CREATE INDEX IF NOT EXISTS by_chat_time ON messages(chat, ${messageTime}, seq);
+  CREATE INDEX IF NOT EXISTS by_time ON messages(${messageTime}, seq, chat, reaction);
+  CREATE INDEX IF NOT EXISTS row_count ON messages(1)`
+
+const searchTriggers = `
+  CREATE TRIGGER IF NOT EXISTS search_insert AFTER INSERT ON messages WHEN new.text IS NOT NULL BEGIN
+    INSERT INTO message_search(rowid, text) VALUES (new.seq, new.text || char(1,1));
+  END;
+  CREATE TRIGGER IF NOT EXISTS search_update AFTER UPDATE OF text ON messages WHEN new.text IS NOT old.text BEGIN
+    DELETE FROM message_search WHERE rowid=old.seq;
+    INSERT INTO message_search(rowid, text) SELECT new.seq, new.text || char(1,1) WHERE new.text IS NOT NULL;
+  END;
+  CREATE TRIGGER IF NOT EXISTS search_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid=old.seq;
+  END`
 
 const messageExtras = ['service', 'content', 'edited', 'unsent', 'delivered', 'read']
 const messageColumns = ['seq', 'id', 'chat', 'sender', 'time', 'text', 'reply_to', 'files', 'reaction', ...messageExtras].join(',')
@@ -182,7 +196,41 @@ function preserveChatLinks(db) {
     ${messageTable('offline')};
     INSERT INTO messages (${messageColumns}) SELECT ${messageColumns} FROM old_messages;
     DROP TABLE old_messages;
-    ${indexes}`)
+    ${indexes};
+    ${unreadIndex};
+    ${searchTriggers}`)
+}
+
+export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
+const unreadIndex = `CREATE INDEX IF NOT EXISTS unread ON messages(chat) WHERE ${unreadRow}`
+
+function prepareSearch(db) {
+  const ready = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='search_backlog'")
+  if (ready.get()) return
+  transaction(db, () => {
+    if (ready.get()) return
+    db.exec(`CREATE VIRTUAL TABLE message_search USING fts5(
+        text, content='', contentless_delete=1, detail=none, tokenize='trigram');
+      CREATE VIRTUAL TABLE message_terms USING fts5vocab(message_search, instance);
+      ${searchTriggers};
+      CREATE TABLE search_backlog (id INTEGER PRIMARY KEY CHECK (id=1), last INTEGER);
+      INSERT INTO search_backlog SELECT 1, coalesce(max(seq),0) FROM messages`)
+  })
+}
+
+export const searchBacklog = db => db.prepare('SELECT last FROM search_backlog').get().last
+
+export function indexSearchChunk(db, rows = 2000) {
+  return transaction(db, () => {
+    const last = searchBacklog(db)
+    const first = db.prepare(`SELECT min(seq) first FROM
+      (SELECT seq FROM messages WHERE seq<=? ORDER BY seq DESC LIMIT ?)`).get(last, rows).first ?? 0
+    db.prepare(`INSERT OR REPLACE INTO message_search(rowid, text) SELECT seq, text || char(1,1) FROM messages
+      WHERE seq BETWEEN ? AND ? AND text IS NOT NULL ORDER BY seq`).run(first, last)
+    const next = Math.max(first - 1, 0)
+    db.prepare('UPDATE search_backlog SET last=?').run(next)
+    return next > 0
+  })
 }
 
 function canUseWal(path) {
@@ -200,11 +248,11 @@ export function openDatabase(mode) {
   const db = new DatabaseSync(path, { timeout: 5000 })
   if (canUseWal(path)) db.exec('PRAGMA journal_mode=WAL')
   db.exec(`
+    PRAGMA busy_timeout = 60000;
     PRAGMA trusted_schema = OFF;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
     ${messageTable(mode)};
-    ${indexes};
     CREATE TABLE IF NOT EXISTS events (
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE, kind TEXT NOT NULL, chat TEXT,
       sender TEXT, time TEXT, target TEXT, data TEXT
@@ -219,20 +267,29 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, action TEXT, expires INTEGER, state TEXT, result TEXT
     );
+    CREATE INDEX IF NOT EXISTS sent_messages ON proposals(json_extract(result,'$.message'));
+    CREATE TABLE IF NOT EXISTS on_message (
+      id INTEGER PRIMARY KEY CHECK (id=1), command TEXT, cwd TEXT, path TEXT, cursor INTEGER,
+      last_run TEXT, last_error TEXT
+    );
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
     CREATE TABLE IF NOT EXISTS consents (
       id TEXT PRIMARY KEY, details TEXT, expires INTEGER, allowed INTEGER DEFAULT 0
     );
   `)
   migrateMessages(db)
+  db.exec(`${indexes}; ${unreadIndex}`)
+  prepareSearch(db)
+  db.exec('PRAGMA busy_timeout = 5000')
+  if (mode !== 'openbubbles') while (searchBacklog(db)) indexSearchChunk(db)
   if (mode === 'demo') {
     transaction(db, () => {
       if (db.prepare('SELECT 1 FROM chats LIMIT 1').get()) return
       append(db, {
         chats: [{ id: 'picnic', title: 'Synthetic picnic', members: ['sam', 'jo'] }],
         messages: [
-          { id: 'm1', chat: 'picnic', sender: 'sam', time: '2026-01-01T12:00:00Z', text: 'Bring pears?' },
-          { id: 'm2', chat: 'picnic', sender: 'jo', time: '2026-01-01T12:01:00Z', text: 'Yes!', reply_to: 'm1' }
+          { id: 'm1', chat: 'picnic', sender: 'sam', time: '2026-01-01T12:00:00Z', text: 'Bring pears?', content: {} },
+          { id: 'm2', chat: 'picnic', sender: 'jo', time: '2026-01-01T12:01:00Z', text: 'Yes!', reply_to: 'm1', content: {} }
         ]
       })
     })
