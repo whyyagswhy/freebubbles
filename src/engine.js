@@ -21,6 +21,9 @@ const errors = {
   history_empty: 'Connected, but iCloud reports no Messages storage. Check Messages in iCloud before retrying setup --history.',
   history_failed: 'Connected, but the iCloud history download failed. Retry setup --history.',
   send_failed: 'OpenBubbles reported a failed send.',
+  download_failed: 'The attachment could not be downloaded. It may have expired. Try again later.',
+  upload_failed: 'The file could not be uploaded. Nothing was sent. Check the network and try again.',
+  too_large: 'The attachment is larger than the allowed size.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
   invalid_request: 'The engine rejected the request.',
   invalid_response: 'The engine returned an invalid response.'
@@ -288,7 +291,7 @@ export class Engine {
     const pending = Promise.withResolvers()
     pending.method = method
     this.pending.set(id, pending)
-    const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code'].includes(method)
+    const slow = ['contacts-sync', 'history-chats', 'history-messages', 'enroll', 'enroll-code', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)

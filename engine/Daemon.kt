@@ -29,6 +29,10 @@ private fun emit(fields: Map<String, Any?>) {
 internal fun ConversationData.isGroupChat(): Boolean =
     participants.distinct().size > 2 || !cvName.isNullOrBlank()
 
+private object NoProgress : AttachmentProgressCallback {
+    override fun onProgress(transferred: ULong, total: ULong) {}
+}
+
 private class Acknowledger(private val pipeline: EventPipeline) {
     private val executor = Executors.newSingleThreadExecutor {
         Thread(it, "pipeline-ack").apply { isDaemon = true }
@@ -52,6 +56,7 @@ private class Session(
     private val acknowledger: Acknowledger
 ) : MessageReceiver {
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val uploads = ConcurrentHashMap<String, MessageAttachment>()
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
@@ -94,10 +99,52 @@ private class Session(
         return names.map { (key, value) -> mapOf("handle" to key, "name" to value) }
     }
 
+    suspend fun download(id: Long, request: JSONObject) {
+        val path = requireNotNull(request.stringOrNull("path"))
+        val limit = requireNotNull((request.opt("limit") as? Number)?.toLong())
+        val source = requireNotNull(request.optJSONObject("source"))
+        val file = File(path)
+        require(limit > 0 && file.isAbsolute && !file.exists())
+        if (source.has("inline")) {
+            val bytes = Base64.getDecoder().decode(requireNotNull(source.stringOrNull("inline")))
+            if (bytes.size > limit) return emit("id" to id, "error" to "too_large")
+            file.writeBytes(bytes)
+        } else {
+            val variants = requireNotNull(source.optJSONArray("mmcs"))
+            require(variants.length() > 0)
+            val largest = (0 until variants.length()).map { mmcsFromJson(requireNotNull(variants.optJSONObject(it))) }
+                .maxByOrNull { it.size }!!
+            if (largest.size > limit.toULong()) return emit("id" to id, "error" to "too_large")
+            try {
+                downloadMmcsFile(handle, largest, path, NoProgress)
+            } catch (_: Throwable) {
+                return emit("id" to id, "error" to "download_failed")
+            }
+        }
+        val size = file.length()
+        if (size > limit) return emit("id" to id, "error" to "too_large")
+        emit("id" to id, "result" to mapOf("size" to size))
+    }
+
+    suspend fun upload(id: Long, request: JSONObject) {
+        val path = requireNotNull(request.stringOrNull("path"))
+        val file = File(path)
+        require(file.isAbsolute && file.isFile && uploads.size < 16)
+        val attachment = try {
+            uploadMmcsAttachment(handle, path, requireNotNull(request.stringOrNull("mime")),
+                requireNotNull(request.stringOrNull("uti")), requireNotNull(request.stringOrNull("name")), NoProgress)
+        } catch (_: Throwable) {
+            return emit("id" to id, "error" to "upload_failed")
+        }
+        val token = UUID.randomUUID().toString()
+        uploads[token] = attachment
+        emit("id" to id, "result" to mapOf("upload" to token, "size" to file.length()))
+    }
+
     suspend fun push(id: Long, request: JSONObject) {
         require((request.opt("id") as? Number)?.toString()?.toLongOrNull() != null)
         val participants = pushParticipants(request)
-        val message = pushMessage(request, participants)
+        val message = pushMessage(request, participants, uploads::remove)
         val requestedSender = request.opt("sender")
         require(request.isNull("sender") || requestedSender is String)
         val sender = handles.firstOrNull { it == requestedSender }
@@ -340,6 +387,14 @@ private suspend fun serve(state: String) {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     try {
                         s.push(id, request)
+                    } catch (_: IllegalArgumentException) {
+                        emit("id" to id, "error" to "invalid_request")
+                    }
+                }
+                "download", "upload" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    try {
+                        if (request.getString("method") == "download") s.download(id, request) else s.upload(id, request)
                     } catch (_: IllegalArgumentException) {
                         emit("id" to id, "error" to "invalid_request")
                     }

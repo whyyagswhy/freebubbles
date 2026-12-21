@@ -8,6 +8,10 @@ const target = id.describe('Exact message ID from this chat.')
 const address = z.string().max(256).regex(/^(?:(?:tel:)?\+[1-9]\d{6,14}|(?:mailto:)?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/)
 const query = z.string().trim().min(1).max(512).describe('Literal substring. ASCII case insensitive.')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const digest = z.string().regex(/^[0-9a-f]{64}$/)
+const fileName = id.regex(/^[^/\\]+$/)
+const files = z.array(z.strictObject({ digest, name: fileName })).min(1).max(10)
+  .describe('Files the owner already staged with freebubbles stage PATH, by SHA-256 digest and display name.')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
   .describe('Choose a unique ID. Reuse it only to retry the same action.')
 
@@ -21,6 +25,10 @@ function proposal(command, name, description, shape, mode) {
       { ...shape, request_id }, (provider, args) => provider.propose(command, args)),
     write: true, reviewed: true, mode
   }
+}
+
+function save(command, name, description, shape, call) {
+  return { ...read(command, name, description + ' Writes one new owner-only file and needs write access.', shape, call), saves: true, mode: 'live' }
 }
 
 export const tools = [
@@ -40,28 +48,33 @@ export const tools = [
     { after: z.int().nonnegative(), chat: chat.optional(), limit }, (p, args) => p.messages(args)),
   { ...read('events', 'list_events', 'Poll stored live events such as edits, unsends, renames and member changes after an event cursor. Keep the previous cursor on an empty page.',
     { after: z.int().nonnegative().default(0), chat: chat.optional(), limit }, (p, args) => p.events(args)), mode: 'live' },
+  save('download', 'save_attachment', 'Save one attachment from a stored live message. Use a part number from the message files list. Over MCP, out is relative to the downloads folder.',
+    { chat, target, part: z.int().nonnegative(), out: z.string().min(1).max(1024) },
+    (p, args, local) => p.saveAttachment(args, local)),
   { ...read('request', 'get_request', 'Check a known request ID for review state and expiry. No draft contents.',
     { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
   { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
     { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
-  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address.', { address, text }, 'live'),
-  proposal('send', 'propose_message', 'Propose a new message in an existing chat.', { chat, text }),
+  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address, with text, staged files, or both.',
+    { address, text: text.optional(), files: files.optional() }, 'live'),
+  proposal('send', 'propose_message', 'Propose a new message in an existing chat, with text, staged files, or both.',
+    { chat, text: text.optional(), files: files.optional() }),
   proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text }, 'demo'),
   proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
     { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
   proposal('file', 'propose_file', 'Propose a staged file by SHA-256 digest and display name. No filesystem access.',
-    { chat, digest: z.string().regex(/^[0-9a-f]{64}$/), name: id.regex(/^[^/\\]+$/) }, 'demo'),
+    { chat, digest, name: fileName }, 'demo'),
   proposal('tapback', 'propose_tapback', 'Propose a reaction to one message.',
     { chat, target, reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']) }, 'demo')
 ]
 
-export async function invoke(provider, tool, input) {
+export async function invoke(provider, tool, input, local = false) {
   if (provider.engine?.failure) throw provider.engine.failure
   if (tool.reviewed && !provider.writable) {
     throw new Problem('read_only', 'Offline archives cannot send or simulate.')
   }
   if (tool.mode && tool.mode !== provider.mode) throw new Problem('unsupported_action', `Use ${tool.mode} mode for this command.`)
-  return { mode: provider.mode, ...await tool.call(provider, tool.schema.parse(input)) }
+  return { mode: provider.mode, ...await tool.call(provider, tool.schema.parse(input), local) }
 }
 
 const hints = {
@@ -77,6 +90,9 @@ const hints = {
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
   title: 'title must be non-empty text (up to 512 characters).',
   members: 'members must list 2 to 32 distinct non-empty handles.',
+  part: 'part must be a whole number 0 or greater from the message files list.',
+  out: 'out must be a file path of up to 1024 characters.',
+  files: 'files must list 1 to 10 staged files, each with a 64-character SHA-256 digest and a name.',
   digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
   name: 'name must be a non-empty file name without / or \\.',
   reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, or question.'

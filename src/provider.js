@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
-import { basename } from 'node:path'
-import { readFileSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { append, check, effects, frame, handles, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, transaction } from './data.js'
+import { destination, place, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, sessionPath } from './engine.js'
 import { z } from 'zod'
 
@@ -123,11 +125,14 @@ export class Archive {
 class Reviewed extends Archive {
   get writable() { return true }
 
+  get fileLimit() { return 4 * 1024 ** 2 }
+
   stage(path) {
-    const file = statSync(path)
-    check(file.isFile() && file.size <= 4 * 1024 ** 2, 'invalid_file', 'Use a regular file up to 4 MiB.')
+    const mebibytes = this.fileLimit / 1024 ** 2
+    const file = statSync(path, { throwIfNoEntry: false })
+    check(file?.isFile() && file.size <= this.fileLimit, 'invalid_file', `Use an existing regular file up to ${mebibytes} MiB.`)
     const bytes = readFileSync(path)
-    check(bytes.length <= 4 * 1024 ** 2, 'invalid_file', 'Use a file up to 4 MiB.')
+    check(bytes.length <= this.fileLimit, 'invalid_file', `Use a file up to ${mebibytes} MiB.`)
     const digest = createHash('sha256').update(bytes).digest('hex')
     this.db.prepare('INSERT OR IGNORE INTO uploads VALUES (?,?)').run(digest, bytes)
     return { name: basename(path), digest, size: bytes.length }
@@ -141,10 +146,12 @@ class Reviewed extends Archive {
   }
 
   queue(request_id, action) {
-    if (action.digest) {
-      const file = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?').get(action.digest)
-      check(file, 'unknown_file', 'The owner must stage this file in the same mode first.')
-      action.size = file.size
+    check(!['send', 'direct'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
+    const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
+    for (const file of [action, ...action.files ?? []].filter(item => item.digest)) {
+      const row = staged.get(file.digest)
+      check(row, 'unknown_file', 'The owner must stage this file in the same mode first.')
+      file.size = row.size
     }
     const body = JSON.stringify(action)
     this.db.prepare(`INSERT OR IGNORE INTO proposals(id,action,expires,state)
@@ -195,7 +202,7 @@ export class Simulator extends Reviewed {
     const message = {
       id, chat: action.chat, sender: 'me', time: new Date().toISOString(),
       text: action.text ?? null, reply_to: action.target, reaction: action.reaction,
-      files: action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : []
+      files: action.files ?? (action.digest ? [{ name: action.name, digest: action.digest, size: action.size }] : [])
     }
     append(this.db, { chats: [], messages: [message] })
     return { message: id }
@@ -362,6 +369,7 @@ function eventJSON(data) {
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
+  get fileLimit() { return sendLimit }
   engine = new Engine()
 
   propose(kind, { request_id, ...params }) {
@@ -475,7 +483,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   prepare({ kind, chat, address }) {
-    check(kind === 'direct' || kind === 'send', 'unsupported_action', 'Live mode supports text sends only.')
+    check(kind === 'direct' || kind === 'send', 'unsupported_action', 'Live mode supports text and file sends only.')
     const target = kind === 'direct' ? (address.includes('@') ? 'mailto:' : 'tel:') + address.replace(/^(mailto:|tel:)/, '') : chat
     const destination = kind === 'direct' ? { members: [target] } : this.chat(chat)
     check(destination.members.length === 1 && destination.members[0] === target && /^(tel:|mailto:)/.test(target),
@@ -484,12 +492,52 @@ export class OpenBubbles extends Reviewed {
     return { account: this.account, sender, destination }
   }
 
+  async saveAttachment({ chat, target, part, out }, local = false) {
+    const row = this.db.prepare(`SELECT a.name, a.mime, a.size, a.source FROM attachments a
+      JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
+    check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
+    check(row.size <= saveLimit, 'too_large', 'The attachment is larger than 100 MiB.')
+    const { target: path, shown } = destination(out, local)
+    const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
+    try {
+      const temp = join(work, 'file')
+      const result = await this.engine.call('download', { source: JSON.parse(row.source), path: temp, limit: saveLimit })
+      const info = lstatSync(temp, { throwIfNoEntry: false })
+      check(info?.isFile() && info.size === result?.size && info.size <= saveLimit,
+        'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
+      place(temp, path)
+      return { name: row.name, mime: row.mime, size: info.size, path: shown }
+    } finally {
+      rmSync(work, { recursive: true, force: true })
+    }
+  }
+
+  async upload(files, work) {
+    const parts = []
+    for (const [idx, { digest, name }] of files.entries()) {
+      const staged = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
+      check(staged, 'unknown_file', 'The owner must stage this file in the same mode first.')
+      const path = join(work, String(idx))
+      writeFileSync(path, staged.bytes, { flag: 'wx', mode: 0o600 })
+      const { upload } = await this.engine.call('upload', { path, name, ...typeOf(name) })
+      check(typeof upload === 'string', 'upload_failed', 'The file could not be uploaded. Nothing was sent. Check the network and try again.')
+      parts.push({ type: 'attachment', idx, upload })
+    }
+    return parts
+  }
+
   async deliver(action) {
     const address = action.destination.members[0]
-    const result = await this.engine.call('push', {
-      kind: 'message', participants: [address], sender: action.sender,
-      parts: [{ type: 'text', idx: 0, text: action.text }]
-    })
+    const files = action.files ?? []
+    const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
+    let result
+    try {
+      const parts = await this.upload(files, work)
+      if (action.text) parts.push({ type: 'text', idx: parts.length, text: action.text })
+      result = await this.engine.call('push', { kind: 'message', participants: [address], sender: action.sender, parts })
+    } finally {
+      rmSync(work, { recursive: true, force: true })
+    }
     check(result?.confirmed === true && result.message && this.db.prepare('SELECT 1 FROM messages WHERE id=? AND chat=?').get(result.message, address),
       'unconfirmed', 'Send not recorded. Check history before retrying.')
     return { message: result.message, chat: address, confirmed: true }
