@@ -51,11 +51,24 @@ private class Acknowledger(private val pipeline: EventPipeline) {
     }
 }
 
+// The iPhone may answer before the SMS itself is out. The answer then waits, so that it always comes second.
 private class SmsRelay(val id: String, val sender: String, val conversation: ConversationData) {
-    val confirmation = CompletableDeferred<Pair<String, MessageInst>>()
+    private var announced = false
+    private var early: Pair<String, MessageInst>? = null
+
+    @Synchronized
+    fun hold(ack: String, answer: MessageInst): Boolean {
+        if (!announced) early = ack to answer
+        return !announced
+    }
+
+    @Synchronized
+    fun announce(): Pair<String, MessageInst>? {
+        announced = true
+        return early
+    }
 }
 
-private const val SMS_CONFIRM_MS = 60_000L
 private const val PHONE_REFRESH_MS = 600_000L
 
 private class Session(
@@ -67,17 +80,21 @@ private class Session(
     val keychain = Keychain(handle, state)
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val uploads = Uploads()
-    @Volatile private var smsRelay: SmsRelay? = null
+    private val relays = ConcurrentHashMap<String, SmsRelay>()
     private val phoneRefreshed = mutableMapOf<String, Long>()
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
             is PushEvent.Message -> {
                 try {
-                    val relay = smsRelay
-                    if (event.v1.message is PushChatMessage.SmsConfirmSent && !event.v1.verificationFailed &&
-                        relay?.id == event.v1.id && relay.confirmation.complete(id to event.v1)) return
-                    val frame = event.v1.intakeFrame(handles)
+                    val answer = event.v1.message is PushChatMessage.SmsConfirmSent && !event.v1.verificationFailed
+                    val relay = if (answer) relays[event.v1.id] else null
+                    if (relay != null) {
+                        if (!relay.hold(id, event.v1)) forwardAnswer(relay, id, event.v1)
+                        return
+                    }
+                    val received = if (answer && event.v1.sender == null) event.v1.copy(sender = handles.first()) else event.v1
+                    val frame = received.intakeFrame(handles)
                     if (frame == null) acknowledger.ack(id) else emit(frame + ("ack" to id))
                 } catch (_: Throwable) {}
             }
@@ -93,6 +110,7 @@ private class Session(
     suspend fun contacts(): List<Map<String, String>> {
         val client = CardDavClient(URI("https://contacts.icloud.com/"), { getContactsHeaders(handle) }, true)
         val names = mutableMapOf<String, String>()
+        val region = phoneRegion(handles)
         for (book in client.discover()) {
             val changes = client.changes(book, null)
             check(changes.complete)
@@ -103,10 +121,7 @@ private class Session(
                     val card = parseVCard(row.vcard) ?: continue
                     val name = card.name?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                     for (email in card.emails) names["mailto:${email.trim().lowercase()}"] = name
-                    for (phone in card.phones) {
-                        val number = phone.filter { it.isDigit() || it == '+' }
-                        if (number.isNotEmpty()) names["tel:$number"] = name
-                    }
+                    for (phone in card.phones) phoneHandle(phone, region)?.let { names[it] = name }
                 }
             }
         }
@@ -207,35 +222,25 @@ private class Session(
             SmsRelay(instance.id, sender, conversation) else null
         val confirm = CompletableDeferred<Boolean>()
         confirmations[instance.id] = confirm
-        smsRelay = relay
+        if (relay != null) relays[instance.id] = relay
         try {
             sendMessage(handle, instance)
             when (withTimeoutOrNull(30_000) { confirm.await() }) {
                 true -> {
                     emit(checkNotNull(instance.intakeFrame(handles)))
-                    if (relay == null) {
-                        emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true))
-                    } else {
-                        val outcome = withTimeoutOrNull(SMS_CONFIRM_MS) { relay.confirmation.await() }
-                        if (outcome != null) forwardConfirmation(relay, outcome.first, outcome.second)
-                        val sms = when ((outcome?.second?.message as? PushChatMessage.SmsConfirmSent)?.v1) {
-                            true -> "sent"
-                            false -> "failed"
-                            null -> "pending"
-                        }
-                        emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true, "sms" to sms))
-                    }
+                    emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true, "sms" to relay?.let { "pending" }))
                 }
                 false -> emit("id" to id, "error" to "send_failed")
                 null -> emit("id" to id, "error" to "unconfirmed")
             }
         } finally {
             confirmations.remove(instance.id)
-            smsRelay = null
+            relay?.announce()?.let { (ack, answer) -> forwardAnswer(relay, ack, answer) }
         }
     }
 
-    private fun forwardConfirmation(relay: SmsRelay, ack: String, received: MessageInst) {
+    private fun forwardAnswer(relay: SmsRelay, ack: String, received: MessageInst) {
+        relays.remove(relay.id)
         val frame = received.copy(sender = received.sender ?: relay.sender, conversation = relay.conversation)
             .intakeFrame(handles)
         if (frame == null) acknowledger.ack(ack) else emit(frame + mapOf("ack" to ack, "target" to relay.id))

@@ -21,6 +21,7 @@ const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const recentRows = 3000
 const sendLimitMs = 120000
 const checkEveryMs = 15000
+const smsAnswerMs = 15000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
@@ -333,6 +334,11 @@ class Reviewed extends Archive {
     return row && this.proposal(row.id)
   }
 
+  // The one who asked was told that it failed. An approval now could send it a second time.
+  giveUp(id) {
+    this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state='pending'").run(id)
+  }
+
   claim(item, state, apply) {
     return transaction(this.db, () => {
       const current = this.proposal(item.id)
@@ -491,12 +497,11 @@ function settleSend(db, message, details) {
 
 // The engine confirmed a send after the process that asked for it had stopped waiting.
 function recordConfirm(db, { uuid, ok }) {
-  const row = db.prepare(`SELECT action, expires FROM proposals WHERE json_extract(result,'$.message')=?
+  const row = db.prepare(`SELECT action, expires, json_extract(result,'$.chat') chat FROM proposals WHERE json_extract(result,'$.message')=?
     AND state IN ('sending','unknown')`).get(uuid)
   if (!row || !ok) return false
   const { destination, text, files, target, reply_to = target, service, sender, ...action } = JSON.parse(row.action)
-  const { id = destination.members[0], title = id, members } = destination
-  if (!destination.id && members.length > 1) return settleSend(db, uuid, service === 'sms' && { sms: 'pending' })
+  const { members, id = row.chat ?? members[0], title = members.join(', ') } = destination
   insertMessage(db, { id: uuid, sender: 'me', time: new Date(row.expires - 300000).toISOString() }, { id, title, members }, {
     text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
     files: files?.map(({ name, size }, part) => ({ name, mime: typeOf(name).mime, size, part }))
@@ -661,19 +666,25 @@ export class OpenBubbles extends Reviewed {
       'destination_changed', 'The account or recipients changed. Create a new request.')
     const action = { ...item.action, uuid: randomUUID().toUpperCase() }
     const claimed = { message: action.uuid }
+    if (action.kind === 'groupsend') {
+      claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
+      action.group = claimed.chat
+    }
     await this.write(() => this.claim(item, 'sending', () => claimed))
-    const settle = (state, result, open = '') => retryBusy(this.db, () => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
-      .run(state, JSON.stringify(result), item.id).changes)
+    const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
+      .run(state, JSON.stringify(result), item.id).changes
     let result
     try {
       result = await this.deliver(action)
     } catch (error) {
       const state = { engine_busy: 'pending', upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
-      if (await settle(state, state === 'unknown' ? claimed : null, "AND state='sending'")) throw error
+      if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
       return this.proposal(item.id)
     }
-    if (result.sms === 'pending') result.sms = this.relayed(result.message)
-    await settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
+    await retryBusy(this.db, () => transaction(this.db, () => {
+      if (result.sms === 'pending') result.sms = this.relayed(result.message)
+      settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
+    }))
     return this.proposal(item.id)
   }
 
@@ -805,14 +816,13 @@ export class OpenBubbles extends Reviewed {
   }
 
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
-  arriveAgain(id) {
-    const row = this.db.prepare(`SELECT * FROM messages m WHERE id=? AND NOT (${this.arrived})`).get(id)
-    if (!row) return false
-    row.seq = this.latest() + 1
-    row.content = JSON.stringify({ ...JSON.parse(row.content), imported: undefined })
-    this.db.prepare('DELETE FROM messages WHERE id=?').run(id)
-    this.db.prepare(`INSERT INTO messages (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row))
-    return true
+  takeImported(id) {
+    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived}) RETURNING chat, read, delivered`).get(id)
+  }
+
+  replaceImported(id, { read, delivered }) {
+    this.db.prepare('UPDATE messages SET read=?, delivered=? WHERE id=?').run(read, delivered, id)
+    this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
 
   record(input) {
@@ -823,11 +833,14 @@ export class OpenBubbles extends Reviewed {
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return transaction(this.db, () => {
       if (!table) return apply(this.db, event)
-      if (this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)) return table === 'messages' && this.arriveAgain(id)
-      const chat = resolveChat(this.db, { members, title, conversation, isGroup })
+      const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
+      const imported = known && table === 'messages' && this.takeImported(id)
+      if (known && !imported) return false
+      const chat = imported ? this.chat(imported.chat) : resolveChat(this.db, { members, title, conversation, isGroup })
       const result = apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
+      if (imported) this.replaceImported(id, imported)
       return true
     })
   }
@@ -851,6 +864,17 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
+  async smsAnswer(id) {
+    const deadline = performance.now() + smsAnswerMs
+    for (;;) {
+      const change = this.engine.failure ? undefined : this.engine.nextChange()
+      const item = this.proposal(id)
+      const left = deadline - performance.now()
+      if (item.result.sms !== 'pending' || left <= 0) return item
+      await changeOrTimeout(change, Math.min(left, 1000))
+    }
+  }
+
   relayed(message) {
     const row = this.db.prepare("SELECT json_extract(content,'$.sms.sent') sent FROM messages WHERE id=?").get(message)
     return { 1: 'sent', 0: 'failed' }[row?.sent] ?? 'pending'
@@ -865,6 +889,11 @@ export class OpenBubbles extends Reviewed {
       if (this.engine.failure || !(error instanceof Problem)) throw error
       return smsFields('unknown')
     }
+  }
+
+  // Earlier versions stored contact numbers without their country code. Shorter ones are service numbers and have none.
+  async repairContacts() {
+    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
   }
 
   async syncContacts() {
@@ -921,6 +950,8 @@ export class OpenBubbles extends Reviewed {
       : this.chat(chat)
     const peers = destination.members
     const group = isGroup(kind, destination)
+    check(!['direct', 'groupsend'].includes(kind) || !peers.some(peer => /^tel:[^+]/.test(peer)), 'no_country_code',
+      'This contact is saved without a country code, so the number may be wrong. Ask the owner for the full number, like +14165550123, and send to that.')
     check(peers.length && peers.every(peer => /^(tel:|mailto:)/.test(peer)), 'unsupported_action', 'Choose a chat with phone or email recipients.')
     if (kind === 'tapback') check(this.serviceOf(chat, target) !== 'sms', 'unsupported_action', 'SMS has no reactions. Send a short text instead.')
     if (kind === 'typing') check(this.serviceOf(chat) !== 'sms', 'unsupported_action', 'SMS does not show typing.')
@@ -970,11 +1001,12 @@ export class OpenBubbles extends Reviewed {
     return row.id
   }
 
-  async push({ kind, destination, sender, service = 'imessage' }, request) {
+  async push({ kind, destination, sender, service = 'imessage', group: created }, request) {
+    const chat = destination.id ?? created
     const own = kind === 'read' && request.participants
     const group = !own && service === 'imessage' && isGroup(kind, destination) ? {
       ...(destination.title && destination.title !== destination.members.join(', ') && { group_name: destination.title }),
-      ...(destination.id && { group_id: destination.id.slice('group:'.length) })
+      ...(chat && { group_id: chat.slice('group:'.length) })
     } : {}
     const result = await this.engine.call('push', { ...request, ...group, participants: own || destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')

@@ -214,7 +214,9 @@ test('setup enables live CLI reads, deduplicates replay and keeps archives separ
 
 test('history is opt-in, pages oldest first in the store, and preserves live rows on replay', t => {
   fixture(t)
-  assert.equal(cli('setup', '--no-history').imported_messages, undefined)
+  const first = cli('setup', '--no-history')
+  assert.equal(first.connected, true, JSON.stringify(first.error))
+  assert.equal(first.imported_messages, undefined)
   assert.equal(cli('status').messages, 1)
   const result = cli('setup', '--history', '--contacts')
   assert.equal(result.imported_chats, 1)

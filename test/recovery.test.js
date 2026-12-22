@@ -9,6 +9,8 @@ import { saveAccess } from '../src/access.js'
 import { append, processLock } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
+import { People } from '../src/people.js'
+import { act, sendNow } from '../src/send.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -210,9 +212,12 @@ test('a message that an import brought first still reaches whoever waits for it'
   const provider = open(t)
   await provider.connect()
   append(provider.db, { chats: [{ id: friend, title: 'Friend', members: [friend] }],
-    messages: [{ id: 'both', chat: friend, sender: friend, time: new Date().toISOString(), text: 'findable', service: 'imessage' }] })
+    messages: [{ id: 'both', chat: friend, sender: friend, time: new Date().toISOString(), text: 'findable', service: 'imessage',
+      files: [{ name: null, mime: null, size: null, part: 1 }] }] })
+  provider.db.exec("UPDATE messages SET read='2026-01-01T00:00:00Z' WHERE id='both'")
   const after = provider.latest()
-  const deliver = () => provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ ...frame('both'), ack: 'both-ack' }) + '\n'))
+  const parts = [{ type: 'text', idx: 0, text: 'findable' }, { type: 'attachment', idx: 1, name: 'a.jpg', mime: 'image/jpeg', uti: 'public.jpeg', size: 3, source: { inline: 'eHh4' } }]
+  const deliver = () => provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
   deliver()
   const page = await provider.waitForMessages({ after, timeout: 5000 })
   assert.deepEqual(page.messages.map(({ id }) => id), ['both'])
@@ -220,6 +225,8 @@ test('a message that an import brought first still reaches whoever waits for it'
   await until(() => requests().filter(({ event }) => event === 'both-ack').length === 2)
   assert.deepEqual((await provider.waitForMessages({ after: page.cursor, timeout: 0 })).messages, [])
   assert.deepEqual(cli('search', 'findable').messages.map(({ id }) => id), ['both'])
+  assert.equal(await provider.withAttachment(provider.locate('both'), { size: 100 }, (path, { name }) => name), 'a.jpg')
+  assert.equal(provider.db.prepare("SELECT read FROM messages WHERE id='both'").get().read, '2026-01-01T00:00:00Z')
 })
 
 test('a cursor from a longer store does not hide new messages', { timeout: 20000 }, async t => {
@@ -293,4 +300,119 @@ test('a receiver repairs the engine that a stopped update left behind', { skip: 
   receiver(t)
   await until(() => has(store, 'after'))
   assert.deepEqual(readFileSync(jar), readFileSync('engine/daemon.jar'))
+})
+
+test('a send that had to reconnect ends, so it does not keep the engine from the receiver', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.ready && owner.engine.server)
+  owner.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const child = spawn('bin/freebubbles', ['--json', 'send', friend, 'reconnects'], { stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  await until(() => owner.engine.sendDue)
+  owner.engine.close()
+  assert.equal((await once(child, 'exit'))[0], 0)
+  assert.equal(pushes().length, 1)
+})
+
+test('during an import a file goes out on the first try and an approval waits for its turn', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { engine } = owner
+  const order = []
+  const { write } = engine.output
+  engine.output.write = (line, ...rest) => {
+    order.push(JSON.parse(line).method)
+    return write.call(engine.output, line, ...rest)
+  }
+  let importing = true
+  const pages = (async () => {
+    while (importing) await engine.call('history-chats')
+  })()
+  t.after(() => { importing = false })
+  const path = join(home, 'a.png')
+  writeFileSync(path, 'x')
+  const context = { provider: owner, people: new People(owner.db, owner.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: friend, files: [path] })).state, 'sent')
+  const calls = order.filter(method => ['upload', 'push', 'history-chats'].includes(method))
+  assert.equal(calls[calls.indexOf('upload') + 1], 'push')
+  assert.equal(calls.filter(method => method === 'upload').length, 1)
+  assert.equal((await sendNow({ provider: owner }, owner.propose('direct', { address: friend, text: 'approved', request_id: 'approved-1' }))).state, 'accepted')
+  importing = false
+  await pages
+})
+
+test('a send that gave up cannot be approved later, and the same text can be sent again', { timeout: 40000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  provider.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const error = await act(context, 'send', { to: friend, text: 'once' }).catch(caught => caught)
+  assert.equal(error.code, 'engine_busy')
+  assert.equal(provider.proposal(error.details.request_id).state, 'failed')
+  assert.deepEqual(provider.waiting(), [])
+  provider.engine.pending.delete(-1)
+  assert.equal((await act(context, 'send', { to: friend, text: 'once' })).state, 'sent')
+  assert.equal(pushes().length, 1)
+})
+
+test('an SMS waits for the iPhone without holding up other sends', { timeout: 30000 }, async t => {
+  box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100009'
+  process.env.FAKE_SMS = 'pending'
+  const provider = open(t)
+  await provider.connect()
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  const sms = act(context, 'send', { to: '+15550100001', text: 'by sms', sms: true })
+  await until(() => pushes().length === 1)
+  assert.equal((await act(context, 'send', { to: friend, text: 'meanwhile' })).state, 'sent')
+  provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
+    members: ['tel:+15550100001'], target: pushes()[0].uuid, isGroup: false, time: new Date().toISOString() }) + '\n'))
+  assert.equal((await sms).state, 'sent')
+})
+
+test('a new group that was going out when the engine died is in the history afterwards', { timeout: 30000 }, async t => {
+  for (const service of [undefined, 'sms']) {
+    box(t)
+    process.env.FAKE_PHONE = 'tel:+15550100009'
+    process.env.FAKE_FAILURE = 'dies_mid_send'
+    const provider = open(t)
+    await provider.connect()
+    const members = ['tel:+15550100001', 'tel:+15550100002']
+    await assert.rejects(provider.decide(provider.propose('groupsend', { members, text: 'all', ...(service && { service }), request_id: 'new-group-1' }), true))
+    delete process.env.FAKE_FAILURE
+    await provider.online()
+    await provider.engine.received
+    const { state, result } = provider.proposal('new-group-1')
+    assert.equal(state, 'accepted')
+    assert.deepEqual(provider.chat(result.chat).members, members)
+    assert.equal(provider.message(provider.locate(result.message)).text, 'all')
+    assert.equal(pushes()[0].group_id, service ? undefined : result.chat.slice('group:'.length))
+  }
+})
+
+test('a new chat with a number that has no country code asks for it, and a short code keeps working', { timeout: 20000 }, async t => {
+  box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100009'
+  const provider = open(t)
+  await provider.connect()
+  provider.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  await assert.rejects(act(context, 'send', { to: 'Bob Stone', text: 'hi' }), { code: 'no_country_code' })
+  append(provider.db, { chats: [{ id: 'tel:72345', title: 'tel:72345', members: ['tel:72345'] }],
+    messages: [{ id: 'code', chat: 'tel:72345', sender: 'tel:72345', time: new Date().toISOString(), text: '1234', service: 'sms' }] })
+  assert.equal((await act(context, 'send', { to: 'tel:72345', text: 'STOP' })).state, 'sent')
+  assert.deepEqual(pushes().map(({ participants }) => participants), [['tel:72345']])
+})
+
+test('the receiver reads contacts again when earlier ones have no country code', { timeout: 20000 }, async t => {
+  box(t)
+  const store = open(t)
+  store.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  receiver(t)
+  await until(() => requests().some(({ method }) => method === 'contacts-sync'))
+  await until(() => !store.db.prepare("SELECT 1 FROM contacts WHERE handle='tel:4165550123'").get())
 })

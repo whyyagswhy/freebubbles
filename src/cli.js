@@ -26,7 +26,7 @@ const args = process.argv.slice(2)
 const json = args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).includes('--json')
 let mode = 'offline'
 let currentCommand
-let engine
+let provider
 
 function print(value) {
   const result = { mode, ...value }
@@ -86,6 +86,7 @@ async function main() {
   const { openProvider } = await import('./provider.js')
   const { configured, sessionPath } = await import('./engine.js')
   const { tools, invoke, longestWait, parseInput } = await import('./tools.js')
+  const { sendNow } = await import('./send.js')
   const { accessChoices, readAccess, saveAccess } = await import('./access.js')
   mode = command === 'demo' ? 'demo' : v.mode ?? (command === 'setup' || configured() ? 'live' : mode)
   const fields = Object.keys(v).filter(key => !['mode', 'json'].includes(key))
@@ -120,11 +121,12 @@ async function main() {
     check(mode === 'live' && !(v.history && v['no-history']) && !(v.contacts && v['no-contacts']),
       'usage', 'Choose one setting for each import.')
     const { setup } = await import('./setup.js')
-    return print(await setup(v, { json, track: provider => { engine = provider.engine; return provider } }))
+    return print(await setup(v, { json, track: opened => { provider = opened; return opened } }))
   }
-  const provider = openProvider(mode)
+  provider = openProvider(mode)
   const db = provider.db
-  engine = provider.engine
+  const { engine } = provider
+  const answer = (item, yes) => yes ? sendNow({ provider }, item) : provider.decide(item, false)
   async function connect() {
     if (!engine) return
     await provider.connect()
@@ -141,7 +143,7 @@ async function main() {
     }
     const running = runOnMessage(provider, { view, stop }).catch(() => {})
     const { importWanted } = await import('./setup.js')
-    importWanted(provider).catch(() => {})
+    provider.repairContacts().catch(() => {}).then(() => importWanted(provider)).catch(() => {})
     return running
   }
   if (command === 'on-message') {
@@ -221,7 +223,7 @@ async function main() {
       const item = provider.proposal(result.request_id)
       const yes = await askYes(`Only the owner may answer. ${await question(provider, item)}`)
       check(yes !== undefined, 'cancelled', 'Nothing was sent. It still waits for your answer.')
-      await provider.decide(item, yes)
+      await answer(item, yes)
       return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, settings()))
     }
     process.stdout.on('error', error => {
@@ -285,7 +287,7 @@ async function main() {
         continue
       }
       if (yes) await (connecting ??= connect())
-      await provider.decide(item, yes)
+      await answer(item, yes)
       print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, { local: true }))
     }
     return check(!left, 'cancelled', 'Nothing was sent. It still waits for your answer.')
@@ -308,4 +310,4 @@ main().catch(async error => {
   else print({ error: problem, ...((currentCommand === 'status' || problem.code === 'not_signed_in') && mode === 'live' &&
     (await import('./setup.js')).nextStep({ error })) })
   process.exitCode = 1
-}).finally(() => engine?.close())
+}).finally(() => provider?.engine?.close())
