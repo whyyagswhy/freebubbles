@@ -6,6 +6,7 @@ import { createMcpHandler, isLegacyRequest, SUPPORTED_PROTOCOL_VERSIONS } from '
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import pkg from '../package.json' with { type: 'json' }
+import { readAccess } from './access.js'
 import { check, directory } from './data.js'
 import { findAccess, keySecret, markUsed } from './grants.js'
 import { createServer, Session } from './mcp.js'
@@ -144,7 +145,7 @@ export function localApplication(provider, origin, write) {
   const access = tokenAccess(provider.storage, write)
   return serveMcp(base(origin), provider, ({ bearer }) => {
     const level = bearer && access(bearer)
-    return level && { access: level }
+    return level && { access: () => level === 'read' || readAccess(provider.storage) === 'read' ? 'read' : 'ask' }
   }, { denied: (req, res) => res.set('WWW-Authenticate', 'Bearer realm="freebubbles"').sendStatus(401) })
 }
 

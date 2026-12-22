@@ -336,7 +336,7 @@ export async function remote([action = 'status', name, ...more], fields, provide
   const known = Object.hasOwn(actions, action) && actions[action]
   check(known && !more.length && (known.name || !name) && fields.every(field => known.options?.includes(field)), 'usage',
     'Use remote on, off, status, key, pause, resume or remove. See freebubbles help remote.')
-  check(provider.writable || options.mode === 'offline', 'unsupported_action', 'Run freebubbles setup first. To try it with made-up chats: freebubbles --mode demo remote on --via cloudflare.')
+  check(provider.writable || (options.mode === 'offline' && action !== 'on'), 'unsupported_action', 'Run freebubbles setup first. To try it with made-up chats: freebubbles --mode demo remote on --via cloudflare.')
   const result = await known.run(provider, options, name, { print, connect })
   if (result) print(result)
 }
