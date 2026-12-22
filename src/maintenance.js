@@ -178,9 +178,10 @@ WantedBy=timers.target
   return { unit: name, enabled: enable }
 }
 
-function lingers() {
-  const { status, stdout } = spawnSync('loginctl', ['show-user', userInfo().username, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
-  return status === 0 ? stdout.trim() === 'yes' : undefined
+export function lingers() {
+  const { status, stdout, stderr } = spawnSync('loginctl', ['show-user', userInfo().username, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
+  if (status === 0) return stdout.trim() === 'yes'
+  return /not logged in or lingering/.test(stderr) ? false : undefined
 }
 
 export function keepRunning(owner = false) {

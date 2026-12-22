@@ -130,11 +130,10 @@ async function health(settings) {
 }
 
 async function warnings({ via, trial }) {
-  const { manageService } = await import('./maintenance.js')
-  let warning, linger
+  const { lingers } = await import('./maintenance.js')
+  let warning
   attempt(() => { warning = tunnels[via].warning() })
-  attempt(() => { linger = trial || manageService('status').linger })
-  const stops = linger === false &&
+  const stops = !trial && lingers() === false &&
     'It stops when you log out. To keep it on, also after a restart, run once: sudo loginctl enable-linger $USER'
   return stops || warning ? { warning: [stops, warning].filter(Boolean).join(' ') } : {}
 }
