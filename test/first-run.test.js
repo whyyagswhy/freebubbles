@@ -20,12 +20,17 @@ test('version and doctor report the package version and optional installed revis
   assert.equal(JSON.parse(installed.stdout).commit, revision)
 })
 
-test('help explains history imports, watch cursors and direct sends', () => {
-  const help = spawnSync('bin/freebubbles', ['--help'], { encoding: 'utf8' }).stdout
-  assert.match(help, /setup .*--history .*--no-history/)
-  assert.match(help, /watch --after N/)
-  assert.match(help, /watch --follow/)
-  assert.match(help, /send --address .*Live only/i)
+test('help explains history imports, wait cursors and direct sends', () => {
+  const help = (...args) => spawnSync('bin/freebubbles', ['help', ...args], { encoding: 'utf8' }).stdout
+  assert.match(help('setup'), /setup .*--history .*--no-history/)
+  assert.match(help(), /wait .*--after N/)
+  assert.match(help(), /TO: chat ID, phone, email or name/)
+  assert.match(help(), /send TO TEXT/)
+  assert.match(help('send'), /^  file  /m)
+  assert.match(help('deny'), /^approve ID \| deny ID/)
+  assert.match(help('stage'), /^stage PATH/)
+  assert.match(help(), /wait .*--follow/)
+  assert.match(help('wait'), /\[--follow\][^]*^  follow +\S/m)
 })
 
 test('old Node gets a usable download link', () => {
@@ -46,7 +51,8 @@ test('plain output preserves readable Unicode and escapes terminal controls', t 
   const result = spawnSync('bin/freebubbles', ['chats'], { encoding: 'utf8' })
   assert.ok(result.stdout.includes(visible))
   assert.match(result.stdout, /\\u009b\\u202e\\u2028/)
-  assert.equal(JSON.parse(result.stdout).chats[0].title, cli('chats').chats[0].title)
+  assert.equal(JSON.parse(result.stdout).chats[0].name, visible + '\u009b\u202e\u2028.')
+  assert.equal(cli('chats').chats[0].name, visible + '\u009b\u202e\u2028.')
 })
 
 test('client preview and serve agree about callbacks, and config never overwrites a file', t => {

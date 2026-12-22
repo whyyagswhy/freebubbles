@@ -22,7 +22,7 @@ function archive(t) {
   return store
 }
 
-test('history and literal search page by instant, including ties and missing dates, without changing watch', t => {
+test('history and literal search page by instant, including ties and missing dates, without changing wait', t => {
   const store = archive(t)
   function pages(filter) {
     const seq = []
@@ -44,14 +44,18 @@ test('history and literal search page by instant, including ties and missing dat
 
 function explain(t, store, query) {
   const prepare = store.db.prepare.bind(store.db)
-  let statement
-  t.mock.method(store.db, 'prepare', sql => statement = prepare(sql))
+  const statements = []
+  t.mock.method(store.db, 'prepare', sql => {
+    statements.push(sql)
+    return prepare(sql)
+  })
   const result = query()
-  return { result, plan: prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`).all().map(r => r.detail).join('\n'),
-    opcodes: prepare(`EXPLAIN ${statement.sourceSQL}`).all().map(r => r.opcode) }
+  const explained = kind => statements.flatMap(sql => prepare(`${kind} ${sql}`).all())
+  return { result, plan: explained('EXPLAIN QUERY PLAN').map(r => r.detail).join('\n'),
+    opcodes: explained('EXPLAIN').map(r => r.opcode) }
 }
 
-for (const [command, args] of [['history', {}], ['watch', { after: 1 }]]) {
+for (const [command, args] of [['read', {}], ['wait', { after: 1 }]]) {
   test(`${command} seeks to the requested chat instead of scanning unrelated rows`, t => {
     const store = archive(t)
     const { plan, result } = explain(t, store, () => store.messages({ chat: 'a', limit: 10, ...args }))

@@ -7,14 +7,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 
 export class Problem extends Error {
-  constructor(code, message) {
+  constructor(code, message, details) {
     super(message)
     this.code = code
+    this.details = details
   }
 }
 
-export function check(ok, code, message) {
-  if (!ok) throw new Problem(code, message)
+export function check(ok, code, message, details) {
+  if (!ok) throw new Problem(code, message, details)
 }
 
 export function dataPath(mode) {
@@ -292,6 +293,7 @@ export function openDatabase(mode) {
           { id: 'm2', chat: 'picnic', sender: 'jo', time: '2026-01-01T12:01:00Z', text: 'Yes!', reply_to: 'm1', content: {} }
         ]
       })
+      db.exec("INSERT INTO contacts VALUES ('sam', 'Sam Rivera'), ('jo', 'Jo Park')")
     })
   }
   return db
