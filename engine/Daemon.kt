@@ -54,6 +54,7 @@ private class SmsRelay(val id: String, val sender: String, val conversation: Con
 }
 
 private const val SMS_CONFIRM_MS = 60_000L
+private const val PHONE_REFRESH_MS = 600_000L
 
 private class Session(
     val handle: SharedPushStateHandle,
@@ -65,6 +66,7 @@ private class Session(
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val uploads = Uploads()
     @Volatile private var smsRelay: SmsRelay? = null
+    private val phoneRefreshed = mutableMapOf<String, Long>()
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
@@ -156,6 +158,21 @@ private class Session(
         emit("id" to id, "result" to mapOf("released" to released))
     }
 
+    // The phone that owns the number. The device list is cached, so look again for a phone that signed in later.
+    private suspend fun phoneFor(number: String): MessageTarget? {
+        getSmsForwardTarget(handle, number)?.let { return it }
+        val now = System.nanoTime() / 1_000_000
+        if (phoneRefreshed[number]?.let { now - it < PHONE_REFRESH_MS } == true) return null
+        getSmsTargets(handle, number, true)
+        phoneRefreshed[number] = now
+        return getSmsForwardTarget(handle, number)
+    }
+
+    suspend fun smsStatus(id: Long) {
+        val phone = handles.any { it.startsWith("tel:") && phoneFor(it) != null }
+        emit("id" to id, "result" to mapOf("phone" to phone))
+    }
+
     suspend fun push(id: Long, request: JSONObject) {
         require((request.opt("id") as? Number)?.toString()?.toLongOrNull() != null)
         val participants = pushParticipants(request)
@@ -163,11 +180,18 @@ private class Session(
         require(request.isNull("sender") || requestedSender is String)
         val sender = handles.firstOrNull { it == requestedSender }
             ?: handles.firstOrNull { it in participants } ?: handles.first()
+        val phone = if (request.stringOrNull("service") != "sms") null else {
+            require(sender.startsWith("tel:"))
+            val found = try { phoneFor(sender) } catch (_: Throwable) {
+                return emit("id" to id, "error" to "phone_lookup_failed")
+            }
+            found ?: return emit("id" to id, "error" to "no_sms_phone")
+        }
         val message = pushMessage(request, participants, sender, uploads::take)
         val conversation = pushConversation(request, participants, handles, sender)
         val instance = newMsg(conversation, sender, message).copy(
             id = pushId(request, message),
-            sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = null)
+            sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = phone?.let { listOf(it) })
         if (!message.awaitsConfirmation()) {
             sendMessage(handle, instance)
             emit("id" to id, "result" to mapOf("message" to instance.id, "sent" to true))
@@ -460,6 +484,14 @@ private suspend fun serve(state: String) {
                         emit("id" to id, "error" to e.code, "reason" to e.reason)
                     } catch (e: Throwable) {
                         emit("id" to id, "error" to "keychain_failed", "reason" to joinReason(e))
+                    }
+                }
+                "sms-status" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    try {
+                        s.smsStatus(id)
+                    } catch (_: Throwable) {
+                        emit("id" to id, "error" to "engine_error")
                     }
                 }
                 "push" -> {

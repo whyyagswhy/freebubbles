@@ -270,7 +270,7 @@ async function main() {
     check(database === 'ok', 'database_check_failed', 'The local store failed SQLite quick_check. Preserve it and check your backups.')
     const remote = await remoteStatus(v.origin, v.port)
     await connect()
-    return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), node: process.version, platform: process.platform,
+    return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), ...await provider.sms?.(), node: process.version, platform: process.platform,
       arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database, remote,
       next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or wait.' : 'Use import, import-db or chats.' })
   }

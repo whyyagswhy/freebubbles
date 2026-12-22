@@ -2,7 +2,7 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, r
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
 import { check, dataPath, directory } from './data.js'
-import { sessionPath } from './engine.js'
+import { heicToJpeg, sessionPath } from './engine.js'
 
 export const sendLimit = 25 * 1024 ** 2
 export const saveLimit = 100 * 1024 ** 2
@@ -38,8 +38,7 @@ export function guardPrivate(path) {
     'private_file', 'That folder belongs to another freebubbles account. Choose another file.')
 }
 
-export function freeName(name) {
-  const root = directory('downloads')
+export function freeName(name, root = directory('downloads')) {
   const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
   const { name: stem, ext } = parse(['.', '..'].includes(clean) ? 'file' : clean)
   for (let n = 1; ; n++) {
@@ -78,6 +77,20 @@ export function destination(out) {
     'Files from messages cannot be saved to hidden files or folders. Leave out empty to use the downloads folder.')
   check(!lstatSync(target, { throwIfNoEntry: false }), 'file_exists', 'That file already exists. Choose a new name.')
   return target
+}
+
+export function placeBeside(temp, path, extension) {
+  const folder = dirname(path)
+  const target = join(folder, freeName(parse(path).name + extension, folder))
+  place(temp, target)
+  return target
+}
+
+const isHeic = ({ name, mime }) => ['image/heic', 'image/heif'].includes(mime?.toLowerCase()) || /\.hei[cf]$/i.test(name ?? '')
+
+export async function jpegBeside(file, path, work) {
+  const temp = join(work, 'jpeg')
+  return isHeic(file) && await heicToJpeg(path, temp) ? placeBeside(temp, path, '.jpg') : undefined
 }
 
 export function place(temp, target) {
