@@ -9,16 +9,20 @@ import { check, directory, Problem } from './data.js'
 const certificate = () => join(directory('cloudflare'), '.cloudflared/cert.pem')
 const environment = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TUNNEL_')))
 
+function runs(path) {
+  try { accessSync(path, constants.X_OK); return true } catch { return false }
+}
+
+const installed = () => process.env.PATH?.split(delimiter).filter(isAbsolute).map(dir => join(dir, 'cloudflared')).find(runs)
+
 function program() {
-  const found = process.env.PATH?.split(delimiter).filter(isAbsolute).map(dir => join(dir, 'cloudflared')).find(path => {
-    try { accessSync(path, constants.X_OK); return true } catch { return false }
-  })
+  const found = installed()
   check(found, 'cloudflared_missing',
     'cloudflared is not installed. Get it from https://developers.cloudflare.com/tunnel/downloads/. It is free.')
   return found
 }
 
-async function signIn(cloudflared, host) {
+async function signIn(cloudflared, host, signal) {
   const log = join(directory('cloudflare'), 'login.log')
   const output = openSync(log, 'w', 0o600)
   const child = spawn(cloudflared, ['tunnel', 'login'], { detached: true, stdio: ['ignore', output, output],
@@ -39,6 +43,8 @@ async function signIn(cloudflared, host) {
   console.error(`${step}:\n${link}`)
   const cancel = () => child.kill()
   process.once('exit', cancel)
+  signal?.addEventListener('abort', cancel)
+  if (signal?.aborted) cancel()
   await ended
   process.off('exit', cancel)
   check(existsSync(certificate()), 'cloudflare_login', 'The Cloudflare sign-in did not finish. Run this again.')
@@ -47,7 +53,9 @@ async function signIn(cloudflared, host) {
 function manage(cloudflared, ...args) {
   const { status, stdout, stderr } = spawnSync(cloudflared, ['tunnel', '--origincert', certificate(), ...args],
     { encoding: 'utf8', timeout: 60000, env: environment() })
-  return { ok: status === 0, text: `${stdout ?? ''}\n${stderr ?? ''}` }
+  const text = `${stdout ?? ''}\n${stderr ?? ''}`
+  check(status === 0 || !/authentication error|unauthorized|code: (?:9109|10000)\b/i.test(text), 'cloudflare_signed_out', 'The Cloudflare sign-in expired. Run this again.')
+  return { ok: status === 0, text }
 }
 
 const reasonIn = text => text.trim().split('\n').at(-1).replace(/^\S+ (?:ERR|INF) /, '').slice(0, 300)
@@ -58,11 +66,21 @@ function createTunnel(cloudflared, host, credentials) {
   check(ok && existsSync(credentials), 'cloudflare_failed', `Cloudflare did not create the tunnel. ${reasonIn(text)}`)
 }
 
-export async function prepareTunnel(host) {
+export async function prepareTunnel(host, signal) {
   check(/^(?=.{4,200}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(host), 'invalid_origin',
     'Use a name on your Cloudflare domain, such as --host imessage.example.com.')
   const cloudflared = program()
-  if (!existsSync(certificate())) await signIn(cloudflared, host)
+  try {
+    return await routeTunnel(cloudflared, host, signal)
+  } catch (error) {
+    if (error.code !== 'cloudflare_signed_out') throw error
+    rmSync(certificate(), { force: true })
+    return routeTunnel(cloudflared, host, signal)
+  }
+}
+
+async function routeTunnel(cloudflared, host, signal) {
+  if (!existsSync(certificate())) await signIn(cloudflared, host, signal)
   const credentials = join(directory('cloudflare'), `${host}.json`)
   for (let fresh = false; ; fresh = true) {
     if (!existsSync(credentials)) {
@@ -92,15 +110,16 @@ function connector(cloudflared, args) {
     { stdio: ['ignore', 'ignore', 'pipe'], env: environment() })
   const ended = new Promise(resolve => child.once('error', resolve).once('exit', () => resolve(new Error('exit'))))
   const lines = createInterface({ input: child.stderr })
-  return { ended, lines, stop: () => child.kill() }
+  return { ended, lines, pid: child.pid, stop: () => child.kill() }
 }
 
-export function runTunnel({ cloudflared, tunnel, credentials, port }) {
+export function runTunnel({ cloudflared, tunnel, credentials, port }, started) {
   let current
   let stopped = false
   async function run() {
     while (!stopped) {
-      current = connector(cloudflared, ['--url', `http://127.0.0.1:${port}`, 'run', '--credentials-file', credentials, tunnel])
+      current = connector(runs(cloudflared) ? cloudflared : installed() ?? cloudflared, ['--url', `http://127.0.0.1:${port}`, 'run', '--credentials-file', credentials, tunnel])
+      started?.(current.pid)
       await current.ended
       if (!stopped) await sleep(5000, undefined, { ref: false })
     }
@@ -115,8 +134,8 @@ export function runTunnel({ cloudflared, tunnel, credentials, port }) {
   return stop
 }
 
-export async function quickTunnel(port) {
-  const { ended, lines, stop } = connector(program(), ['--url', `http://127.0.0.1:${port}`])
+export async function quickTunnel(port, signal) {
+  const { ended, lines, pid, stop } = connector(program(), ['--url', `http://127.0.0.1:${port}`])
   let reason = ''
   const origin = new Promise(resolve => {
     let found
@@ -126,8 +145,9 @@ export async function quickTunnel(port) {
       if (found && line.includes('Registered tunnel connection')) resolve(found)
     })
   })
-  const result = await Promise.race([origin, ended, sleep(60000, undefined, { ref: false })])
-  if (typeof result === 'string') return { origin: result, stop, ended }
+  const result = await Promise.race([origin, ended, sleep(60000, undefined, { ref: false, signal }).catch(() => {})])
+  if (typeof result === 'string') return { origin: result, stop, ended, pid }
   stop()
+  if (signal.aborted) return
   throw new Problem('tunnel_failed', `Cloudflare did not give an address. ${reason || 'Check that this machine is online'}. Try again in a few minutes.`)
 }

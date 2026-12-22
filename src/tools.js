@@ -22,7 +22,7 @@ const retry = request_id.optional().describe('Your own ID for this action, 8 to 
 const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
 export const longestWait = 45
 
-const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
+export const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
 
 function instant(value, end) {
   if (value === undefined) return

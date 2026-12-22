@@ -1,5 +1,5 @@
 export const oldOptions = ['query', 'text', 'address', 'target', 'reaction']
-export const replaced = { tunnel: 'remote on', review: 'remote pair', authorize: 'remote pair', group: 'send "ANN, BO" TEXT', file: 'send TO --file PATH', stage: 'send TO --file PATH' }
+export const replaced = { tunnel: 'remote on', review: 'remote on', authorize: 'remote on', group: 'send "ANN, BO" TEXT', file: 'send TO --file PATH', stage: 'send TO --file PATH' }
 
 export function modern([command, ...rest], v) {
   const take = name => {
@@ -32,6 +32,10 @@ export function modern([command, ...rest], v) {
     case 'contacts':
     case 'search':
       return [command, ...rest, ...take('query')]
+    case 'grants':
+      return ['remote', 'status', ...rest]
+    case 'revoke':
+      return ['remote', 'remove', ...rest]
     case 'request':
       return [command, ...rest, ...take('request-id')]
     default:

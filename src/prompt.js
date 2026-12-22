@@ -2,7 +2,15 @@ import { createInterface } from 'node:readline/promises'
 
 export async function askLine(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try { return (await rl.question(question)).trim() } finally { rl.close() }
+  try {
+    return (await rl.question(question)).trim()
+  } catch (error) {
+    if (error.code !== 'ABORT_ERR') throw error
+    const { Problem } = await import('./data.js')
+    throw new Problem('cancelled', 'Stopped.')
+  } finally {
+    rl.close()
+  }
 }
 
 export async function askYes(question) {

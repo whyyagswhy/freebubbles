@@ -1,11 +1,12 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt } from 'node:crypto'
 import { errors } from 'oidc-provider'
-import { check, transaction } from './data.js'
+import { check, retryBusy, transaction } from './data.js'
 
 export const levels = ['read', 'ask', 'send']
 export const idleLife = 90 * 24 * 3600
 const forever = 2 ** 40
 const waitingClients = 500
+const retryTime = 60
 const codeLife = 600
 const codeAttempts = 1000
 const letters = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
@@ -13,6 +14,7 @@ const letters = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
 const now = () => Math.floor(Date.now() / 1000)
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 const iso = seconds => new Date(seconds * 1000).toISOString()
+const write = (db, change) => retryBusy(db, () => transaction(db, change))
 
 export function initialize(db) {
   db.exec(`
@@ -26,18 +28,14 @@ export function initialize(db) {
     );
     CREATE INDEX IF NOT EXISTS oauth_grant ON oauth_records(context, grant_id);
     CREATE INDEX IF NOT EXISTS oauth_expiry ON oauth_records(expires);
-    CREATE TABLE IF NOT EXISTS connections (
-      grant_id TEXT PRIMARY KEY, handle TEXT UNIQUE NOT NULL, origin TEXT NOT NULL, app TEXT NOT NULL,
-      access TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS pairing (
       id INTEGER PRIMARY KEY CHECK (id=1), code TEXT NOT NULL, most TEXT NOT NULL,
       expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
     );
-    CREATE TABLE IF NOT EXISTS remote_keys (
-      name TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, access TEXT NOT NULL, created INTEGER NOT NULL
+    CREATE TABLE IF NOT EXISTS remote_access (
+      name TEXT PRIMARY KEY COLLATE NOCASE, type TEXT NOT NULL, secret TEXT UNIQUE NOT NULL, origin TEXT,
+      access TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, expires INTEGER, used INTEGER
     );
-    DELETE FROM connections WHERE grant_id NOT IN (SELECT id FROM oauth_records WHERE model='Grant');
   `)
 }
 
@@ -59,123 +57,176 @@ export function providerStorage(db, origin) {
       return row && JSON.parse(row.payload)
     }
 
-    function keepAlive(grant, expires) {
-      db.prepare(`UPDATE oauth_records SET expires=max(expires, ?), payload=json_set(payload,'$.exp',max(expires, ?))
-        WHERE context=? AND model='Grant' AND id=?`).run(expires, expires, origin, grant)
-      db.prepare('UPDATE connections SET used=? WHERE grant_id=?').run(now(), grant)
-    }
+    const mark = (field, id) => db.prepare(`UPDATE oauth_records SET payload=json_set(payload,'$.${field}',coalesce(json_extract(payload,'$.${field}'),?))
+      WHERE context=? AND model=? AND id=? AND expires>? AND json_extract(payload,'$.consumed') IS NULL`)
+      .run(now(), origin, model, id, now()).changes
 
     return {
-      async upsert(id, payload, expiresIn) {
+      upsert: (id, payload, expiresIn) => write(db, () => {
         const expires = model === 'Client' ? now() + idleLife : payload.exp ?? now() + expiresIn
-        transaction(db, () => {
-          db.prepare('DELETE FROM oauth_records WHERE expires<=?').run(now())
-          db.prepare(`INSERT INTO oauth_records (context,model,id,payload,expires,uid,grant_id) VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(context,model,id) DO UPDATE SET payload=excluded.payload,
-            expires=excluded.expires,uid=excluded.uid,grant_id=excluded.grant_id`)
-            .run(origin, model, id, JSON.stringify(payload), expires, payload.uid ?? null, payload.grantId ?? null)
-          if (model === 'Grant') {
-            db.prepare("UPDATE oauth_records SET expires=? WHERE context=? AND model='Client' AND id=?")
-              .run(forever, origin, payload.clientId)
-          }
-          if (model === 'Client') {
-            db.prepare(`DELETE FROM oauth_records WHERE rowid IN (SELECT rowid FROM oauth_records
-              WHERE model='Client' AND expires<? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(forever, waitingClients)
-          }
-          if (model === 'RefreshToken') keepAlive(payload.grantId, expires)
-        })
-      },
-      async find(id) { return find('id', id) },
-      async findByUid(uid) { return find('uid', uid) },
-      async consume(id) {
-        const used = db.prepare(`UPDATE oauth_records SET payload=json_set(payload,'$.consumed',?)
-          WHERE context=? AND model=? AND id=? AND expires>? AND json_extract(payload,'$.consumed') IS NULL`)
-          .run(now(), origin, model, id, now())
-        if (!used.changes) throw new errors.InvalidGrant('Already consumed or expired.')
-      },
-      async destroy(id) {
+        db.prepare('DELETE FROM oauth_records WHERE expires<=?').run(now())
+        db.prepare(`INSERT INTO oauth_records (context,model,id,payload,expires,uid,grant_id) VALUES (?,?,?,?,?,?,?)
+          ON CONFLICT(context,model,id) DO UPDATE SET payload=excluded.payload,
+          expires=excluded.expires,uid=excluded.uid,grant_id=excluded.grant_id`)
+          .run(origin, model, id, JSON.stringify(payload), expires, payload.uid ?? null, payload.grantId ?? null)
+        if (model === 'Grant') {
+          db.prepare("UPDATE oauth_records SET expires=? WHERE context=? AND model='Client' AND id=?")
+            .run(forever, origin, payload.clientId)
+        }
+        if (model === 'Client') {
+          db.prepare(`DELETE FROM oauth_records WHERE rowid IN (SELECT rowid FROM oauth_records
+            WHERE model='Client' AND expires<? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(forever, waitingClients)
+        }
+        if (model === 'RefreshToken') {
+          db.prepare(`UPDATE oauth_records SET expires=max(expires, ?), payload=json_set(payload,'$.exp',max(expires, ?))
+            WHERE context=? AND model='Grant' AND id=?`).run(expires, expires, origin, payload.grantId)
+        }
+      }),
+      find: async id => find('id', id),
+      findByUid: async uid => find('uid', uid),
+      consume: id => write(db, () => {
+        const used = mark(model === 'RefreshToken' ? 'used' : 'consumed', id)
+        if (!used) throw new errors.InvalidGrant('Already used or expired.')
+        if (model !== 'RefreshToken') return
+        const { grantId, iat } = find('id', id)
+        retire(db, grantId, settled(iat), id)
+      }),
+      destroy: id => write(db, () => {
         db.prepare('DELETE FROM oauth_records WHERE context=? AND model=? AND id=?').run(origin, model, id)
-      },
-      async revokeByGrantId(grant) {
+      }),
+      revokeByGrantId: grant => write(db, () => {
         db.prepare('DELETE FROM oauth_records WHERE context=? AND grant_id=?').run(origin, grant)
-      }
+      })
     }
   }
 
   return { adapter, jwks: { keys: [JSON.parse(keys.signing)] }, cookies: { keys: [keys.cookie] } }
 }
 
-export function saveConnection(db, { grant, origin, app, access }) {
-  db.prepare('INSERT INTO connections VALUES (?,?,?,?,?,?,?)')
-    .run(grant, sha256(grant).slice(0, 8), origin, app, access, now(), now())
+const replaced = `FROM oauth_records WHERE model='RefreshToken' AND grant_id=? AND id<>?
+  AND json_extract(payload,'$.used')<=? AND json_extract(payload,'$.consumed') IS NULL`
+
+const settled = issued => Math.min(issued, now() - retryTime)
+
+function retire(db, grant, until, except = '') {
+  db.prepare(`UPDATE oauth_records SET payload=json_set(payload,'$.consumed',json_extract(payload,'$.used'))
+    WHERE rowid IN (SELECT rowid ${replaced})`).run(grant, except, until)
 }
 
-export function connectionAccess(db, grant) {
-  return db.prepare('SELECT access FROM connections WHERE grant_id=?').get(grant)?.access
+function atOnce(db, change) {
+  db.exec('PRAGMA busy_timeout=0')
+  try {
+    change()
+  } catch (error) {
+    if (error.code !== 'ERR_SQLITE_ERROR') throw error
+  } finally {
+    db.exec('PRAGMA busy_timeout=5000')
+  }
 }
 
-const active = `FROM connections c JOIN oauth_records g ON g.model='Grant' AND g.id=c.grant_id AND g.context=c.origin
-  WHERE g.expires>?`
+export function newTokenWorks(db, grant, issued) {
+  const until = settled(issued)
+  if (db.prepare(`SELECT 1 ${replaced} LIMIT 1`).get(grant, '', until)) atOnce(db, () => retire(db, grant, until))
+}
 
-export function listGrants(db) {
+export const keySecret = sha256
+
+const active = `FROM remote_access r LEFT JOIN oauth_records g ON r.type='app' AND g.model='Grant' AND g.id=r.secret AND g.context=r.origin
+  WHERE (r.type='key' OR g.expires>?)`
+
+function freeName(db, base) {
+  const taken = name => db.prepare('SELECT 1 FROM remote_access WHERE name=?').get(name)
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? base : `${base}-${i}`
+    if (!taken(name)) return name
+  }
+}
+
+function insert(db, { name, type, secret, origin = null, access, expires = null }) {
+  db.prepare('INSERT INTO remote_access (name,type,secret,origin,access,created,expires) VALUES (?,?,?,?,?,?,?)')
+    .run(name, type, secret, origin, access, now(), expires)
+}
+
+function forgetEnded(db) {
+  db.prepare(`DELETE FROM remote_access WHERE type='app' AND name NOT IN (SELECT r.name ${active})`).run(now())
+}
+
+export const saveApp = (db, { grant, origin, app, access }) => write(db, () => {
+  forgetEnded(db)
+  const plain = app.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-|-$/g, '') || 'app'
+  insert(db, { name: freeName(db, plain), type: 'app', secret: grant, origin, access })
+})
+
+export function createKey(db, { name, access, life }) {
   initialize(db)
-  return db.prepare(`SELECT c.*, g.expires ${active} ORDER BY c.created DESC, c.handle`).all(now())
-    .map(({ handle, app, access, origin, created, used, expires }) =>
-      ({ id: handle, app, access, origin, created: iso(created), last_refresh: iso(used), unused_until: iso(expires) }))
+  const key = `fb_${randomBytes(32).toString('base64url')}`
+  const expires = life && now() + life
+  return write(db, () => {
+    forgetEnded(db)
+    db.prepare("DELETE FROM remote_access WHERE name=? AND type='key' AND expires<=?").run(name ?? '', now())
+    check(!name || !db.prepare('SELECT 1 FROM remote_access WHERE name=?').get(name), 'name_taken',
+      `${name} is already in use. Give another name, or end the old one first: freebubbles remote remove ${name}`)
+    const chosen = name ?? freeName(db, 'key')
+    insert(db, { name: chosen, type: 'key', secret: sha256(key), access, expires })
+    return { key, name: chosen, access, ...(expires && { expires: iso(expires) }) }
+  })
 }
 
-export function revokeGrant(db, handle) {
-  return transaction(db, () => {
-    const row = db.prepare('SELECT grant_id, origin FROM connections WHERE handle=?').get(handle)
-    check(row, 'unknown_grant', 'List active grants first.')
-    db.prepare("DELETE FROM oauth_records WHERE context=? AND ((model='Grant' AND id=?) OR grant_id=?)")
-      .run(row.origin, row.grant_id, row.grant_id)
-    db.prepare('DELETE FROM connections WHERE handle=?').run(handle)
-    return { revoked: handle }
+export function listAccess(db) {
+  initialize(db)
+  return db.prepare(`SELECT r.*, coalesce(r.expires, g.expires) until ${active} ORDER BY r.created, r.name`).all(now())
+    .map(({ name, type, access, origin, paused, created, until, used }) => ({ name, type, access,
+      state: until && until <= now() ? 'expired' : paused ? 'paused' : 'on', ...(origin && { origin }),
+      created: iso(created), expires: until && iso(until), last_used: used && iso(used) }))
+}
+
+export function findConnection(db, name) {
+  const item = listAccess(db).find(entry => entry.name.toLowerCase() === name.toLowerCase())
+  check(item, 'unknown_name', 'No app or key has that name. See them with freebubbles remote status.')
+  return item
+}
+
+export async function changeAccess(db, action, item) {
+  check(action !== 'resume' || item.state !== 'expired', 'expired', `${item.name} expired. Make a new key: freebubbles remote key ${item.name}`)
+  await write(db, () => {
+    if (action !== 'remove') return db.prepare('UPDATE remote_access SET paused=? WHERE name=?').run(Number(action === 'pause'), item.name)
+    db.prepare(`DELETE FROM oauth_records WHERE EXISTS (SELECT 1 FROM remote_access r WHERE r.name=? AND r.type='app'
+      AND r.origin=context AND ((model='Grant' AND id=r.secret) OR grant_id=r.secret))`).run(item.name)
+    db.prepare('DELETE FROM remote_access WHERE name=?').run(item.name)
   })
+  return { name: item.name, state: { pause: 'paused', resume: 'on', remove: 'removed' }[action] }
+}
+
+export function findAccess(db, secret) {
+  return db.prepare(`SELECT r.name, r.access, r.paused, r.used ${active} AND r.secret=? AND (r.expires IS NULL OR r.expires>?)`).get(now(), secret, now())
+}
+
+export function markUsed(db, { name, used }) {
+  if (used > now() - 60 && used <= now()) return
+  atOnce(db, () => db.prepare('UPDATE remote_access SET used=? WHERE name=?').run(now(), name))
 }
 
 export function createPairing(db, most) {
   initialize(db)
   const code = Array.from({ length: 8 }, () => letters[randomInt(letters.length)]).join('')
   const expires = now() + codeLife
-  db.prepare('INSERT OR REPLACE INTO pairing (id, code, most, expires) VALUES (1,?,?,?)').run(sha256(code), most, expires)
-  return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expires: iso(expires) }
+  return write(db, () => {
+    db.prepare('INSERT OR REPLACE INTO pairing (id, code, most, expires) VALUES (1,?,?,?)').run(sha256(code), most, expires)
+    return { code: `${code.slice(0, 4)}-${code.slice(4)}`, allows: most }
+  })
 }
 
 export function redeemPairing(db, input, access) {
   const code = String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
-  return transaction(db, () => {
+  return write(db, () => {
     const row = db.prepare('SELECT * FROM pairing WHERE expires>? AND attempts<?').get(now(), codeAttempts)
     if (row?.code !== sha256(code)) {
       db.exec('UPDATE pairing SET attempts=attempts+1')
-      return 'That code is wrong or no longer works. For a new one, run freebubbles remote pair.'
+      return 'That code is wrong or no longer works. For a new one, run freebubbles remote on.'
     }
     if (levels.indexOf(access) > levels.indexOf(row.most)) {
-      return `This code allows "${row.most}" at most. Choose that, or have the owner run freebubbles remote pair in a terminal.`
+      return `This code allows "${row.most}" at most. Choose that, or have the owner run freebubbles remote on in a terminal.`
     }
     db.exec('DELETE FROM pairing')
   })
-}
-
-export function listKeys(db) {
-  initialize(db)
-  return db.prepare('SELECT name, access, created FROM remote_keys ORDER BY name').all()
-    .map(({ name, access, created }) => ({ name, access, created: iso(created) }))
-}
-
-export function createKey(db, name, access) {
-  initialize(db)
-  const key = `fb_${randomBytes(32).toString('base64url')}`
-  db.prepare('INSERT OR REPLACE INTO remote_keys VALUES (?,?,?,?)').run(name, sha256(key), access, now())
-  return key
-}
-
-export function removeKey(db, name) {
-  initialize(db)
-  return Boolean(db.prepare('DELETE FROM remote_keys WHERE name=?').run(name).changes)
-}
-
-export function keyAccess(db, key) {
-  return db.prepare('SELECT access FROM remote_keys WHERE hash=?').get(sha256(key))?.access
 }

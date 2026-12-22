@@ -22,6 +22,7 @@ if (has('login')) {
   writeFileSync(after('--credentials-file'), JSON.stringify({ TunnelID: `id-${args.at(-1)}` }), { flag: 'wx' })
 } else if (has('route')) {
   const host = args.at(-1)
+  if (FAKE_CLOUDFLARE === 'signed_out') fail('Failed to add route: code: 10000, reason: Authentication error')
   if (FAKE_CLOUDFLARE === 'taken') fail('Failed to add route: code: 1003, reason: Failed to create record imessage.example.com with err An A, AAAA, or CNAME record with that host already exists.')
   const once = `${FAKE_TAILNET}.deleted`
   if (existsSync(once)) {
@@ -34,9 +35,16 @@ if (has('login')) {
   if (TunnelID !== args.at(-1)) fail('wrong credentials')
   const name = 'imessage.example.com:443'
   writeFileSync(FAKE_TAILNET, JSON.stringify({ Web: { [name]: { Handlers: { '/': { Proxy: after('--url') } } } }, AllowFunnel: { [name]: true } }))
+  writeFileSync(`${FAKE_TAILNET}.pid`, String(process.pid))
   process.once('SIGTERM', () => {
     rmSync(FAKE_TAILNET, { force: true })
     process.exit(0)
   })
+  setInterval(() => {}, 1000)
+} else if (has('--url')) {
+  const name = 'trial-one.trycloudflare.com:443'
+  writeFileSync(FAKE_TAILNET, JSON.stringify({ Web: { [name]: { Handlers: { '/': { Proxy: after('--url') } } } }, AllowFunnel: { [name]: true } }))
+  writeFileSync(`${FAKE_TAILNET}.pid`, String(process.pid))
+  if (FAKE_CLOUDFLARE !== 'slow') console.error('INF |  https://trial-one.trycloudflare.com  |\nINF Registered tunnel connection connIndex=0')
   setInterval(() => {}, 1000)
 } else fail(`unknown: ${args.join(' ')}`)

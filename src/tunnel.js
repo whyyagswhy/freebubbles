@@ -1,15 +1,26 @@
 import { spawnSync } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
+import { readFileSync } from 'node:fs'
 import { get } from 'node:https'
 import { get as getLocal } from 'node:http'
 import { userInfo } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { z } from 'zod'
 import { prepareTunnel } from './cloudflare.js'
 import { check, Problem } from './data.js'
 
 export function listenPort(value) {
-  return z.int().min(1).max(65535).parse(Number(value))
+  const port = Number(value)
+  check(Number.isInteger(port) && port >= 1024 && port < 65536, 'invalid_input', 'Choose a port from 1024 to 65535.')
+  return port
+}
+
+export function isRunning(pid, word) {
+  try {
+    if (process.platform === 'linux') return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(word)
+    return spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout.split(/\s+/).includes(word)
+  } catch {
+    return false
+  }
 }
 
 export function httpsOrigin(value) {
@@ -30,7 +41,7 @@ function parse(text) {
   try { return JSON.parse(text) } catch { return {} }
 }
 
-function tailscaleOrigin() {
+function tailscaleNode() {
   const { text, stdout } = tailscale(['status', '--json', '--peers=false'])
   const { BackendState: state, Self: self } = parse(stdout)
   check(state, 'tailscale_stopped', /denied|permission/i.test(text) ? 'This user may not talk to Tailscale. Run: sudo tailscale status.' :
@@ -38,7 +49,7 @@ function tailscaleOrigin() {
   check(state === 'Running', 'tailscale_signed_out', 'This machine is not connected to Tailscale. Run: sudo tailscale up, then open the link it prints.')
   const name = self?.DNSName?.replace(/\.$/, '')
   check(name, 'tailscale_no_name', 'Turn on MagicDNS at https://login.tailscale.com/admin/dns, then run this again.')
-  return `https://${name}`
+  return { origin: `https://${name}`, signsOut: self.KeyExpiry }
 }
 
 function funnelState(origin, port) {
@@ -49,8 +60,9 @@ function funnelState(origin, port) {
   const all = [config, ...Object.values(config.Foreground ?? {})]
   const used = all.some(c => c.TCP?.['443'] || Object.keys(c.Web ?? {}).some(key => key.endsWith(':443')))
   const handlers = config.Web?.[name]?.Handlers ?? {}
-  const ours = Object.keys(handlers).length === 1 && handlers['/']?.Proxy === `http://127.0.0.1:${port}`
-  return { used, ours, open: ours && config.AllowFunnel?.[name] === true }
+  const ours = handlers['/']?.Proxy === `http://127.0.0.1:${port}`
+  const alone = Object.keys(handlers).length === 1 && Object.entries(config).every(([key, value]) => ['TCP', 'Web', 'AllowFunnel'].includes(key) && Object.keys(value ?? {}).length < 2)
+  return { used, ours, alone, open: ours && config.AllowFunnel?.[name] === true }
 }
 
 const operator = () => `This user may not change Tailscale. Run once: sudo tailscale set --operator=${userInfo().username}.`
@@ -80,33 +92,50 @@ function closeFunnel({ origin, port }) {
     throw error
   }
   if (!state.ours) return
-  const { text } = tailscale(['funnel', '--https=443', 'off'])
+  const { text } = tailscale(['funnel', '--https=443', '--set-path=/', 'off'])
+  if (state.alone && funnelState(origin, port).ours) tailscale(['serve', 'reset'])
   check(!funnelState(origin, port).ours, 'tailscale_permission',
-    `Tailscale still serves the public address. ${/denied|operator|permission/i.test(text) ? operator() : 'Run: sudo tailscale funnel --https=443 off.'} Then run this again.`)
+    `Tailscale still serves the public address. ${/denied|operator|permission/i.test(text) ? operator() : /logged out/i.test(text) ?
+      'This machine is signed out. Run: sudo tailscale up.' : 'See it with: tailscale serve status. To remove every entry there: sudo tailscale serve reset.'} Then run this again.`)
+}
+
+function checkFunnel({ origin, port }) {
+  const now = tailscaleNode().origin
+  check(now === origin, 'tailscale_renamed', `Tailscale now calls this machine ${now}. Run freebubbles remote on, then add the new address in each app.`)
+  check(funnelState(origin, port).open, 'funnel_closed', 'Tailscale no longer forwards the public address. Run freebubbles remote on.')
+}
+
+function funnelWarning() {
+  const { signsOut } = tailscaleNode()
+  return signsOut && `Tailscale signs this machine out on ${signsOut.slice(0, 10)}, and the address stops then. To prevent it, open https://login.tailscale.com/admin/machines and choose Disable key expiry for this machine.`
 }
 
 const nothing = () => {}
 
+function stopConnector({ connector }) {
+  if (connector && isRunning(connector, '--no-autoupdate')) process.kill(connector)
+}
+
 export const tunnels = {
-  tailscale: { prepare: () => ({ origin: tailscaleOrigin() }), open: openFunnel, close: closeFunnel },
-  cloudflare: { prepare: async ({ host }) => ({ ...await prepareTunnel(host), origin: `https://${host}` }), open: nothing, close: nothing },
-  custom: { prepare: ({ via }) => ({ origin: httpsOrigin(via) }), open: nothing, close: nothing }
+  tailscale: { prepare: () => ({ origin: tailscaleNode().origin }), open: openFunnel, close: closeFunnel, verify: checkFunnel, warning: funnelWarning },
+  cloudflare: { prepare: async ({ host, signal }) => ({ ...await prepareTunnel(host, signal), origin: `https://${host}` }), open: nothing, close: stopConnector, verify: nothing, warning: nothing },
+  custom: { prepare: ({ via }) => ({ origin: httpsOrigin(via) }), open: nothing, close: nothing, verify: nothing, warning: nothing }
 }
 
 const expected = origin => `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`
 
-function answers(request, origin, options) {
+function answers(request, origin, options, failure) {
   return new Promise(resolve => {
     const req = request({ path: '/mcp', agent: false, signal: AbortSignal.timeout(8000), ...options }, res => {
       res.resume()
       resolve(res.statusCode === 401 && res.headers['www-authenticate']?.startsWith(expected(origin)) ? 'ok' : `http_${res.statusCode}`)
     })
-    req.on('error', error => resolve(/CERT|SSL|TLS|EPROTO/.test(error.code) ? 'no_certificate' : 'unreachable'))
+    req.on('error', error => resolve(failure(error)))
   })
 }
 
 export const checkLocal = (origin, port) =>
-  answers(getLocal, origin, { hostname: '127.0.0.1', port, headers: { Host: new URL(origin).host } })
+  answers(getLocal, origin, { hostname: '127.0.0.1', port, headers: { Host: new URL(origin).host } }, ({ code }) => ({ ECONNREFUSED: 'unreachable', ABORT_ERR: 'silent' })[code] ?? 'taken')
 
 const resolvers = ['https://cloudflare-dns.com/dns-query', 'https://dns.google/resolve']
 
@@ -116,21 +145,18 @@ async function publicAddress(hostname) {
       { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) })
     return (await response.json()).Answer?.find(answer => answer.type === 1)?.data
   }))
-  check(results.some(result => result.status === 'fulfilled'), 'no_resolver', 'No public resolver answered.')
-  return results.find(result => result.value)?.value
+  if (results.some(result => result.status === 'fulfilled')) return { address: results.find(result => result.value)?.value }
+  return { failed: results.some(({ reason }) => /^CERT_(?:HAS_EXPIRED|NOT_YET_VALID)$/.test(reason.cause?.code)) ? 'clock' : 'offline' }
 }
 
 export async function checkPublic(origin) {
   const { hostname } = new URL(origin)
-  let address
-  try {
-    address = await publicAddress(hostname)
-  } catch {
-    return 'unchecked'
-  }
+  const { address, failed } = await publicAddress(hostname)
+  if (failed) return failed
   if (!address) return 'no_dns'
   return answers(get, origin, { hostname,
-    lookup: (host, options, done) => options.all ? done(null, [{ address, family: 4 }]) : done(null, address, 4) })
+    lookup: (host, options, done) => options.all ? done(null, [{ address, family: 4 }]) : done(null, address, 4) },
+  ({ code }) => /CERT|SSL|TLS|EPROTO/.test(code) ? 'no_certificate' : 'unreachable')
 }
 
 export async function knownHere(origin) {
@@ -141,7 +167,7 @@ export async function knownHere(origin) {
 export async function waitFor(probe, seconds, signal) {
   for (const deadline = Date.now() + seconds * 1000; ;) {
     const state = await probe()
-    if (state === 'ok' || signal?.aborted || Date.now() > deadline) return state
+    if (['ok', 'offline', 'clock'].includes(state) || signal?.aborted || Date.now() > deadline) return state
     await sleep(1000)
   }
 }
