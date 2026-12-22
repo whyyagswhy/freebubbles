@@ -15,4 +15,4 @@ Include the error code only. Can you reproduce it with `freebubbles demo`?
 
 **What are you using?**
 
-Operating system, Node.js version, installation method, and the output of `freebubbles --version` (on 0.5.0, the version number from npm or Homebrew):
+Operating system, Node.js version, installation method, and the output of `freebubbles --version`:
