@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ function removeNpxCopy() {
 }
 
 function main() {
-  if (args.some(arg => !['mac-code', '--json'].includes(arg))) return fail('usage', 'Run freebubbles mac-code with no other arguments.')
+  if (args.some(arg => !['mac-code', '--json', 'setup', '--hardware-only'].includes(arg))) return fail('usage', 'Run freebubbles mac-code with no other arguments.')
   if (process.platform !== 'darwin') {
     return fail('unsupported_platform', 'Run mac-code once on a Mac. On Linux, run freebubbles setup.')
   }
@@ -33,7 +34,8 @@ function main() {
       Buffer.from(code, 'base64').subarray(0, 4).toString('ascii') !== 'OABS') {
     return fail('hardware_failed', 'Could not read this Mac hardware. Use a real Mac, not a VM. If Python 3 is missing, run xcode-select --install, click Install, wait until it finishes, and run this again.')
   }
-  console.error('Your activation code is below. Copy it privately and paste it into freebubbles setup on Linux.\n')
+  const copied = process.stdout.isTTY && spawnSync('pbcopy', { input: code }).status === 0
+  console.error(`${copied ? 'Copied. This is your activation code. ' : 'Copy this activation code. '}It is private. Paste it into freebubbles setup on Linux.\n`)
   console.log(json ? JSON.stringify({ code }) : code)
 }
 

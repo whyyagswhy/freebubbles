@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { check, id, Problem } from './data.js'
+import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
-import { onboarding } from './setup.js'
+import { nextStep } from './setup.js'
 import { shrink } from './photo.js'
 import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
 
@@ -43,12 +44,12 @@ export const tools = [
     title: 'Check iMessage status',
     description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
-      const left = state => local ? onboarding(state) : { next: state.connected ? undefined : setupFirst }
-      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ connected: false }) }
+      const left = state => local ? nextStep(state) : { next: state.connected ? undefined : setupFirst }
+      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
       const { connected = false, handles, skipped_events } = provider.status()
       const keychain = await provider.keychain?.()
       return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, skipped_events, ...keychain, ...await provider.sms?.(),
-        ...(provider.mode !== 'demo' && left({ connected, history: keychain?.history, db: provider.db })) }
+        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && left({ connected, ...keychain, provider })) }
     }
   },
   {

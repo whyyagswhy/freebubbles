@@ -18,7 +18,7 @@ const neighbor = 'tel:+15550100001'
 const guest = 'tel:+15550100002'
 
 function owner(command, value) {
-  const child = spawnSync('python3', ['test/terminal.py', command, value, value, '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
+  const child = spawnSync('python3', ['test/terminal.py', command, value, { approve: 'y', deny: 'n' }[command] ?? value, '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
   assert.equal(child.status, 0, child.stdout + child.stderr)
   return child.stdout
 }
@@ -74,13 +74,15 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
 })
 
 test('stdio starts before setup, says what is missing, and picks up the account after setup', { timeout: 20000 }, async t => {
-  liveFixture(t)
+  const account = join(liveFixture(t), '.freebubbles/state/account.plist')
+  rmSync(account)
   const { call } = await stdio(t)
   const before = await call('get_status')
   assert.equal(before.connected, false)
-  assert.match(before.owner_todo.at(-1).run, /freebubbles setup --access CHOICE/)
-  assert.match(before.ask_owner.question, /without asking you each time/)
+  assert.match(before.tell_owner, /bash -s -- mac-code\n[^]*freebubbles setup\n.*without asking you/)
   assert.equal((await call('send_message', { to: 'Ann', text: 'x' })).error.code, 'read_only')
+  writeFileSync(account, '', { mode: 0o600 })
+  assert.match((await call('get_status')).next, /freebubbles setup --json/)
   assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
   const after = await call('get_status')
   assert.deepEqual([after.connected, after.access, after.handles, after.mode], [true, 'ask', undefined, undefined])
@@ -127,7 +129,7 @@ test('ask mode waits for the owner, send mode does not, and read mode refuses', 
   const { call } = await stdio(t)
   const asked = await call('send_message', { to: 'Ann Lee', text: 'May I?' })
   assert.equal(asked.state, 'needs_approval')
-  assert.match(asked.next, new RegExp(`freebubbles approve ${asked.request_id}`))
+  assert.match(asked.next, /owner to run freebubbles approve in a terminal/)
   assert.equal((await call('send_message', { to: 'Ann Lee', text: 'May I?' })).request_id, asked.request_id)
   assert.equal(pushes().length, 0)
   assert.equal(cli('access', 'send').error.code, 'owner_required')
