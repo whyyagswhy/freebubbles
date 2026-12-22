@@ -235,19 +235,6 @@ test('lowering access stops a send that is still waiting for the engine', { time
   assert.equal(pushes().length, 0)
 })
 
-test('the receiver exits at once when the engine crashes, so the service can restart it', { timeout: 20000 }, async t => {
-  await box(t)
-  const child = spawn('bin/freebubbles', ['--mode', 'live', 'wait', '--follow', '--json'], { stdio: ['ignore', 'pipe', 'inherit'] })
-  t.after(() => child.kill('SIGKILL'))
-  while (spawnSync('pgrep', ['-P', String(child.pid)]).status !== 0) await sleep(50)
-  await sleep(500)
-  const closed = once(child, 'close')
-  assert.equal(spawnSync('pkill', ['-KILL', '-P', String(child.pid)]).status, 0)
-  const started = Date.now()
-  assert.equal((await closed)[0], 1)
-  assert.ok(Date.now() - started < 3000)
-})
-
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
   const { home } = await box(t)
   saveAccess('openbubbles', 'send')

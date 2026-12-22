@@ -73,14 +73,15 @@ const drafts = {
 }
 
 async function sendNow({ provider, level }, item) {
-  const deadline = Date.now() + busyFor
+  const deadline = performance.now() + busyFor
   for (;;) {
     if (level() !== 'send') return provider.proposal(item.id)
     try {
+      await provider.online?.()
       return await provider.decide(item, true)
     } catch (error) {
       if (error.code === 'not_pending') return provider.proposal(item.id)
-      if (error.code !== 'engine_busy' || Date.now() > deadline) throw error
+      if (error.code !== 'engine_busy' || performance.now() > deadline) throw error
       await sleep(200)
     }
   }

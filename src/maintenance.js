@@ -23,7 +23,7 @@ const unavailable = 'A running Linux systemd user manager is required. On Window
 const marker = '[Unit]\nX-Freebubbles-Managed=yes\n'
 
 function systemctl(...args) {
-  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 30000 })
+  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 120000 })
   check(!result.error && result.status === 0, 'systemd_unavailable', unavailable)
   return result.stdout.trim()
 }
@@ -41,7 +41,7 @@ function writeUnit(name, body) {
   mkdirSync(units, { recursive: true, mode: 0o700 })
   const path = join(units, name)
   const tmp = `${path}.${process.pid}`
-  writeFileSync(tmp, marker + body, { flag: 'wx', mode: 0o600 })
+  writeFileSync(tmp, marker + body, { flag: 'wx', mode: 0o600, flush: true })
   renameSync(tmp, path)
 }
 
@@ -89,11 +89,12 @@ StandardError=null`
 
 function receiver(previous) {
   return `Description=Receive live messages with freebubbles
-StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitIntervalSec=0
 ${command('--mode live wait --follow --json', previous)}
 Restart=always
 RestartSec=10
+KillMode=mixed
+TimeoutStopSec=90
 [Install]
 WantedBy=default.target
 `
@@ -179,6 +180,10 @@ export function keepRunning(owner = false) {
   if (!owner || lingers() !== false) return
   console.log('To keep messages coming after you log out, Linux may ask for the password of this machine.')
   spawnSync('sudo', ['loginctl', 'enable-linger', userInfo().username], { stdio: 'inherit' })
+}
+
+export function stopService() {
+  systemctl('stop', service)
 }
 
 export function restartService() {

@@ -7,7 +7,7 @@ import { accessChoices, accessChosen, readAccess, saveAccess } from './access.js
 import { connect, installedClients } from './connect.js'
 import { check, dataPath, directory, Problem } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
-import { keepRunning, manageService, restartService } from './maintenance.js'
+import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 import { importRunning, OpenBubbles } from './provider.js'
@@ -40,8 +40,9 @@ export function saveHistory(choice) {
 }
 
 export async function importWanted(provider) {
-  for (let pause = 60000; oldMessages() === 'wanted' && !provider.engine.failure; pause = Math.min(pause * 2, 3600000)) {
+  for (let pause = 60000; oldMessages() === 'wanted'; pause = Math.min(pause * 2, 3600000)) {
     try {
+      await provider.online()
       await provider.syncHistory()
       return saveHistory('imported')
     } catch (error) {
@@ -73,15 +74,15 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
   const state = sessionPath()
   const send = message => ({ tell_owner: message, next: `${connected ? 'iMessage works. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
   if (!connected && !signedIn(state)) return send(signInMessage(run, state))
-  if (!connected && error?.code === 'not_signed_in') {
+  if (!connected && ['not_signed_in', 'signed_out'].includes(error?.code)) {
     const { tell_owner, next } = send(signInMessage(run, state))
-    return { tell_owner, next: `Check that this machine is online, then run ${run} status again. If it still says not_signed_in, Apple ended the sign-in. ${next}` }
+    return { tell_owner, next: `Check that this machine is online, then run ${run} status again. If it still says so, Apple ended the sign-in. ${next}` }
   }
   if (!connected && !configured()) return { next: `Run ${run} setup --json. It continues where setup stopped.` }
   if (!connected) return { next: `Wait a minute, then run ${run} status again. If it still fails, run ${run} setup --json.` }
 
   const choice = oldMessages()
-  const old = history === 'unlocked' ? provider && importRunning(provider.db) ? { history: 'importing' } : {
+  const old = history === 'unlocked' ? provider && importRunning() ? { history: 'importing' } : {
     wanted: { history: 'waiting', history_next: 'The background service imports old messages by itself.' },
     imported: { history: 'imported' },
     skipped: { history: 'skipped' },
@@ -291,14 +292,26 @@ export async function setup(v, { json, track }) {
     try {
       await provider.connect(state)
       saveSession(state)
+      if (provider.engine.problem === 'signed_out') throw problem('signed_out')
     } catch (error) {
-      if (!interactive || error.code !== 'not_signed_in') throw error
+      if (!interactive || !['not_signed_in', 'restore_failed', 'signed_out'].includes(error.code)) throw error
       await release(provider)
       provider = undefined
       console.log('The saved sign-in did not connect. If this machine is offline, press Ctrl+C and fix that first. Otherwise sign in again.')
     }
   }
-  provider ??= await enroll(path, ready, track)
+  if (!provider) {
+    const { installed, active } = receiver()
+    try {
+      provider = await enroll(path, () => {
+        if (installed) stopService()
+        return ready()
+      }, track)
+    } catch (error) {
+      if (active) restartService()
+      throw error
+    }
+  }
   let keychain = await provider.keychain()
   if (interactive && keychain.keychain === 'needs_unlock' && !['skipped', 'imported'].includes(oldMessages())) {
     await openHistory(provider)

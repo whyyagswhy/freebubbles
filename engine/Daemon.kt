@@ -8,6 +8,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -81,9 +83,8 @@ private class Session(
             }
             is PushEvent.SendConfirm -> {
                 val ok = event.error == null
-                emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok)
+                emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok, "ack" to id)
                 confirmations[event.uuid]?.complete(ok)
-                acknowledger.ack(id)
             }
             else -> acknowledger.ack(id)
         }
@@ -369,6 +370,25 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
     }
 }
 
+private fun appleReachable(): Boolean = try {
+    Socket().use { it.connect(InetSocketAddress("courier.push.apple.com", 443), 3_000) }
+    true
+} catch (_: Throwable) { false }
+
+private suspend fun signedOut(session: Session): Boolean {
+    val registration = try { getRegState(session.handle) } catch (_: Throwable) { null }
+    return registration is RegisterState.Failed && registration.retryWait == null
+}
+
+private suspend fun status(session: Session?, state: String): Map<String, Any?> {
+    if (session == null) return mapOf("connected" to false, "handles" to emptyList<String>(), "problem" to when {
+        !File(state, "account.plist").isFile -> null
+        appleReachable() -> "restore_failed"
+        else -> "offline"
+    })
+    return mapOf("connected" to true, "handles" to session.handles, "problem" to "signed_out".takeIf { signedOut(session) })
+}
+
 private suspend fun serve(state: String) {
     doFirstTimeInit(state)
     setupSoftwareKeystore(state)
@@ -393,7 +413,7 @@ private suspend fun serve(state: String) {
             when (request.getString("method")) {
                 "ack" -> try { acknowledger.ack(request.getString("event")) } catch (_: Throwable) {}
                 "enroll" -> {
-                    if (session != null) { emit("id" to id, "error" to "already_signed_in"); continue }
+                    if (session?.let { !signedOut(it) } == true) { emit("id" to id, "error" to "already_signed_in"); continue }
                     val active = Enrollment(state, pipeline)
                     enrollment = active
                     val result = active.begin(request.getString("code"), request.getString("email"), request.getString("password"))
@@ -424,11 +444,7 @@ private suspend fun serve(state: String) {
                         emit("id" to id, "result" to result)
                     }
                 }
-                "status" -> {
-                    val s = session
-                    if (s == null) emit("id" to id, "result" to mapOf("connected" to false, "handles" to emptyList<String>()))
-                    else emit("id" to id, "result" to mapOf("connected" to true, "handles" to s.handles))
-                }
+                "status" -> emit("id" to id, "result" to status(session, state))
                 "handles" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     emit("id" to id, "result" to mapOf("handles" to s.handles))

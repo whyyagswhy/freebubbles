@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { help } from './help.js'
 import { formatOutput, inDemo, printable } from './output.js'
 import { modern, oldOptions, replaced } from './legacy.js'
@@ -126,18 +127,20 @@ async function main() {
     if (!engine) return
     await provider.connect()
     if (['wait', 'serve', 'remote'].includes(command)) await engine.share(provider.handles)
-    if ((v.follow || command === 'serve') && engine.child) {
-      const { runOnMessage } = await import('./on-message.js')
-      const { People } = await import('./people.js')
-      const { messageView } = await import('./view.js')
-      const view = messages => {
-        const people = new People(db)
-        return messages.map(message => messageView(message, people))
-      }
-      runOnMessage(provider, { view }).catch(() => {})
-      const { importWanted } = await import('./setup.js')
-      importWanted(provider).catch(() => {})
+    if (command === 'serve' && engine.child) receive()
+  }
+  async function receive(stop) {
+    const { runOnMessage } = await import('./on-message.js')
+    const { People } = await import('./people.js')
+    const { messageView } = await import('./view.js')
+    const view = messages => {
+      const people = new People(db)
+      return messages.map(message => messageView(message, people))
     }
+    const running = runOnMessage(provider, { view, stop }).catch(() => {})
+    const { importWanted } = await import('./setup.js')
+    importWanted(provider).catch(() => {})
+    return running
   }
   if (command === 'on-message') {
     expect(rest.length, rest.length ? [] : ['off'])
@@ -208,7 +211,7 @@ async function main() {
     if (input.out && !isAbsolute(input.out)) input.out = `${process.cwd()}/${input.out}`
     const settings = () => ({ local: true, access: () => readAccess(provider.storage) })
     parseInput(tool, input, true)
-    if (engine && (tool.engine || (tool.receives && input.timeout !== 0))) await connect()
+    if (engine && !v.follow && (tool.engine || (tool.receives && input.timeout !== 0))) await connect()
     if (!v.follow) {
       const result = await invoke(provider, tool, input, settings())
       if (command === 'status' && provider.writable) result.remote = await (await import('./remote.js')).remoteHealth(provider)
@@ -220,22 +223,26 @@ async function main() {
     }
     process.stdout.on('error', error => {
       if (error.code !== 'EPIPE') throw error
-      engine?.close()
+      provider.engine?.close()
       process.exit(0)
     })
     if (!json && process.stdout.isTTY) console.error('Waiting for messages. Press Ctrl+C to stop.')
-    const stop = new AbortController()
-    const closed = engine?.closed.promise.then(error => {
-      stop.abort()
-      throw error
-    })
+    input.after ??= provider.latest()
     if (engine) {
       const { followRemote } = await import('./remote.js')
       followRemote(provider)
+      const stopping = new AbortController()
+      let running
+      for (const name of ['SIGINT', 'SIGTERM']) process.on(name, async () => {
+        stopping.abort()
+        await Promise.race([running, sleep(60000)])
+        await provider.end()
+        process.exit(0)
+      })
+      provider.stayOnline({ owner: true, onOwner: () => { running = receive(stopping.signal) }, onProblem: error => console.error(error.message) })
     }
-    for (input.after ??= provider.latest(); ;) {
-      const page = invoke(provider, tool, { ...input, timeout: longestWait }, { ...settings(), signal: stop.signal })
-      const result = await Promise.race([page, closed].filter(Boolean))
+    for (;;) {
+      const result = await invoke(provider, tool, { ...input, timeout: longestWait }, settings())
       input.after = result.cursor
       if (result.messages.length && !print(result)) await once(process.stdout, 'drain')
     }

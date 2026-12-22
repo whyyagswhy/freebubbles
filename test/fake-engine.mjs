@@ -90,6 +90,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ error: 'not_signed_in' })
       break
     }
+    const { FAKE_PROBLEM } = process.env
+    if (FAKE_PROBLEM && existsSync(FAKE_PROBLEM)) {
+      const problem = readFileSync(FAKE_PROBLEM, 'utf8')
+      emit({ id, result: problem === 'signed_out' ? { connected: true, handles, problem } : { connected: false, handles: [], problem } })
+      continue
+    }
     for (const frame of state.pending) emit(frame)
     deliver(startupFrames())
     emit({ id, result: { connected: true, handles } })
@@ -236,14 +242,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       return { ...part, name, mime, uti, size, source: { mmcs: [{
         signature: 'c2ln', object: `sent-${name}`, url: `https://files.example.invalid/${name}`, key: 'a2V5', size }] } }
     })
-    const uuid = crypto.randomUUID()
+    const uuid = request.uuid ?? crypto.randomUUID()
     emit({ event: 'send_confirm', uuid: crypto.randomUUID(), ok: true })
-    if (process.env.FAKE_FAILURE === 'send_failed') {
-      emit({ event: 'send_confirm', uuid, ok: false })
+    const ok = process.env.FAKE_FAILURE !== 'send_failed'
+    const confirm = { event: 'send_confirm', uuid, ok, ack: crypto.randomUUID() }
+    if (FAKE_JOURNAL) {
+      state.pending.push(confirm)
+      save()
+    }
+    if (process.env.FAKE_FAILURE === 'dies_mid_send') process.exit(1)
+    emit(confirm)
+    if (!ok) {
       emit({ id, error: 'send_failed' })
       continue
     }
-    emit({ event: 'send_confirm', uuid, ok: true })
     const group = participants.length > 1 || Boolean(group_name || group_id)
     const conversation = group && !sms ? group_id ?? crypto.randomUUID() : undefined
     const echo = kind === 'message' ? { parts, service, reply_to, reply_part, effect, subject } : {

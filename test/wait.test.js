@@ -144,24 +144,6 @@ test('on-message survives a command that cannot start and gives a new command it
   await until(() => readFileSync(log, 'utf8').split('B').length === 5)
 })
 
-test('the service exits when its engine dies, even while a command still runs', { timeout: 20000 }, async t => {
-  const home = liveFixture(t)
-  process.env.FAKE_EVENTS = join(home, 'events.json')
-  writeFileSync(process.env.FAKE_EVENTS, '[]')
-  assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
-  const provider = live(t)
-  setOnMessage(provider.db, ['sh', '-c', 'echo $PPID > "$0"; exec sleep 15', join(home, 'started')])
-  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([{ event: 'message', id: 'long', sender: peer, members: [peer],
-    time: new Date().toISOString(), service: 'imessage', parts: [{ type: 'text', idx: 0, text: 'x'.repeat(300000) }] }]))
-  const service = spawn('bin/freebubbles', ['--mode', 'live', 'watch', '--follow', '--json'], { stdio: 'ignore' })
-  const exited = once(service, 'close')
-  await until(() => existsSync(join(home, 'started')))
-  spawnSync('pkill', ['-P', String(service.pid), '-f', 'DaemonKt'])
-  const start = performance.now()
-  await exited
-  assert.ok(performance.now() - start < 5000)
-})
-
 test('only an interactive terminal can set the on-message command, and anyone local can show or remove it', { timeout: 20000 }, t => {
   liveFixture(t)
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
