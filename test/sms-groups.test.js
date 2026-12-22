@@ -124,13 +124,13 @@ test('a late relay confirmation skips imported texts and never guesses between t
   assert.deepEqual(pending.map(id => states.get(id).state), ['failed', 'accepted'])
 })
 
-test('a new iMessage group sends its name and lets the engine create the group ID', async t => {
+test('a new iMessage group sends its name and a group ID that is known before it goes out', async t => {
   const provider = await live(t)
   const accepted = await send(provider, 'groupsend', { members: [`+${guest.slice(5)}`, friend, neighbor], title: 'Picnic', text: 'Hello group' })
   assert.equal(accepted.state, 'accepted')
   assert.deepEqual(pushes(), [{
     method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: me,
-    parts: [text('Hello group')], group_name: 'Picnic'
+    parts: [text('Hello group')], group_name: 'Picnic', group_id: accepted.result.chat.slice('group:'.length)
   }])
   const { chat } = accepted.result
   assert.match(chat, /^group:[0-9a-f-]{36}$/)

@@ -72,7 +72,13 @@ const drafts = {
   typing: ({ people }, { chat, stop }) => ['typing', { chat: people.findChat(chat, true).id, stop }]
 }
 
-async function sendNow({ provider, level }, item) {
+// The iPhone answers for an SMS after the engine is free again, usually within seconds.
+export async function sendNow(context, item) {
+  const sent = await deliver(context, item)
+  return sent.result?.sms === 'pending' ? context.provider.smsAnswer(sent.id) : sent
+}
+
+async function deliver({ provider, level = () => 'send' }, item) {
   const deadline = performance.now() + busyFor
   for (;;) {
     if (level() !== 'send') return provider.proposal(item.id)
@@ -110,7 +116,14 @@ export async function act(context, command, { request_id, ...args }) {
     id = item.id
     check(item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
     const repeated = !request_id && item === repeat && item.state !== 'pending'
-    if (item.state === 'pending') item = await sendNow(context, item)
+    if (item.state === 'pending') {
+      try {
+        item = await sendNow(context, item)
+      } catch (error) {
+        provider.giveUp(id)
+        throw error
+      }
+    }
     const view = requestView(item, people, provider.mode)
     return { ...view, ...(repeated && { repeated,
       next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }

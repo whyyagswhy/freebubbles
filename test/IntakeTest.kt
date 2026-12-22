@@ -144,6 +144,14 @@ fun main() {
         """{"signature":"AQI=","object":"one","url":"https://example.invalid/one","key":"Aw==","size":5}"""))
     check(roundTrip.signature.contentEquals(byteArrayOf(1, 2)) && roundTrip.key.contentEquals(byteArrayOf(3)) && roundTrip.size == 5uL)
 
+    val home = phoneRegion(listOf(ME, "tel:+14165550199"))
+    check(home == "CA" && phoneRegion(listOf(ME)) == null)
+    check(listOf("(416) 555-0123", "1 416 555 0123", "+1 416-555-0123", "011 1 416 555 0123").all { phoneHandle(it, home) == "tel:+14165550123" })
+    check(phoneHandle("0171 1234567", phoneRegion(listOf("tel:+491711234567"))) == "tel:+491711234567")
+    check(phoneHandle("+49 171 1234567", home) == "tel:+491711234567")
+    check(phoneHandle("(416) 555-0123", null) == "tel:4165550123")
+    check(phoneHandle("72345", home) == "tel:72345" && phoneHandle("555-0123", home) == "tel:5550123" && phoneHandle("n/a", home) == null)
+
     val smsRequest = JSONObject("""
         {"kind":"message","service":"sms","participants":["$PHONE"],"parts":[{"type":"text","idx":0,"text":"Plain"}]}
     """.trimIndent())
