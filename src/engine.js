@@ -30,6 +30,8 @@ const errors = {
   download_failed: 'The attachment could not be downloaded. It may have expired. Try again later. For a history import, run freebubbles history import --attachments again.',
   keychain_failed: 'Joining iCloud Keychain failed. Check your network, then run freebubbles history unlock again.',
   send_failed: 'OpenBubbles reported a failed send.',
+  no_sms_phone: 'No iPhone on this Apple Account can send SMS for this machine. Nothing was sent. freebubbles status has the steps for the owner.',
+  phone_lookup_failed: 'Could not ask Apple which iPhone sends SMS. Nothing was sent. Check the network and try again.',
   upload_failed: 'The file could not be uploaded. Nothing was sent. Check the network and try again.',
   too_large: 'The attachment is larger than the allowed size.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
@@ -57,6 +59,13 @@ export function keychainFields({ available, joined, reason, via } = {}) {
     history_next: available ? unlockStep : `Turn on iCloud Keychain (Passwords) on your iPhone. ${unlockStep}`
   }
 }
+
+const forwarding = 'open Settings > Apps > Messages > Text Message Forwarding (iOS 17 or older: Settings > Messages) and turn on this machine. Its name usually starts with Mac-.'
+const smsSteps = {
+  off: `Optional. For SMS and MMS through the iPhone, the owner takes the iPhone and does this: ${forwarding}`,
+  no_phone: `Optional. For SMS and MMS, the iPhone must share its number with this Apple Account. The owner signs the iPhone in to the same account, turns on iMessage and selects the number in Settings > Apps > Messages > Send & Receive. Then ${forwarding}`
+}
+export const smsFields = state => ({ sms: state, sms_next: smsSteps[state] })
 
 const config = () => join(dataPath('openbubbles'), 'session.json')
 const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.freebubbles', 'engine')
@@ -322,7 +331,7 @@ export class Engine {
     pending.method = method
     this.pending.set(id, pending)
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'history-attachments', 'enroll', 'enroll-code',
-      'keychain-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
+      'keychain-status', 'sms-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)

@@ -95,14 +95,14 @@ jobs:
         run: |
           engine/build.sh --compile "$RUNNER_TEMP/engine"
           cmp engine/daemon.jar "$RUNNER_TEMP/engine/daemon.jar"
-      - name: Test the Kotlin history and intake adapters with synthetic messages
+      - name: Test the Kotlin adapters with synthetic messages and photos
         run: |
           engine="$RUNNER_TEMP/engine"
           jars=("$engine"/OpenBubbles/lib/app/*.jar)
           cp=$(IFS=:; printf '%s' "${jars[*]}")
           "$engine"/kotlinc-*/bin/kotlinc -jvm-target 21 -classpath "$engine/daemon.jar:$cp" \
             -Xfriend-paths="$engine/daemon.jar" -d "$RUNNER_TEMP/adapters.jar" test/HistoryTest.kt test/IntakeTest.kt
-          java -Djna.library.path="$engine/OpenBubbles/lib/app/resources" \
-            -cp "$RUNNER_TEMP/adapters.jar:$engine/daemon.jar:$cp" HistoryTestKt
-          java -Djna.library.path="$engine/OpenBubbles/lib/app/resources" \
-            -cp "$RUNNER_TEMP/adapters.jar:$engine/daemon.jar:$cp" IntakeTestKt
+          for suite in HistoryTestKt IntakeTestKt; do
+            java -Djna.library.path="$engine/OpenBubbles/lib/app/resources" \
+              -cp "$RUNNER_TEMP/adapters.jar:$engine/daemon.jar:$cp" "$suite"
+          done

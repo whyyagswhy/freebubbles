@@ -39,6 +39,7 @@ function formatStatus(command, result) {
     lines.push(`History: ${clean(result.history)} (iCloud Keychain ${clean(result.keychain)}${reason})`)
     if (result.history_next) lines.push(clean(result.history_next))
   }
+  lines.push(...formatSms(result))
   if (command === 'doctor') {
     lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
       `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
@@ -56,11 +57,14 @@ function formatLeft({ needs, ask_owner, owner_todo, next }) {
   return lines
 }
 
+const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
+
 function formatSetup(result) {
   if (!result.connected) return formatLeft(result)
   return [
     '', `Connected to iMessage as Linux user ${clean(result.linux_user)}.`,
     `Send access: ${result.access}. Change it with: ${result.change_access}`,
+    ...formatSms(result),
     ...formatLeft(result)
   ]
 }

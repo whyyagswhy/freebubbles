@@ -13,7 +13,7 @@ function clip(text, length, around = '') {
 }
 
 const files = list => list.map((file, i) => typeof file === 'string' ? { part: i, name: file } :
-  compact({ part: file.part ?? i, name: file.name, mime: file.mime, size: file.size }))
+  compact({ part: file.part ?? i, name: file.name, mime: file.mime, size: file.size, live_photo: file.live_photo }))
 
 export function messageView(row, people, { length = 1000, around, chat = true } = {}) {
   const { text, truncated } = clip(row.text, length, around)
@@ -56,6 +56,8 @@ export function contactView({ handle }, people) {
   return compact({ name: people.name(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
 }
 
+const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not send it again. Check get_status: if sms is not on, pass sms_next to the owner.'
+
 const states = {
   pending: ['needs_approval', (id, demo) => `The owner runs freebubbles ${demo ? '--mode demo ' : ''}approve ${id} in a terminal within 5 minutes. Then check the request.`],
   sending: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
@@ -67,8 +69,8 @@ const states = {
 }
 
 export function requestView(item, people, mode) {
-  const [state, next] = states[item.state]
   const { chat, message, sms } = item.result ?? {}
+  const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
   const { destination } = item.action
   const where = chat && people.chat(chat)
   return compact({

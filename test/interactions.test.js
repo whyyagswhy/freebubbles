@@ -182,7 +182,7 @@ test('read receipts and typing push without confirmation; inbound receipts, reac
   }
   assert.equal(code('read', { chat: neighbor }), 'unknown_message')
   assert.equal(code('read', { chat: friend, target: 'missing' }), 'unknown_message')
-  for (const kind of ['read', 'typing']) assert.equal(code(kind, { chat: 'group:team' }), 'unsupported_action')
+  assert.equal(code('typing', { chat: 'group:team' }), 'unsupported_action')
   assert.equal(code('tapback', { chat: 'group:team', target: 'group', reaction: 'love' }), 'unsupported_action')
   assert.equal(code('file', { chat: friend }), 'unsupported_action')
   assert.equal(pushes().length, 4)
@@ -272,4 +272,25 @@ test('demo mode simulates replies, reactions, read receipts and typing without s
   assert.equal(JSON.parse(provider.db.prepare("SELECT content FROM messages WHERE reaction='love'").get().content).part, 1)
   assert.equal(provider.propose('reply', { request_id: 'demo-reply-part', chat: 'picnic', target: 'm1', text: 'Part', reply_part: '0' }).state, 'pending')
   assert.throws(() => provider.propose('send', { request_id: 'demo-no-reply', chat: 'picnic', text: 'Part', reply_part: '0' }), { code: 'invalid_input' })
+})
+
+test('reactions and typing reach an iMessage group, and marking it read stays on the devices of the owner', async t => {
+  const guid = '0a1b2c3d-0000-4000-8000-000000000001'
+  const chat = `group:${guid}`
+  const { send } = await session(t, [
+    message('plan', 1, 'Lunch?', { members: [friend, neighbor], isGroup: true, conversation: guid, title: 'Team' })
+  ])
+  const group = { participants: [friend, neighbor].toSorted(), sender: me, group_name: 'Team', group_id: guid }
+  const love = await send('tapback', { chat, target: 'plan', reaction: 'love' })
+  assert.deepEqual([love.state, love.result.chat], ['accepted', chat])
+  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'react', target: 'plan', part: 0, enable: true, text: 'Lunch?',
+    reaction: 'heart', ...group })
+  assert.deepEqual(reactionsOf('plan'), [{ sender: 'me', reaction: 'love', part: 0 }])
+  await send('tapback', { chat, target: 'plan', reaction: 'love', remove: true })
+  assert.deepEqual(reactionsOf('plan'), [])
+  await send('typing', { chat })
+  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'typing', typing: true, ...group })
+  const read = await send('read', { chat })
+  assert.deepEqual(read.result, { chat, target: 'plan', sent: true, marked: 1 })
+  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'read', participants: [me], sender: me, target: 'plan' })
 })

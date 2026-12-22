@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import Vips from 'wasm-vips'
 
@@ -18,14 +18,16 @@ async function openHeic(vips, bytes) {
   return size => pixels.thumbnailImage(size, { height: size, size: 'down' })
 }
 
-const bytes = readFileSync(process.argv[2])
+const [, , source, target] = process.argv
+const bytes = readFileSync(source)
 const vips = await Vips({ dynamicLibraries: [] })
 const fit = heic.test(bytes.toString('latin1', 4, 12)) ? await openHeic(vips, bytes) :
   size => vips.Image.thumbnailBuffer(bytes, size, { height: size, size: 'down' })
 let photo
-for (const [size, Q] of [[1568, 80], [1568, 60], [1200, 60], [900, 50], [600, 40], [300, 40]]) {
+for (const [size, Q] of target ? [[4096, 90]] : [[1568, 80], [1568, 60], [1200, 60], [900, 50], [600, 40], [300, 40]]) {
   const image = fit(size)
   photo = (image.hasAlpha() ? image.flatten({ background: [255, 255, 255] }) : image).jpegsaveBuffer({ Q, keep: 'none' })
   if (photo.length <= most) break
 }
-process.stdout.write(photo)
+if (target) writeFileSync(target, photo, { mode: 0o600 })
+else process.stdout.write(photo)

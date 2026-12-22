@@ -7,11 +7,17 @@ const run = promisify(execFile)
 const worker = fileURLToPath(new URL('photo-worker.js', import.meta.url))
 let turn = Promise.resolve()
 
-export async function shrink(path) {
-  const mine = turn.then(() => run(process.execPath, [worker, path], { encoding: 'buffer', maxBuffer: 2 ** 20, timeout: 30000, env: {} }))
+function convert(...paths) {
+  const mine = turn.then(() => run(process.execPath, [worker, ...paths], { encoding: 'buffer', maxBuffer: 2 ** 20, timeout: 30000, env: {} }))
   turn = mine.catch(() => {})
+  return mine
+}
+
+export const heicToJpeg = (source, target) => convert(source, target).then(() => true, () => false)
+
+export async function shrink(path) {
   try {
-    return { data: (await mine).stdout.toString('base64'), mimeType: 'image/jpeg' }
+    return { data: (await convert(path)).stdout.toString('base64'), mimeType: 'image/jpeg' }
   } catch {
     throw new Problem('photo_unreadable', 'This photo could not be opened. It may be damaged or in a format that is not supported.')
   }
