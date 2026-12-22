@@ -149,7 +149,14 @@ async function publicAddress(hostname) {
   return { failed: results.some(({ reason }) => /^CERT_(?:HAS_EXPIRED|NOT_YET_VALID)$/.test(reason.cause?.code)) ? 'clock' : 'offline' }
 }
 
-export const clockIsWrong = async () => (await publicAddress('cloudflare.com')).failed === 'clock'
+export async function clockIsRight() {
+  const dates = await Promise.allSettled(resolvers.map(async resolver => {
+    const { headers } = await fetch(`${resolver}?name=cloudflare.com&type=A`,
+      { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) })
+    return Date.parse(headers.get('date'))
+  }))
+  return dates.some(({ value }) => Math.abs(value - Date.now()) < 3600 * 1000)
+}
 
 export async function checkPublic(origin) {
   const { hostname } = new URL(origin)

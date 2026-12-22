@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
 const { FAKE_TAILNET, FAKE_TAILSCALE } = process.env
 const args = process.argv.slice(2).join(' ')
 const name = 'box.tail.invalid:443'
 const config = existsSync(FAKE_TAILNET) ? JSON.parse(readFileSync(FAKE_TAILNET, 'utf8')) : {}
 appendFileSync(`${FAKE_TAILNET}.calls`, args + '\n')
-const save = value => writeFileSync(FAKE_TAILNET, JSON.stringify(value))
+function save(value) {
+  writeFileSync(`${FAKE_TAILNET}.new`, JSON.stringify(value))
+  renameSync(`${FAKE_TAILNET}.new`, FAKE_TAILNET)
+}
 function fail(text) {
   console.error(text)
   process.exit(1)
