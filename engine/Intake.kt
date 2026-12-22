@@ -46,7 +46,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
                 is SetTranscriptBackgroundMessage.Set -> false
             })
         is PushChatMessage.ShareProfile -> mapOf("event" to "share_profile")
-        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1)
+        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Typing -> mapOf("event" to "typing", "typing" to body.v1, "app" to body.v2?.bundleId)
         PushChatMessage.Unschedule -> mapOf("event" to "unschedule")
         is PushChatMessage.Unsend -> mapOf("event" to "unsend", "target" to body.v1.tuuid,

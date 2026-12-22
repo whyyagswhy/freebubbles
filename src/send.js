@@ -10,20 +10,23 @@ export function checkAccess(access) {
     'You may read, not send. Only the owner can change this, with freebubbles access ask or freebubbles access send.')
 }
 
-function recipient(people, to, title, sms) {
-  if (typeof to === 'string') return oneOrList(people, to, title, sms)
+function recipient(context, to, title, sms) {
+  const { people, provider } = context
+  if (typeof to === 'string') return oneOrList(context, to, title, sms)
   const members = [...new Set(to.map(value => people.member(value)))].toSorted()
   check(members.length === to.length, 'invalid_recipient', 'Two of these are the same person. Name each person once, by phone or email if names overlap.')
-  if (members.length === 1) return recipient(people, members[0], title, sms)
+  if (members.length === 1) return recipient(context, members[0], title, sms)
+  const [latest] = title ? [] : people.groups(members)
+  sms ??= Boolean(latest) && provider.serviceOf(latest.id) === 'sms'
   const group = people.group(members, { title, sms })
-  return group ? { chat: group.id } : { members, title }
+  return { sms, ...(group ? { chat: group.id } : { members, title }) }
 }
 
-function oneOrList(people, to, title, sms) {
+function oneOrList(context, to, title, sms) {
   const list = to.split(',').map(part => part.trim()).filter(Boolean)
-  const several = list.length > 1 && attempt(() => recipient(people, list, title, sms))
+  const several = list.length > 1 && attempt(() => recipient(context, list, title, sms))
   const one = attempt(() => {
-    const { chat, handle } = people.find(to, true)
+    const { chat, handle } = context.people.find(to, true)
     check(!title, 'invalid_input', 'title names a new group. Give to a list of people, or leave title out.')
     return chat ? { chat: chat.id } : { address: handle }
   })
@@ -46,18 +49,19 @@ function settle({ found, error }) {
 }
 
 const drafts = {
-  send({ provider, people, loaded }, { to, text, reply_to, sms, title }) {
+  async send({ provider, people, loaded }, { to, text, reply_to, sms, title }) {
     check(text || loaded, 'invalid_input', 'Give text, files or both.')
-    const target = recipient(people, to, title, sms)
+    const { sms: grouped, ...target } = recipient({ provider, people }, to, title, sms)
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
     const files = loaded?.map(file => {
       const { digest, name } = provider.keep(file)
       return { digest, name }
     })
-    sms ??= Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms'
+    sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
+    const sender = sms ? await provider.smsSender?.(target.chat) : undefined
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
-      { ...target, text, files, reply_to, ...(sms && { service: 'sms' }) }]
+      { ...target, text, files, reply_to, ...(sms && { service: 'sms', sender }) }]
   },
   react({ provider }, { message, reaction, remove }) {
     const named = /^[a-z]+$/.test(reaction)
@@ -95,7 +99,7 @@ export async function act(context, command, { request_id, ...args }) {
     let repeat = earlier()
     let item = repeat
     if (!item) {
-      const [kind, params] = drafts[command]({ ...context, loaded }, args)
+      const [kind, params] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
         return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })

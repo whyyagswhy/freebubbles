@@ -73,8 +73,8 @@ private class Session(
             is PushEvent.Message -> {
                 try {
                     val relay = smsRelay
-                    if (event.v1.message is PushChatMessage.SmsConfirmSent && relay != null &&
-                        relay.confirmation.complete(id to event.v1)) return
+                    if (event.v1.message is PushChatMessage.SmsConfirmSent && !event.v1.verificationFailed &&
+                        relay?.id == event.v1.id && relay.confirmation.complete(id to event.v1)) return
                     val frame = event.v1.intakeFrame(handles)
                     if (frame == null) acknowledger.ack(id) else emit(frame + ("ack" to id))
                 } catch (_: Throwable) {}
@@ -168,9 +168,14 @@ private class Session(
         return getSmsForwardTarget(handle, number)
     }
 
-    suspend fun smsStatus(id: Long) {
-        val phone = handles.any { it.startsWith("tel:") && phoneFor(it) != null }
-        emit("id" to id, "result" to mapOf("phone" to phone))
+    suspend fun smsStatus(id: Long, request: JSONObject) {
+        val asked = request.stringOrNull("number")
+        var failed = false
+        val numbers = handles.filter { it.startsWith("tel:") && (asked == null || it == asked) }.filter {
+            try { phoneFor(it) != null } catch (_: Throwable) { failed = true; false }
+        }
+        if (failed && numbers.isEmpty()) emit("id" to id, "error" to "phone_lookup_failed")
+        else emit("id" to id, "result" to mapOf("numbers" to numbers))
     }
 
     suspend fun push(id: Long, request: JSONObject) {
@@ -488,11 +493,7 @@ private suspend fun serve(state: String) {
                 }
                 "sms-status" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    try {
-                        s.smsStatus(id)
-                    } catch (_: Throwable) {
-                        emit("id" to id, "error" to "engine_error")
-                    }
+                    s.smsStatus(id, request)
                 }
                 "push" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }

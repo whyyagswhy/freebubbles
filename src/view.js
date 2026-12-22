@@ -70,7 +70,7 @@ const states = {
 
 export function requestView(item, people, mode) {
   const { chat, message, sms } = item.result ?? {}
-  const [state, next = sms === 'pending' ? () => unconfirmedSms : undefined] = states[item.state]
+  const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
   const { destination } = item.action
   const where = chat && people.chat(chat)
   return compact({

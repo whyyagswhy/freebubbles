@@ -7,7 +7,7 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { append, check, directory, effects, frame, handles, indexSearchChunk, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
-import { configured, Engine, keychainFields, sessionPath, smsFields } from './engine.js'
+import { configured, Engine, keychainFields, problem, sessionPath, smsFields } from './engine.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -321,7 +321,7 @@ class Reviewed extends Archive {
 
   recent(input) {
     const row = this.db.prepare(`SELECT id FROM proposals WHERE json_extract(action,'$.input')=? AND state<>'failed'
-      AND expires > iif(state IN ('sending','unknown'),?,?) ORDER BY expires DESC LIMIT 1`).get(input, Date.now() - 86400000, Date.now())
+      AND expires > iif(state IN ('sending','unknown') OR json_extract(result,'$.sms')='pending',?,?) ORDER BY expires DESC LIMIT 1`).get(input, Date.now() - 86400000, Date.now())
     return row && this.proposal(row.id)
   }
 
@@ -440,11 +440,11 @@ const publicParts = parts => parts.map(({ source, ...part }) => part)
 const partFiles = parts => parts.filter(part => part.type === 'attachment')
   .map(({ name, mime, size, idx, live_photo }) => ({ name, mime, size, part: idx, live_photo }))
 
-function receivedParts(received) {
+function receivedParts(received, service) {
   const parts = []
   for (const [idx, part] of received.entries()) {
     const previous = parts.at(-1)
-    if (part.mime?.toLowerCase() === 'application/smil') continue
+    if (service === 'sms' && part.mime?.toLowerCase() === 'application/smil') continue
     if (part.iris && previous?.type === 'attachment' && !previous.iris && !previous.live_photo) {
       const { name, size, source } = part
       Object.assign(previous, { live_photo: true, source: { ...previous.source, video: { name, size, source } } })
@@ -471,7 +471,7 @@ function insertMessage(db, { id, sender, time }, chat, body) {
 function recordMessage(db, event, chat) {
   if (event.legacy) return insertMessage(db, event, chat, { ...payloads.legacy.parse(event.data), content: {} })
   const { reply_to, service, parts: received, effect, ...details } = payloads.message.parse(event.data)
-  const parts = receivedParts(received)
+  const parts = receivedParts(received, service)
   const content = Object.fromEntries(Object.entries({
     parts: publicParts(parts), effect: effects.get(effect) ?? effect, ...details
   }).filter(([, value]) => value != null))
@@ -566,15 +566,16 @@ function recordSmsActivation(db, event) {
 }
 
 function recordSmsConfirm(db, event) {
-  const { ok } = payloads.sms_confirm_sent.parse(event.data)
+  const { ok, verification_failed } = payloads.sms_confirm_sent.parse(event.data)
+  if (verification_failed) return { ok, verification_failed }
   if (ok) noteForwarding(db, true, event.time)
-  const [sent, ambiguous] = event.target ? [{ id: event.target }] : db.prepare(`SELECT id FROM messages
-    WHERE sender='me' AND service='sms' AND json_type(content,'$.sms') IS NOT NULL AND json_extract(content,'$.sms.sent') IS NULL
-      AND abs(julianday(time) - julianday(?)) <= 10 / 1440.0 LIMIT 2`).all(event.time)
-  if (sent && !ambiguous) {
-    db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
-      WHERE id=? AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), sent.id)
-    event.target = sent.id
+  const message = event.target ?? event.id
+  const { changes } = db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
+    WHERE id=? AND sender='me' AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), message)
+  event.target = changes ? message : null
+  if (changes) {
+    db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
+      WHERE state='accepted' AND json_extract(result,'$.message')=?`).run(ok ? 'accepted' : 'failed', ok ? 'sent' : 'failed', message)
   }
   return { ok }
 }
@@ -634,6 +635,7 @@ export class OpenBubbles extends Reviewed {
       this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
       throw error
     }
+    if (result.sms === 'pending') result.sms = this.relayed(result.message)
     this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
       .run(result.sms === 'failed' ? 'failed' : 'accepted', JSON.stringify(result), item.id)
     return this.proposal(item.id)
@@ -709,11 +711,16 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
+  relayed(message) {
+    const row = this.db.prepare("SELECT json_extract(content,'$.sms.sent') sent FROM messages WHERE id=?").get(message)
+    return { 1: 'sent', 0: 'failed' }[row?.sent] ?? 'pending'
+  }
+
   async sms() {
-    if (this.db.prepare('SELECT 1 FROM sms_forwarding WHERE enabled=1').get()) return smsFields('on')
     try {
-      const { phone } = await this.engine.call('sms-status')
-      return smsFields(phone ? 'off' : 'no_phone')
+      const { numbers } = await this.engine.call('sms-status')
+      if (!numbers.length) return smsFields('no_phone')
+      return smsFields(this.db.prepare('SELECT 1 FROM sms_forwarding WHERE enabled=1').get() ? 'on' : 'off')
     } catch (error) {
       if (this.engine.failure || !(error instanceof Problem)) throw error
       return smsFields('unknown')
@@ -763,7 +770,7 @@ export class OpenBubbles extends Reviewed {
     throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
 
-  prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', ...rest }) {
+  prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', sender: chosen, ...rest }) {
     check(['direct', 'send', 'groupsend', 'reply', 'tapback', 'read', 'typing'].includes(kind), 'unsupported_action',
       'Live mode supports texts, files, replies, tapbacks, read receipts and typing only.')
     const quoted = kind === 'reply' ? target : reply_to
@@ -791,17 +798,28 @@ export class OpenBubbles extends Reviewed {
     for (const message of [reply_to, target]) {
       if (message) this.requireMessage(chat, message)
     }
-    const sender = service === 'sms' ? this.smsNumber(chat) : !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
+    const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
     const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
     return { account: this.account, sender, destination, ...resolved }
   }
 
-  smsNumber(chat) {
-    const last = chat && this.db.prepare(`SELECT json_extract(content,'$.sms.using_number') number FROM messages
-      WHERE chat=? AND service='sms' ${newestFirst} LIMIT 1`).get(chat)?.number
-    const number = this.handles.includes(last) && last.startsWith('tel:') ? last : this.handles.find(handle => handle.startsWith('tel:'))
+  get numbers() { return this.handles.filter(handle => handle.startsWith('tel:')) }
+
+  smsNumber(chat, chosen) {
+    const number = [chosen, this.chatNumber(chat)].find(item => this.numbers.includes(item)) ?? this.numbers[0]
     check(number, 'no_sms_phone', smsFields('no_phone').sms_next)
     return number
+  }
+
+  chatNumber(chat) {
+    return chat && this.db.prepare(`SELECT json_extract(content,'$.sms.using_number') number FROM messages
+      WHERE chat=? AND service='sms' ${newestFirst} LIMIT 1`).get(chat)?.number
+  }
+
+  async smsSender(chat) {
+    if (this.numbers.length < 2 || this.numbers.includes(this.chatNumber(chat))) return
+    const { numbers } = await this.engine.call('sms-status')
+    return numbers[0]
   }
 
   latestReceived(chat) {
@@ -860,6 +878,11 @@ export class OpenBubbles extends Reviewed {
     }
   }
 
+  async requirePhone(number) {
+    const { numbers } = await this.engine.call('sms-status', { number })
+    if (!numbers.includes(number)) throw problem('no_sms_phone')
+  }
+
   async upload(files, work, parts) {
     for (const [idx, { digest, name }] of files.entries()) {
       const staged = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
@@ -889,6 +912,7 @@ export class OpenBubbles extends Reviewed {
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     const parts = []
     try {
+      if (service === 'sms' && action.files) await this.requirePhone(action.sender)
       await this.upload(action.files ?? [], work, parts)
       if (action.text) parts.push({ type: 'text', idx: parts.length, text: action.text })
       const result = await this.push(action, { ...request, parts })
@@ -924,7 +948,8 @@ export class OpenBubbles extends Reviewed {
   }
 
   async markRead(action) {
-    const ownDevicesOnly = isGroup(action.kind, action.destination) || this.serviceOf(action.chat, action.target) === 'sms'
+    const ownDevicesOnly = isGroup(action.kind, action.destination) ||
+      [undefined, action.target].some(message => this.serviceOf(action.chat, message) === 'sms')
     const result = await this.push(action, { kind: 'read', target: action.target, ...(ownDevicesOnly && { participants: [action.sender] }) })
     check(result.sent === true, 'unconfirmed', 'The read receipt was not confirmed.')
     const marked = await this.write(() => this.db.prepare(`UPDATE messages SET read=? WHERE chat=? AND sender<>'me' AND reaction IS NULL
