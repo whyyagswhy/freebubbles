@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -195,7 +195,7 @@ test('adapter update reuses a complete pinned runtime without a download', t => 
 test('building without a destination uses the configured engine folder', t => {
   const f = engineFixture(t)
   const result = f.run('bash', [join(f.src, 'build.sh')], { FREEBUBBLES_ENGINE: dirname(f.adapter) })
-  assert.equal(result.stdout.trim(), f.adapter)
+  assert.equal(result.stdout.trim(), realpathSync(f.adapter))
   assert.equal(result.status, 0)
 })
 
