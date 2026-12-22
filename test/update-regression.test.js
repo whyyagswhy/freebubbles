@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
 const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -190,6 +190,13 @@ test('adapter update reuses a complete pinned runtime without a download', t => 
   assert.equal(existsSync(f.downloads), false)
   assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')
   assert.equal(sha256(f.adapter), sha256('engine/daemon.jar'))
+})
+
+test('building without a destination uses the configured engine folder', t => {
+  const f = engineFixture(t)
+  const result = f.run('bash', [join(f.src, 'build.sh')], { FREEBUBBLES_ENGINE: dirname(f.adapter) })
+  assert.equal(result.stdout.trim(), f.adapter)
+  assert.equal(result.status, 0)
 })
 
 test('a corrupt bundled adapter cannot replace the installed adapter', t => {
