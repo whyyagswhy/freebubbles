@@ -3,15 +3,15 @@ import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { help } from './help.js'
-import { formatOutput, printable } from './output.js'
+import { formatOutput, inDemo, printable } from './output.js'
 import { modern, oldOptions, replaced } from './legacy.js'
 import { askLine, askYes } from './prompt.js'
 
 process.umask(0o077)
 const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
-  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access']
+  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access', 'expires']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
-const flags = ['json', 'follow', 'allow-write', 'modern', 'rotate', 'foreground',
+const flags = ['json', 'follow', 'allow-write', 'modern', 'foreground',
   'history', 'no-history', 'contacts', 'no-contacts', 'auto', 'no-auto', 'scheduled', 'attachments',
   'unread', 'sms', 'remove', 'stop', 'off', 'print']
 const options = {
@@ -30,7 +30,8 @@ let engine
 function print(value) {
   const result = { mode, ...value }
   const line = json ? JSON.stringify(result) : (process.stdout.isTTY || currentCommand === 'setup') && formatOutput(currentCommand, result)
-  return process.stdout.write((line || printable(JSON.stringify(result, null, 2))) + '\n')
+  const text = line || printable(JSON.stringify(result, null, 2))
+  return process.stdout.write((mode === 'demo' && currentCommand === 'remote' ? inDemo(text) : text) + '\n')
 }
 
 function parseNumberOption(raw) {
@@ -47,13 +48,6 @@ function versionInfo() {
 async function requireOwner() {
   const { check } = await import('./data.js')
   check(process.stdin.isTTY && process.stdout.isTTY && !json, 'owner_required', 'Only the owner can do this, in an interactive terminal.')
-}
-
-async function confirm(details) {
-  const { check } = await import('./data.js')
-  await requireOwner()
-  console.log(printable(JSON.stringify({ mode, ...details }, null, 2)))
-  check(await askYes('Do this?'), 'cancelled', 'Nothing changed.')
 }
 
 async function question(provider, { action }) {
@@ -217,6 +211,7 @@ async function main() {
     if (engine && (tool.engine || (tool.receives && input.timeout !== 0))) await connect()
     if (!v.follow) {
       const result = await invoke(provider, tool, input, settings())
+      if (command === 'status' && provider.writable) result.remote = await (await import('./remote.js')).remoteHealth(provider)
       if (result.state !== 'needs_approval' || json || !process.stdin.isTTY || !process.stdout.isTTY) return print(result)
       const item = provider.proposal(result.request_id)
       check(await askYes(`Only the owner may answer. ${await question(provider, item)}`), 'cancelled', 'Nothing was sent.')
@@ -285,23 +280,9 @@ async function main() {
     }
     return check(!left, 'cancelled', 'Nothing was sent. It still waits for your answer.')
   }
-  if (command === 'grants' || command === 'revoke') {
-    expect(command === 'grants' ? 0 : 1)
-    const { listGrants, revokeGrant } = await import('./grants.js')
-    const grants = listGrants(db)
-    if (command === 'grants') return print({ grants })
-    const grant = grants.find(g => g.id === rest[0])
-    check(grant, 'unknown_grant', 'List active grants first.')
-    await confirm({ ...grant, decision: 'revoke' })
-    return print(revokeGrant(db, grant.id))
-  }
   if (command === 'remote') {
-    const [action = 'status'] = rest
-    const allowed = { on: ['via', 'host', 'port', 'foreground'], off: [], status: [], pair: [], key: ['access', 'rotate', 'off'] }
-    check(rest.length < (action === 'key' ? 3 : 2) && Object.hasOwn(allowed, action) && fields.every(k => allowed[action].includes(k)), 'usage',
-      'Use remote on, pair, key, status or off. See freebubbles help remote.')
     const { remote } = await import('./remote.js')
-    return remote(rest, provider, { ...v, json }, { print, connect })
+    return remote(rest, fields, provider, { ...v, json }, { print, connect })
   }
   check(['serve', 'client-config', 'probe'].includes(command), 'usage', `Unknown command: ${command}. Run freebubbles help.`)
   expect(0, ['port', 'allow-write', ...({ probe: ['modern'], 'client-config': ['output'] }[command] ?? [])])
