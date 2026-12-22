@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_TAILNET, FAKE_CLOUDFLARE, HOME } = process.env
@@ -8,6 +8,10 @@ const has = name => args.includes(name)
 const after = name => args[args.indexOf(name) + 1]
 const zone = FAKE_CLOUDFLARE === 'wrong_domain' ? 'other.example' : 'example.com'
 appendFileSync(`${FAKE_TAILNET}.calls`, args.join(' ') + '\n')
+function serve(name) {
+  writeFileSync(`${FAKE_TAILNET}.new`, JSON.stringify({ Web: { [name]: { Handlers: { '/': { Proxy: after('--url') } } } }, AllowFunnel: { [name]: true } }))
+  renameSync(`${FAKE_TAILNET}.new`, FAKE_TAILNET)
+}
 function fail(text) {
   console.error(text)
   process.exit(1)
@@ -34,7 +38,7 @@ if (has('login')) {
   const { TunnelID } = JSON.parse(readFileSync(after('--credentials-file'), 'utf8'))
   if (TunnelID !== args.at(-1)) fail('wrong credentials')
   const name = 'imessage.example.com:443'
-  writeFileSync(FAKE_TAILNET, JSON.stringify({ Web: { [name]: { Handlers: { '/': { Proxy: after('--url') } } } }, AllowFunnel: { [name]: true } }))
+  serve(name)
   writeFileSync(`${FAKE_TAILNET}.pid`, String(process.pid))
   process.once('SIGTERM', () => {
     rmSync(FAKE_TAILNET, { force: true })
@@ -43,7 +47,7 @@ if (has('login')) {
   setInterval(() => {}, 1000)
 } else if (has('--url')) {
   const name = 'trial-one.trycloudflare.com:443'
-  writeFileSync(FAKE_TAILNET, JSON.stringify({ Web: { [name]: { Handlers: { '/': { Proxy: after('--url') } } } }, AllowFunnel: { [name]: true } }))
+  serve(name)
   writeFileSync(`${FAKE_TAILNET}.pid`, String(process.pid))
   if (FAKE_CLOUDFLARE !== 'slow') console.error('INF |  https://trial-one.trycloudflare.com  |\nINF Registered tunnel connection connIndex=0')
   setInterval(() => {}, 1000)
