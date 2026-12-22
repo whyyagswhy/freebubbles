@@ -38,7 +38,8 @@ history import [--since DATE] [--attachments]     Import now, or import again wi
 history unlock         Owner only. Open old messages with one device passcode. setup asks for it too`,
   service: `service install | status | uninstall     Background service (Linux systemd). setup installs it`,
   doctor: `doctor                 Status, versions and a check of the local store, for a bug report`,
-  demo: `demo                   A made-up chat, without an account. Add --mode demo to any command to practise`,
+  demo: `freebubbles --mode demo COMMAND   Practise any command on a made-up chat, without an account
+freebubbles demo                  Show that chat`,
   'on-message': `on-message -- COMMAND ARGS     Owner only. The background service runs COMMAND with new messages as JSON on stdin
 on-message             Show the command and its last error
 on-message --off       Remove it`,
