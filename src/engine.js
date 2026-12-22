@@ -228,6 +228,8 @@ export class Engine {
   closed = Promise.withResolvers()
   pending = new Map()
   idle = Promise.withResolvers()
+  sendDue = 0
+  queued = 0
   peers = new Set()
   messages = new MessageQueue()
   skipped = 0
@@ -372,19 +374,24 @@ export class Engine {
     if (!this.failure) this.output.write(JSON.stringify({ method: 'ack', event: token }) + '\n')
   }
 
+  // A send takes several calls. An import leaves the engine free for a moment, so that it does not get in between.
+  expectSend() {
+    this.sendDue = performance.now() + 2000
+  }
+
   async call(method, params = {}) {
     const history = method.startsWith('history-')
-    if (history && this.refused) await sleep(300)
     const deadline = performance.now() + 20000
-    while (this.pending.size && !this.failure) {
-      if (method === 'push') this.refused = true
-      const left = deadline - performance.now()
-      if (method === 'push' || (!history && left <= 0)) throw problem('engine_busy')
-      await (history ? this.idle.promise : Promise.race([this.idle.promise, sleep(left, undefined, { ref: false })]))
+    while (!this.failure && (this.pending.size || (history && (this.queued || performance.now() < this.sendDue)))) {
+      if (method === 'push') this.expectSend()
+      if (method === 'push' || (!history && performance.now() > deadline)) throw problem('engine_busy')
+      if (!history) this.queued++
+      await Promise.race([sleep(this.pending.size ? 1000 : 50, undefined, { ref: history }), ...(this.pending.size ? [this.idle.promise] : [])])
+      if (!history) this.queued--
     }
     if (method === 'push' && (this.failure || this.leaving)) throw problem('engine_busy')
     if (this.failure) throw this.failure
-    if (method === 'push') this.refused = false
+    if (method === 'push') this.sendDue = 0
     const id = ++this.serial
     const pending = Promise.withResolvers()
     pending.method = method
@@ -406,6 +413,7 @@ export class Engine {
         this.reported = result?.problem
       }
       if (pending.ack) this.ack(pending.ack)
+      if (['upload', 'sms-status'].includes(method)) this.expectSend()
       return result
     } finally {
       this.pending.delete(id)
