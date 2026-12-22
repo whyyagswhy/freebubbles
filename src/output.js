@@ -60,9 +60,9 @@ function formatSetup(result) {
   const { connected, tools, problem, access } = result
   if (!connected) return [...(tools ? [tools, ''] : []), ...formatLeft(result)]
   return [
-    '', `Connected to iMessage as ${result.handles.map(clean).join(', ')}.`,
+    '', `Connected to iMessage as ${result.handles.map(handle => clean(handle.replace(/^(tel:|mailto:)/, ''))).join(', ')}.`,
     `Send access: ${access}. Change it with: freebubbles access read|ask|send`,
-    ...formatHistory(result), ...formatSms(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
+    ...formatHistory(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
   ]
 }
 
