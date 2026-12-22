@@ -178,7 +178,7 @@ async function main() {
   check(process.platform !== 'win32', 'unsupported_platform', 'Use freebubbles inside Ubuntu on WSL2, not native Windows.')
   const { openProvider, OpenBubbles } = await import('./provider.js')
   const { configured, install, saveSession, sessionPath } = await import('./engine.js')
-  const { tools, invoke, parseInput } = await import('./tools.js')
+  const { tools, invoke, longestWait, parseInput } = await import('./tools.js')
   const { accessChoices, readAccess, saveAccess } = await import('./access.js')
   mode = command === 'demo' ? 'demo' : v.mode ?? (command === 'setup' || configured() ? 'live' : mode)
   const fields = Object.keys(v).filter(key => !['mode', 'json'].includes(key))
@@ -365,7 +365,7 @@ async function main() {
       throw error
     })
     for (input.after ??= provider.latest(); ;) {
-      const page = invoke(provider, tool, { ...input, timeout: 600 }, { ...settings(), signal: stop.signal })
+      const page = invoke(provider, tool, { ...input, timeout: longestWait }, { ...settings(), signal: stop.signal })
       const result = await Promise.race([page, closed].filter(Boolean))
       input.after = result.cursor
       if (result.messages.length && !print(result)) await once(process.stdout, 'drain')

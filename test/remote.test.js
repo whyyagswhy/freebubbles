@@ -223,8 +223,9 @@ test('remote keys are opt-in, origin-specific, scoped and never authorize local 
   }
   assert.equal((await writer.call('approve')).result.error.code, 'unknown_tool')
   const file = files => writer.call('send_message', { to: 'a@example.invalid', files })
-  assert.equal((await file(['/etc/hostname'])).result.error.code, 'invalid_input')
-  assert.equal((await file([{ digest: 'f'.repeat(64), name: 'x.txt' }])).result.error.code, 'unknown_file')
+  for (const item of ['/etc/hostname', { digest: 'f'.repeat(64), name: 'x.txt' }]) {
+    assert.equal((await file([item])).result.error.code, 'invalid_input')
+  }
   assert.equal(cli('status').messages, 1)
 })
 

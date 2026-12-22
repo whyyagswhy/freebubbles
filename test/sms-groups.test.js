@@ -219,7 +219,7 @@ test('CLI help lists the new flags and demo mode refuses SMS', t => {
   const help = (...args) => spawnSync('bin/freebubbles', args, { encoding: 'utf8' }).stdout
   assert.match(help('--help'), /send TO TEXT .*\[--sms\].*is a group/)
   assert.match(help('help', 'send'), /send TO \[TEXT\] .*\[--sms\] \[--title VALUE\]/)
-  assert.match(help('help', 'send'), /A list of people means a group chat/)
+  assert.match(help('help', 'send'), /A list of people means the group chat/)
   isolate(t)
   const demo = cli('--mode', 'demo', 'send', 'picnic', 'x', '--sms')
   assert.equal(demo.error.code, 'unsupported_action')
@@ -249,7 +249,7 @@ test('MCP and CLI propose SMS and group sends for owner approval only', { timeou
   const [line] = await once(createInterface({ input: child.stdout }), 'line')
   const writer = await connect(t, JSON.parse(line).url, readFileSync(join(home, 'openbubbles', 'write.token'), 'utf8'))
   const tools = (await writer.client.listTools()).tools.filter(item => !item.annotations.readOnlyHint)
-  assert.deepEqual(tools.map(item => item.name).sort(), ['mark_read', 'react', 'save_attachment', 'send_message', 'set_typing'])
+  assert.deepEqual(tools.map(item => item.name).sort(), ['mark_read', 'react', 'send_message', 'set_typing'])
   const sms = await writer.call('send_message',
     { to: [neighbor, guest], text: 'By MCP', sms: true, request_id: 'mcp-sms-group' })
   assert.deepEqual(queued(sms.result), ['pending', 'groupsend', 'sms', undefined, [neighbor, guest]])

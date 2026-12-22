@@ -32,15 +32,16 @@ test('MCP discovery, local permissions and exact one-use approval in a different
   assert.equal((await call('get_status')).result.access, 'ask')
   const tools = (await client.listTools()).tools
   const names = tools.map(tool => tool.name)
-  assert.equal(new Set(names).size, 13)
-  const changes = ['send_message', 'react', 'mark_read', 'set_typing', 'save_attachment']
+  assert.equal(new Set(names).size, 12)
+  const changes = ['send_message', 'react', 'mark_read', 'set_typing']
   for (const tool of tools) {
     assert.match(tool.name, /^[a-z]+(_[a-z]+)*$/)
     assert.equal(tool.inputSchema.additionalProperties, false)
     assert.equal(tool.annotations.readOnlyHint, !changes.includes(tool.name))
-    assert.equal(tool.annotations.openWorldHint, false)
-    assert.equal(tool.annotations.destructiveHint, false)
-    assert.ok(tool.description)
+    assert.equal(tool.annotations.openWorldHint, changes.includes(tool.name))
+    assert.equal(tool.annotations.destructiveHint, ['send_message', 'react', 'mark_read'].includes(tool.name))
+    assert.ok(tool.title && tool.description)
+    for (const [name, field] of Object.entries(tool.inputSchema.properties)) assert.ok(field.description, `${tool.name}.${name}`)
   }
   assert.equal((await call('approve')).result.error.code, 'unknown_tool')
   assert.equal((await call('read_chat', { chat: 'no' })).result.error.code, 'not_found')

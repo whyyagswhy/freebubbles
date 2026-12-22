@@ -46,15 +46,15 @@ function settle({ found, error }) {
 }
 
 const drafts = {
-  send({ provider, people, loaded }, { to, text, files, reply_to, sms, title }) {
-    check(text || files, 'invalid_input', 'Give text, files or both.')
+  send({ provider, people, loaded }, { to, text, reply_to, sms, title }) {
+    check(text || loaded, 'invalid_input', 'Give text, files or both.')
     const target = recipient(people, to, title, sms)
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
-    files = loaded?.map(file => {
+    const files = loaded?.map(file => {
       const { digest, name } = provider.keep(file)
       return { digest, name }
-    }) ?? files
+    })
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
       { ...target, text, files, reply_to, ...(sms && { service: 'sms' }) }]
   },
@@ -82,8 +82,8 @@ async function sendNow({ provider, level }, item) {
 }
 
 export async function act(context, command, { request_id, ...args }) {
-  const { provider, people, local } = context
-  const loaded = local ? args.files?.map(path => provider.load(path)) : undefined
+  const { provider, people } = context
+  const loaded = args.files?.map(path => provider.load(path))
   const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
   const earlier = () => {
     const last = request_id ? provider.known(request_id) : provider.recent(input)

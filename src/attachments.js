@@ -48,13 +48,12 @@ export function freeName(name) {
   }
 }
 
-export function destination(out, local) {
+export function destination(out) {
   check(typeof out === 'string' && out.length > 0 && out.length <= 1024 && !out.includes('\0') && !out.includes('\\'),
     'invalid_path', 'Use a file path up to 1024 characters.')
   check(!out.split('/').includes('..'), 'unsafe_path', 'Paths cannot contain "..".')
   check(!out.endsWith('/') && !['.', '..'].includes(basename(out)), 'invalid_path', 'Name the file to create.')
   const absolute = isAbsolute(out)
-  check(local || !absolute, 'unsafe_path', 'Use a path relative to the downloads folder.')
   const root = realpathSync(directory('downloads'))
   const path = absolute ? out : join(root, out)
   const parent = dirname(path)
@@ -78,7 +77,7 @@ export function destination(out, local) {
   check(!absolute || inside(root, target) || !target.split('/').some(name => name.startsWith('.')), 'unsafe_path',
     'Files from messages cannot be saved to hidden files or folders. Leave out empty to use the downloads folder.')
   check(!lstatSync(target, { throwIfNoEntry: false }), 'file_exists', 'That file already exists. Choose a new name.')
-  return { target, shown: local ? target : relative(root, target) }
+  return target
 }
 
 export function place(temp, target) {
