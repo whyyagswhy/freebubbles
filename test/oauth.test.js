@@ -455,6 +455,29 @@ test('a refresh works while the pages that describe Claude and ChatGPT cannot be
   assert.equal((await refresh(box, chatgpt, other.refresh_token)).status, 200)
 })
 
+test('a wrong clock does not end a connection', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const real = Date.now()
+  const online = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (!/^https:\/\/(cloudflare-dns\.com|dns\.google)\//.test(url)) return online(url, init)
+    if (Math.abs(Date.now() - real) > 30 * 86400000) throw new TypeError('fetch failed', { cause: { code: 'CERT_HAS_EXPIRED' } })
+    return Response.json({})
+  }
+  let { refresh_token } = await signIn(box, claude)
+  t.mock.timers.enable({ apis: ['Date'], now: real })
+  for (const days of [400, -2500]) {
+    t.mock.timers.setTime(real + days * 86400000)
+    assert.equal((await box.register([claude.redirect_uri])).status, 201)
+    assert.equal((await (await refresh(box, claude, refresh_token)).json()).error, 'server_error', `${days} days`)
+    t.mock.timers.setTime(real + 60000)
+    const renewed = await refresh(box, claude, refresh_token)
+    assert.equal(renewed.status, 200, `${days} days`)
+    refresh_token = (await renewed.json()).refresh_token
+  }
+  assert.deepEqual(listAccess(box.provider.db).map(item => item.name), ['claude'])
+})
+
 test('pressing Connect twice connects once', { timeout: 30000 }, async t => {
   const box = await start(t)
   const { page, visit } = await visitConsent(box, claude)

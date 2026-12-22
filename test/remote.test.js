@@ -411,7 +411,7 @@ test('an archive cannot be opened to the internet, and commands check their opti
 })
 
 test('status says in one line what is wrong and what to run', inService, async t => {
-  const { serving, serve } = live(t)
+  const { bin, serving, serve } = live(t)
   const port = await freePort()
   let service = await run(t, 'wait', '--follow')
   assert.equal(cli('remote', 'on', '--port', port).reachable, true)
@@ -436,6 +436,10 @@ test('status says in one line what is wrong and what to run', inService, async t
   assert.match(cli('remote', 'status').warning, /2027-06-01.*Disable key expiry/)
   delete process.env.FAKE_TAILSCALE
   await service.stop()
+  writeFileSync(join(bin, 'loginctl'), '#!/bin/sh\necho "Failed to get user: User ID 1000 is not logged in or lingering" >&2\nexit 1\n')
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n')
+  assert.match(cli('remote', 'status').warning, /when you log out.*enable-linger/)
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\necho active\n')
   const taken = createServer((req, res) => res.end()).listen(Number(port), '127.0.0.1')
   await once(taken, 'listening')
   t.after(() => taken.close())
