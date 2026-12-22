@@ -40,7 +40,7 @@ export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
     title: 'Check iMessage status',
-    description: `Check whether iMessage is connected, whether older history is unlocked, and whether you may send (access is read, ask or send). Use it first, or when another tool fails. next says what is missing.`,
+    description: `Check the connection, whether you may send (access is read, ask or send), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? onboarding(state) : { next: state.connected ? undefined : setupFirst }
       if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ connected: false }) }
@@ -80,8 +80,8 @@ export const tools = [
   {
     command: 'search', args: ['query'], name: 'search_messages',
     title: 'Search messages',
-    description: `Find messages that contain some text, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
-    schema: { query: z.string().trim().min(1).max(512).describe('Text to find, in any letter case'), chat: chat.optional(),
+    description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
+    schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
       from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
       until: when.optional().describe('Only before this time. A date includes that whole day'),
       before, limit },
@@ -126,7 +126,7 @@ export const tools = [
     title: 'Send a message',
     hints: { destructiveHint: true },
     description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
-    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A name that fits several people or chats sends nothing and returns them. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
       reply_to: id.optional().describe('ID of the message this answers, in the same chat'), files: files.optional(),
       sms: z.boolean().optional().describe('Send as SMS through the iPhone of the owner instead of iMessage. Text only'),
       title: id.optional().describe('Group name, to pick one of several groups with the same people or name a new one'), request_id: retry },

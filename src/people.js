@@ -103,7 +103,8 @@ export class People {
 
   candidates(targets) {
     return targets.map(({ chat, handle, name }) => ({ name: chat ? this.title(chat) : name,
-      ...(chat ? { chat: chat.id, last: this.last(chat.id) } : { handle: bare(handle) }) }))
+      ...(chat ? { chat: chat.id, ...(this.isGroup(chat) && { members: chat.members.map(member => this.name(member)) }), last: this.last(chat.id)?.replace(/\.\d+/, '') }
+        : { handle: bare(handle) }) }))
       .sort((a, b) => (b.last ?? '').localeCompare(a.last ?? '')).slice(0, 10)
   }
 

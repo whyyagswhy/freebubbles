@@ -47,7 +47,7 @@ export function problem(code, reason) {
   return error
 }
 
-const unlockStep = 'Owner only, because an agent cannot type the device passcode: run freebubbles history unlock in a private terminal, then freebubbles history import.'
+const unlockStep = 'Messages already on this machine can be read and searched. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import. An agent cannot type the device passcode.'
 
 export function keychainFields({ available, joined, reason, via } = {}) {
   if (joined) return { keychain: 'joined', history: 'unlocked' }
