@@ -3,6 +3,7 @@ import { check, id, Problem } from './data.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
 import { onboarding } from './setup.js'
+import { shrink } from './photo.js'
 import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
@@ -159,10 +160,19 @@ export const tools = [
     call: (context, input) => act(context, 'typing', input)
   },
   {
+    name: 'view_photo', reviewed: true, engine: true,
+    title: 'Look at a photo',
+    description: `See a photo from a message as an image, made smaller. Use it when the files of a message list a photo and what it shows matters. For videos and other files only the name and size are available, unless save_attachment is offered.`,
+    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first') },
+    call: ({ provider }, { message, part }) =>
+      provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
+        async (path, { name }) => ({ name, image: await shrink(path) }))
+  },
+  {
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
     title: 'Save an attachment',
     hints: { destructiveHint: false, openWorldHint: false },
-    description: `Save a photo or file from a message to this machine and return its path. Use it to open something listed in the files of a message. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
+    description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
     schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
       out: z.string().min(1).max(1024).optional().describe('Path for the new file. Default: a free name in the downloads folder') },
     call: ({ provider }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input })

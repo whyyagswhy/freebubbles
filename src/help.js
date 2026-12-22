@@ -15,7 +15,7 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
 
 Owner: setup, mac-code, access read|ask|send, approve ID, deny ID, history unlock|import
 Agents: connect [CLIENT], mcp, on-message -- COMMAND
-Machine: service install|status|uninstall, doctor, update, demo
+Machine: remote on|pair|key|status|off, service install|status|uninstall, doctor, update, demo
 More: freebubbles help COMMAND, help remote, help archive`
 
 const decide = 'approve ID | deny ID     Owner only. Decide on a send within 5 minutes, in a terminal'
@@ -44,18 +44,19 @@ With Node.js on the Mac: npx -y freebubbles mac-code`,
 Add freebubbles and its skill to your agent. With no name it finds the installed ones. --print writes nothing`,
   approve: decide,
   deny: decide,
-  stage: 'stage PATH             Let remote clients send this file',
-  remote: `Remote access, for agents on another machine. Every send still needs approve.
-serve [--port 7331] [--allow-write]                      Local HTTP with a token
---mode live serve --origin HTTPS_ORIGIN [--port 7332] [--chatgpt | --callback URL] [--api-key] [--allow-write]
-client-config [--port 7331] [--allow-write] [--output NEW_FILE]
-              [--origin HTTPS_ORIGIN [--api-key | --chatgpt | --callback URL]]
-review --mode live --origin HTTPS_ORIGIN [--status]      Approve a connection
-grants | revoke ID                                       See or remove connections
-stage PATH                                               Let remote clients send this file
-tunnel [--port 7332] | probe [--port 7331] [--allow-write] [--modern]
---mode demo serve --json-only --origin HTTPS_ORIGIN --chatgpt
-setup --mode demo|offline --origin HTTPS_ORIGIN [--until ISO_TIME]`,
+  remote: `Use freebubbles from Claude, Claude Duet, ChatGPT or an app on another machine.
+remote on [--via tailscale|cloudflare|HTTPS_ADDRESS] [--port 7332] [--foreground]
+    Get a free public address and print the clicks. Default: Tailscale Funnel.
+    cloudflare is a trial without an account. The address changes each time.
+remote on --via cloudflare --host imessage.example.com
+    Use your own domain on Cloudflare. Makes a tunnel only for this name.
+remote pair            A code for the page that Claude or ChatGPT opens. Works once, 10 minutes
+remote key [NAME] [--access read|ask|send] [--rotate | --off]
+    Owner only. An API key for apps that send a header. Give each app its own
+remote status | off
+grants | revoke ID     See or end connections. Each has its own access: read, ask or send
+Local HTTP with a token: serve, client-config [--output NEW_FILE], probe [--modern]
+    Each takes [--port 7331] [--allow-write]`,
   archive: `Archives: read a copy of old messages without an account. Add --mode offline after setup.
 import PATH              freebubbles JSON
 import-db PATH           A copy of the Mac chat.db

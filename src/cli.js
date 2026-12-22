@@ -8,10 +8,10 @@ import { formatOutput, printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 
 process.umask(0o077)
-const strings = ['mode', 'port', 'origin', 'callback', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
+const strings = ['mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
   'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
-const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
+const flags = ['json', 'follow', 'allow-write', 'modern', 'rotate', 'foreground',
   'history', 'no-history', 'contacts', 'no-contacts', 'auto', 'no-auto', 'scheduled', 'attachments',
   'unread', 'sms', 'remove', 'stop', 'off', 'print']
 const options = {
@@ -97,16 +97,6 @@ async function main() {
     return console.log(json ? JSON.stringify(info) : ['freebubbles', info.version, info.commit].filter(Boolean).join(' '))
   }
   if (v.help || !command || command === 'help') return console.log(await help(command === 'help' ? rest[0] : command))
-  if (command === 'review' || (command === 'setup' && (v.origin || v.mode === 'demo' || v.mode === 'offline'))) {
-    const { runReview } = await import('./review.mjs')
-    const commandIndex = tokens.find(t => t.kind === 'positional').index
-    return runReview(command, args.toSpliced(commandIndex, 1))
-  }
-  if (command === 'authorize') {
-    print({ error: { code: 'review_required', message: 'Use the current review page and the installed reviewer. Do not put a request ID on the command line.' } })
-    process.exitCode = 1
-    return
-  }
   const { check, importArchive, importContacts, importImsg, importMessagesDB } = await import('./data.js')
   check(process.platform !== 'win32', 'unsupported_platform', 'Use freebubbles inside Ubuntu on WSL2, not native Windows.')
   const { openProvider } = await import('./provider.js')
@@ -123,11 +113,6 @@ async function main() {
     expect(0)
     const { runStdio } = await import('./mcp.js')
     return runStdio(v.mode)
-  }
-  if (command === 'tunnel') {
-    expect(0, ['port'])
-    const { tunnel } = await import('./tunnel.js')
-    return print(tunnel(v.port))
   }
   if (command === 'service' || command === 'update') {
     const { manageService, update } = await import('./maintenance.js')
@@ -159,7 +144,7 @@ async function main() {
   async function connect() {
     if (!engine) return
     await provider.connect()
-    if (command === 'wait' || command === 'serve') await engine.share(provider.handles)
+    if (['wait', 'serve', 'remote'].includes(command)) await engine.share(provider.handles)
     if ((v.follow || command === 'serve') && engine.child) {
       const { runOnMessage } = await import('./on-message.js')
       const { People } = await import('./people.js')
@@ -255,6 +240,10 @@ async function main() {
       stop.abort()
       throw error
     })
+    if (engine) {
+      const { followRemote } = await import('./remote.js')
+      followRemote(provider)
+    }
     for (input.after ??= provider.latest(); ;) {
       const page = invoke(provider, tool, { ...input, timeout: longestWait }, { ...settings(), signal: stop.signal })
       const result = await Promise.race([page, closed].filter(Boolean))
@@ -263,15 +252,13 @@ async function main() {
     }
   }
   if (command === 'doctor') {
-    expect(0, ['origin', 'port'])
+    expect(0)
     const { wsl2 } = await import('./maintenance.js')
-    const { remoteStatus } = await import('./tunnel.js')
     const database = db.prepare('PRAGMA quick_check(1)').get().quick_check
     check(database === 'ok', 'database_check_failed', 'The local store failed SQLite quick_check. Preserve it and check your backups.')
-    const remote = await remoteStatus(v.origin, v.port)
     await connect()
     return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), ...await provider.sms?.(), node: process.version, platform: process.platform,
-      arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database, remote,
+      arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database,
       next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or wait.' : 'Use import, import-db or chats.' })
   }
   const imports = new Map([
@@ -283,12 +270,9 @@ async function main() {
     check(mode === 'offline', 'offline_required', 'Imports require offline mode.')
     return print(imports.get(command)(db, rest[0]))
   }
-  if (['approve', 'deny', 'stage'].includes(command)) {
+  if (['approve', 'deny'].includes(command)) {
     expect(1)
     check(provider.writable, 'demo_required', 'Use demo or live mode for this command.')
-    if (command === 'stage') {
-      return print(provider.stage(rest[0]))
-    }
     const item = provider.proposal(rest[0])
     check(item.state === 'pending', 'not_pending', 'Request expired or already reviewed.')
     await confirm({ ...item, decision: command })
@@ -306,9 +290,16 @@ async function main() {
     await confirm({ ...grant, decision: 'revoke' })
     return print(revokeGrant(db, grant.id))
   }
+  if (command === 'remote') {
+    const [action = 'status'] = rest
+    const allowed = { on: ['via', 'host', 'port', 'foreground'], off: [], status: [], pair: [], key: ['access', 'rotate', 'off'] }
+    check(rest.length < (action === 'key' ? 3 : 2) && Object.hasOwn(allowed, action) && fields.every(k => allowed[action].includes(k)), 'usage',
+      'Use remote on, pair, key, status or off. See freebubbles help remote.')
+    const { remote } = await import('./remote.js')
+    return remote(rest, provider, { ...v, json }, { print, connect })
+  }
   check(['serve', 'client-config', 'probe'].includes(command), 'usage', 'Run freebubbles --help.')
-  expect(0, ['port', 'allow-write', ...(command === 'probe' ? ['modern'] :
-    ['origin', 'callback', 'chatgpt', 'api-key', command === 'serve' ? 'json-only' : 'output'])])
+  expect(0, ['port', 'allow-write', ...({ probe: ['modern'], 'client-config': ['output'] }[command] ?? [])])
   const { runNetwork } = await import('./server.js')
   await runNetwork(command, provider, v, print, connect)
 }

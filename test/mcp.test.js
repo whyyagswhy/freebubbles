@@ -65,7 +65,7 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
     const { tools } = await client.listTools()
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
-      'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'save_attachment', 'get_request'])
+      'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)

@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { application } from '../src/server.js'
+import { localApplication } from '../src/server.js'
 import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 
@@ -86,7 +86,7 @@ export function owner(command, id, answer = id) {
   return child.stdout
 }
 
-export async function service(t, { mode = 'demo', write = true, callback, shared } = {}) {
+export async function service(t, { mode = 'demo', write = true, shared } = {}) {
   const provider = shared ?? openProvider(mode)
   const listener = createServer()
   listener.listen(0, '127.0.0.1')
@@ -97,7 +97,7 @@ export async function service(t, { mode = 'demo', write = true, callback, shared
     listener.close()
     if (!shared) provider.db.close()
   })
-  listener.on('request', application(provider, origin, callback, write))
+  listener.on('request', localApplication(provider, origin, write))
   return { port, origin, resource: origin + '/mcp' }
 }
 

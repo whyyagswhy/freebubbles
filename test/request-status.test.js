@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { openProvider } from '../src/provider.js'
-import { accessSummary } from '../src/review.mjs'
 import { cli, connect, liveFixture, service } from './support.js'
 
 function draftOf(id, mode) {
@@ -55,6 +54,4 @@ test('MCP request lookups show status, not drafts, even with a known request ID'
     }
     assert.deepEqual(draftOf(id, 'live'), action)
   }
-  const consent = accessSummary({ mode: 'live', scopes: ['messages:read'] })
-  assert.match(consent.permissions, /request status by ID, not draft contents/)
 })
