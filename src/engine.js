@@ -331,7 +331,7 @@ export class Engine {
     pending.method = method
     this.pending.set(id, pending)
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'history-attachments', 'enroll', 'enroll-code',
-      'keychain-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
+      'keychain-status', 'sms-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
