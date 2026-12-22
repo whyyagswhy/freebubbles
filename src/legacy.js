@@ -19,7 +19,7 @@ export function modern([command, ...rest], v) {
     case 'history':
       return v.chat === undefined ? [command, ...rest] : ['read', ...take('chat')]
     case 'reply':
-      v['reply-to'] = v.target
+      v['reply-to'] = v.target ?? ''
       take('target')
       return ['send', ...take('chat'), ...take('text')]
     case 'tapback':

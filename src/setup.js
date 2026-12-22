@@ -25,7 +25,12 @@ function self() {
 }
 
 function receiver() {
-  try { return manageService('status') } catch { return { unavailable: true } }
+  try {
+    const found = manageService('status')
+    return found.other_store ? { unavailable: true, other_store: true } : found
+  } catch {
+    return { unavailable: true }
+  }
 }
 
 const historyPath = () => join(dataPath(live), 'history')
@@ -93,7 +98,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
   const service = receiver()
   if (!service.unavailable && !service.active) return { ...old, next: `Run ${run} setup --json. It starts the background service.` }
   if (service.unavailable && provider?.engine.child) {
-    return { ...old, next: `This machine has no systemd user service. Keep this running to receive messages: nohup ${run} wait --follow --json >/dev/null 2>&1 &` }
+    return { ...old, next: `${service.other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'}. Keep this running to receive messages: nohup ${run} wait --follow --json >/dev/null 2>&1 &` }
   }
   if (keychain === 'needs_unlock' && choice === 'wanted') {
     return { ...old, history_next: undefined, ...send(`Old messages are still locked. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
@@ -249,7 +254,8 @@ function addToAgents() {
 }
 
 function startService(interactive) {
-  const { unavailable, active } = receiver()
+  const { unavailable, active, other_store } = receiver()
+  if (other_store) return 'The background service of this user already receives for another store, so it was left alone.'
   if (unavailable) return
   try {
     manageService('install')
