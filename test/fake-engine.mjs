@@ -55,6 +55,7 @@ function startupFrames() {
 }
 
 const uploads = new Map()
+let joined = false
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, ...request } = JSON.parse(line)
@@ -135,7 +136,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   } else if (method === 'keychain-status') {
     if (process.env.FAKE_KEYCHAIN === 'failed') emit({ id, error: 'keychain_failed', reason: 'exception:IOException' })
-    else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
+    else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: joined || process.env.FAKE_KEYCHAIN === 'joined',
       reason: process.env.FAKE_KEYCHAIN_REASON } })
   } else if (method === 'sms-status') {
     emit({ id, result: { numbers: relays().filter(number => !request.number || number === request.number) } })
@@ -147,7 +148,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     emit({ id, result: { devices } })
   } else if (method === 'clique-join') {
     if (device !== ['Test\u001b[31m iPhone', 'Test Mac'][index]) emit({ id, error: 'devices_changed' })
-    else if (index === 0 && passcode === '246810') emit({ id, result: { state: 'joined' } })
+    else if (index === 0 && passcode === '246810') {
+      joined = true
+      emit({ id, result: { state: 'joined' } })
+    }
     else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode', reason: process.env.FAKE_REASON })
   } else if (method === 'history-messages') {
     const row = { id: 'second', chat: 'chat42', sender: 'me', time: '2025-01-02T00:00:00Z', text: message.id }

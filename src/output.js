@@ -34,12 +34,7 @@ function formatStatus(command, result) {
   ]
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
-  if (result.keychain && result.keychain !== 'joined') {
-    const reason = result.keychain_reason ? `, reason: ${clean(result.keychain_reason)}` : ''
-    lines.push(`History: ${clean(result.history)} (iCloud Keychain ${clean(result.keychain)}${reason})`)
-    if (result.history_next) lines.push(clean(result.history_next))
-  }
-  lines.push(...formatSms(result))
+  lines.push(...formatHistory(result), ...formatSms(result))
   if (command === 'doctor') {
     lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
       `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
@@ -48,24 +43,26 @@ function formatStatus(command, result) {
   return lines.join('\n')
 }
 
-function formatLeft({ needs, ask_owner, owner_todo, next }) {
-  const lines = []
-  if (needs) lines.push('Needs:', ...needs.map(need => `  - ${need}`))
-  if (ask_owner) lines.push(`Ask the owner: ${ask_owner.question}`, ...Object.entries(ask_owner.answers).map(([answer, run]) => `  ${answer}: ${run}`))
-  if (owner_todo?.length) lines.push('Only the owner can do this:', ...owner_todo.map((step, i) => `  ${i + 1}. ${step.run}${step.or ? `\n     or ${step.or}` : ''}\n     ${step.where}. ${step.why}`))
-  if (next) lines.push(`Next: ${next}`)
-  return lines
+function formatHistory({ keychain, keychain_reason, history, history_next }) {
+  if (!history) return []
+  const reason = keychain_reason ? `, reason: ${clean(keychain_reason)}` : ''
+  return [`Old messages: ${clean(history)}${keychain && keychain !== 'joined' ? ` (iCloud Keychain ${clean(keychain)}${reason})` : ''}`,
+    ...(history_next ? [clean(history_next)] : [])]
+}
+
+function formatLeft({ tell_owner, next }) {
+  return [...(next ? [`Next: ${next}`] : []), ...(tell_owner ? ['', 'tell_owner:', ...tell_owner.split('\n').map(line => line && `  ${line}`)] : [])]
 }
 
 const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
 
 function formatSetup(result) {
-  if (!result.connected) return formatLeft(result)
+  const { connected, tools, problem, access } = result
+  if (!connected) return [...(tools ? [tools, ''] : []), ...formatLeft(result)]
   return [
-    '', `Connected to iMessage as Linux user ${clean(result.linux_user)}.`,
-    `Send access: ${result.access}. Change it with: ${result.change_access}`,
-    ...formatSms(result),
-    ...formatLeft(result)
+    '', `Connected to iMessage as ${result.handles.map(handle => clean(handle.replace(/^(tel:|mailto:)/, ''))).join(', ')}.`,
+    `Send access: ${access}. Change it with: freebubbles access read|ask|send`,
+    ...formatHistory(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
   ]
 }
 

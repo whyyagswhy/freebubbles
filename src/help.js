@@ -13,12 +13,16 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
   download ID [--out PATH]           Save a file from a message
   request ID                         Was a send approved, did it go out
 
-Owner: setup, mac-code, access read|ask|send, approve ID, deny ID, history unlock|import
-Agents: connect [CLIENT], mcp, on-message -- COMMAND
-Machine: remote on|pair|key|status|off, service install|status|uninstall, doctor, update, demo
-More: freebubbles help COMMAND, help remote, help archive`
+Owner, in a terminal:
+  setup                              Connect to iMessage. Run it again to continue or repair
+  approve                            Decide on sends that wait for you
+  access read|ask|send               What agents on this machine may do
+  remote on|status|off               Claude, ChatGPT and other machines. See help remote
+  on-message -- COMMAND              Run a command when a message arrives
 
-const decide = 'approve ID | deny ID     Owner only. Decide on a send within 5 minutes, in a terminal'
+connect [CLIENT], update, demo. More: freebubbles help COMMAND, help archive`
+
+const decide = 'approve [ID]           Owner only, in a terminal. Asks about each send that waits. y sends, n refuses. A send waits 5 minutes'
 
 const topics = {
   access: `access                 Show who can send
@@ -29,19 +33,25 @@ Remote connections have their own setting.
 Run it yourself in a terminal.`,
   mcp: `mcp                    MCP server over stdio, for an agent on this machine
 No port and no token. Register the command "freebubbles mcp" in your agent, or run freebubbles connect.`,
-  history: `history unlock         Owner only. Trust this machine with one device passcode
-history import [--attachments] [--since DATE]     Download Messages in iCloud. Run again to resume
-history skip           The owner does not want old messages. unlock or import turns this off`,
-  service: `service install | status | uninstall     Keep receiving in the background (Linux systemd)`,
+  history: `Old messages import by themselves after setup.
+history import [--since DATE] [--attachments]     Import now, or import again with files. Run again to resume
+history unlock         Owner only. Open old messages with one device passcode. setup asks for it too`,
+  service: `service install | status | uninstall     Background service (Linux systemd). setup installs it`,
+  doctor: `doctor                 Status, versions and a check of the local store, for a bug report`,
+  demo: `freebubbles --mode demo COMMAND   Practise any command on a made-up chat, without an account
+freebubbles demo                  Show that chat`,
+  'on-message': `on-message -- COMMAND ARGS     Owner only. The background service runs COMMAND with new messages as JSON on stdin
+on-message             Show the command and its last error
+on-message --off       Remove it`,
   update: `update [--auto | --no-auto]     Update now, or turn the daily update on or off`,
-  setup: `setup [--access send|ask|read] [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
-Owner only. Sign in on Linux in a private terminal. Run again after a failed step.
-setup --json           For agents. Asks nothing, fetches the engine and says what the owner must do`,
-  'mac-code': `mac-code               Run once on a Mac to print its activation code
+  setup: `setup                  Owner, in a terminal. Signs in, starts the background service and adds your agent
+Run it again at any time. It continues or repairs.
+setup --json           For agents. Asks nothing, does what it can and says what the owner must do`,
+  'mac-code': `mac-code               Run once on a Mac. Prints and copies its activation code
 curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
 With Node.js on the Mac: npx -y freebubbles mac-code`,
   connect: `connect [claude|codex|cursor|hermes|openclaw ...] [--print]
-Add freebubbles and its skill to your agent. With no name it finds the installed ones. --print writes nothing`,
+setup does this too. Adds freebubbles and its skill to your agent. With no name it finds the installed ones. --print writes nothing`,
   approve: decide,
   deny: decide,
   remote: `Use freebubbles from Claude, Claude Duet, ChatGPT or an app on another machine.

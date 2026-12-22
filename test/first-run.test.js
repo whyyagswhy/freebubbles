@@ -22,12 +22,13 @@ test('version and doctor report the package version and optional installed revis
 
 test('help explains history imports, wait cursors and direct sends', () => {
   const help = (...args) => spawnSync('bin/freebubbles', ['help', ...args], { encoding: 'utf8' }).stdout
-  assert.match(help('setup'), /setup .*--history .*--no-history/)
+  assert.match(help('setup'), /Run it again at any time/)
+  assert.match(help('history'), /history import .*--since/)
   assert.match(help(), /wait .*--after N/)
   assert.match(help(), /TO: chat ID, phone, email or name/)
   assert.match(help(), /send TO TEXT/)
   assert.match(help('send'), /^  file  /m)
-  assert.match(help('deny'), /^approve ID \| deny ID/)
+  assert.match(help('deny'), /^approve \[ID\] /)
   assert.match(help(), /wait .*--follow/)
   assert.match(help('wait'), /\[--follow\][^]*^  follow +\S/m)
 })
