@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { openProvider } from '../src/provider.js'
-import { cli, connect, isolate, liveFixture } from './support.js'
+import { cli, connect, isolate, liveFixture, stored, storedEvents } from './support.js'
 
 const me = 'mailto:me@example.invalid'
 const friend = 'mailto:friend@example.invalid'
@@ -41,7 +41,11 @@ async function live(t, frames = [], sms) {
 
 const send = async (provider, kind, params) => provider.decide(
   provider.propose(kind, { request_id: `req-${Math.random().toString(36).slice(2)}`, ...params }), true)
-const detail = (chat, id) => cli('message', '--chat', chat, '--target', id)
+const detail = (chat, id) => {
+  const row = stored(id)
+  assert.equal(row.chat, chat)
+  return row
+}
 
 test('an SMS to one number is relayed to the iPhone and the true outcome is recorded', async t => {
   const provider = await live(t)
@@ -58,7 +62,9 @@ test('an SMS to one number is relayed to the iPhone and the true outcome is reco
   assert.equal(row.sender, 'me')
   assert.deepEqual(row.sms, { is_phone: false, using_number: me, sent: true })
   assert.deepEqual(row.events.map(({ kind, data }) => [kind, data]), [['sms_confirm_sent', { ok: true }]])
-  assert.equal(cli('chats').chats.find(chat => chat.id === neighbor).last.service, 'sms')
+  const shown = cli('message', accepted.result.message)
+  assert.deepEqual([shown.chat, shown.from, shown.service], [neighbor, 'me', 'sms'])
+  assert.equal(provider.listChats({ limit: 20, offset: 0 }).chats.find(chat => chat.id === neighbor).last.service, 'sms')
   assert.equal(acks().length, 2)
 })
 
@@ -84,8 +90,7 @@ test('a relay confirmation that arrives late attaches to the recent unconfirmed 
   assert.deepEqual(row.events.map(event => event.id), ['late-1'])
   await provider.receive(late('late-2', false, '2026-03-01T00:00:00Z'))
   assert.equal(detail(neighbor, message).sms.sent, true)
-  const { events } = cli('events')
-  assert.deepEqual(events.map(event => [event.id, event.kind, event.target]),
+  assert.deepEqual(storedEvents().map(event => [event.id, event.kind, event.target]),
     [['late-1', 'sms_confirm_sent', message], ['late-2', 'sms_confirm_sent', null]])
 })
 
@@ -100,7 +105,7 @@ test('a late relay confirmation skips imported texts and never guesses between t
   for (const text of ['Two', 'Three']) pending.push((await send(provider, 'direct', { address: neighbor, text, service: 'sms' })).result.message)
   await provider.receive(late('late-two', '2026-01-01T00:00:40Z'))
   for (const id of pending) assert.equal(detail(neighbor, id).sms.sent, undefined)
-  assert.equal(cli('events').events.at(-1).target, null)
+  assert.equal(storedEvents().at(-1).target, null)
 })
 
 test('a new iMessage group sends its name and lets the engine create the group ID', async t => {
@@ -117,9 +122,10 @@ test('a new iMessage group sends its name and lets the engine create the group I
   assert.equal(row.text, 'Hello group')
   assert.equal(row.sender, 'me')
   assert.equal(row.service, 'imessage')
-  const summary = cli('chats').chats.find(item => item.id === chat)
-  assert.equal(summary.title, 'Picnic')
-  assert.deepEqual(summary.members, [friend, neighbor, guest].toSorted())
+  const summary = cli('chats').chats.find(item => item.chat === chat)
+  assert.equal(summary.name, 'Picnic')
+  assert.equal(summary.members.length, 3)
+  assert.deepEqual(provider.chat(chat).members, [friend, neighbor, guest].toSorted())
 })
 
 test('an existing iMessage group keeps its ID and name, and an unnamed one sends no name', async t => {
@@ -167,7 +173,7 @@ test('prepare refuses sends that cannot be delivered as requested', async t => {
   const refuse = (kind, params) => assert.throws(
     () => provider.propose(kind, { request_id: `refuse-${Math.random().toString(36).slice(2)}`, text: 'No', ...params }),
     { code: 'unsupported_action' })
-  const hashed = cli('chats').chats.find(item => item.id.startsWith('group:') && item.members.length === 3).id
+  const hashed = cli('chats').chats.find(item => item.chat.startsWith('group:') && item.members.length === 3).chat
   refuse('send', { chat: hashed })
   refuse('send', { chat: `group:${gid}`, service: 'sms' })
   refuse('groupsend', { members: [neighbor, guest], title: 'Named', service: 'sms' })
@@ -210,25 +216,30 @@ test('an iMessage group takes files and replies, and SMS and one-to-one actions 
 })
 
 test('CLI help lists the new flags and demo mode refuses SMS', t => {
-  const help = spawnSync('bin/freebubbles', ['--help'], { encoding: 'utf8' }).stdout
-  assert.match(help, /send --chat ID --text TEXT\s+\[--service imessage\|sms\]/)
-  assert.match(help, /send --member HANDLE --member HANDLE --text TEXT\s+\[--title NAME\] \[--service imessage\|sms\] Live only/)
+  const help = (...args) => spawnSync('bin/freebubbles', args, { encoding: 'utf8' }).stdout
+  assert.match(help('--help'), /send TO TEXT .*\[--sms\].*is a group/)
+  assert.match(help('help', 'send'), /send TO \[TEXT\] .*\[--sms\] \[--title VALUE\]/)
+  assert.match(help('help', 'send'), /A list of people means the group chat/)
   isolate(t)
-  const demo = cli('--mode', 'demo', 'send', '--chat', 'picnic', '--text', 'x', '--service', 'sms')
+  const demo = cli('--mode', 'demo', 'send', 'picnic', 'x', '--sms')
   assert.equal(demo.error.code, 'unsupported_action')
 })
 
 test('MCP and CLI propose SMS and group sends for owner approval only', { timeout: 20000 }, async t => {
   const home = liveFixture(t)
   assert.ok(setup().connected)
-  assert.equal(cli('send', '--address', neighbor, '--text', 'x', '--service', 'rcs').error.code, 'invalid_input')
-  const direct = cli('send', '--address', neighbor, '--text', 'By CLI', '--service', 'sms')
-  assert.deepEqual([direct.state, direct.action.kind, direct.action.service, direct.action.destination.members],
-    ['pending', 'direct', 'sms', [neighbor]])
-  const group = cli('send', '--member', neighbor, '--member', guest, '--title', 'Named', '--text', 'By CLI')
-  assert.deepEqual([group.state, group.action.kind, group.action.title, group.action.destination.members],
-    ['pending', 'groupsend', 'Named', [neighbor, guest]])
-  assert.equal(cli('send', '--member', neighbor, '--text', 'x').error.code, 'invalid_input')
+  const provider = openProvider('live')
+  t.after(() => provider.db.close())
+  const queued = result => {
+    assert.equal(result.state, 'needs_approval')
+    const { state, action } = provider.proposal(result.request_id)
+    return [state, action.kind, action.service, action.title, action.destination.members]
+  }
+  assert.equal(cli('send', neighbor, 'x', '--service', 'rcs').error.code, 'usage')
+  assert.deepEqual(queued(cli('send', neighbor, 'By CLI', '--sms')), ['pending', 'direct', 'sms', undefined, [neighbor]])
+  assert.deepEqual(queued(cli('send', `${neighbor},${guest}`, 'By CLI', '--title', 'Named')),
+    ['pending', 'groupsend', undefined, 'Named', [neighbor, guest]])
+  assert.equal(cli('send', neighbor, 'x', '--title', 'Alone').error.code, 'invalid_input')
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const port = String(listener.address().port)
@@ -238,12 +249,13 @@ test('MCP and CLI propose SMS and group sends for owner approval only', { timeou
   const [line] = await once(createInterface({ input: child.stdout }), 'line')
   const writer = await connect(t, JSON.parse(line).url, readFileSync(join(home, 'openbubbles', 'write.token'), 'utf8'))
   const tools = (await writer.client.listTools()).tools.filter(item => !item.annotations.readOnlyHint)
-  assert.deepEqual(tools.map(item => item.name).sort(), ['propose_direct', 'propose_groupsend', 'propose_message', 'propose_read', 'propose_reply',
-    'propose_tapback', 'propose_typing', 'save_attachment'])
-  const sms = await writer.call('propose_groupsend',
-    { members: [neighbor, guest], text: 'By MCP', service: 'sms', request_id: 'mcp-sms-group' })
-  assert.deepEqual([sms.structuredContent.state, sms.structuredContent.action.service], ['pending', 'sms'])
-  const invalid = await writer.call('propose_groupsend', { members: [neighbor], text: 'Too few', request_id: 'mcp-few-members' })
-  assert.equal(invalid.structuredContent.error.code, 'invalid_input')
-  assert.equal(JSON.stringify(tools.find(item => item.name === 'propose_direct').inputSchema).includes('"sms"'), true)
+  assert.deepEqual(tools.map(item => item.name).sort(), ['mark_read', 'react', 'send_message', 'set_typing'])
+  const sms = await writer.call('send_message',
+    { to: [neighbor, guest], text: 'By MCP', sms: true, request_id: 'mcp-sms-group' })
+  assert.deepEqual(queued(sms.result), ['pending', 'groupsend', 'sms', undefined, [neighbor, guest]])
+  const alone = { to: [neighbor], text: 'Too few', request_id: 'mcp-few-members' }
+  assert.equal((await writer.call('send_message', { ...alone, title: 'Alone' })).result.error.code, 'invalid_input')
+  assert.equal((await writer.call('send_message', { ...alone, to: [] })).result.error.code, 'invalid_input')
+  assert.deepEqual(queued((await writer.call('send_message', alone)).result), ['pending', 'direct', undefined, undefined, [neighbor]])
+  assert.equal(tools.find(item => item.name === 'send_message').inputSchema.properties.sms.type, 'boolean')
 })

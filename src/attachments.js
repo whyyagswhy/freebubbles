@@ -1,6 +1,8 @@
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { check, directory } from './data.js'
+import { homedir } from 'node:os'
+import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
+import { check, dataPath, directory } from './data.js'
+import { sessionPath } from './engine.js'
 
 export const sendLimit = 25 * 1024 ** 2
 export const saveLimit = 100 * 1024 ** 2
@@ -24,20 +26,42 @@ function inside(root, path) {
   return from !== '' && from !== '..' && !from.startsWith('../') && !isAbsolute(from)
 }
 
-export function destination(out, local) {
+const real = path => existsSync(path) ? realpathSync(path) : path
+
+export function guardPrivate(path) {
+  const target = real(path)
+  const roots = [...['offline', 'demo', 'openbubbles'].map(dataPath), join(homedir(), '.freebubbles'), sessionPath()].map(real)
+  check(inside(real(dataPath('openbubbles/attachments')), target) || !roots.some(root => root === target || inside(root, target)),
+    'private_file', 'That path belongs to freebubbles itself. Choose another file.')
+  const folder = dirname(target)
+  check(!target.split('/').includes('.freebubbles') && !['store.sqlite', 'account.plist'].some(name => existsSync(join(folder, name))),
+    'private_file', 'That folder belongs to another freebubbles account. Choose another file.')
+}
+
+export function freeName(name) {
+  const root = directory('downloads')
+  const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
+  const { name: stem, ext } = parse(['.', '..'].includes(clean) ? 'file' : clean)
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? stem + ext : `${stem}-${n}${ext}`
+    if (!lstatSync(join(root, candidate), { throwIfNoEntry: false })) return candidate
+  }
+}
+
+export function destination(out) {
   check(typeof out === 'string' && out.length > 0 && out.length <= 1024 && !out.includes('\0') && !out.includes('\\'),
     'invalid_path', 'Use a file path up to 1024 characters.')
   check(!out.split('/').includes('..'), 'unsafe_path', 'Paths cannot contain "..".')
   check(!out.endsWith('/') && !['.', '..'].includes(basename(out)), 'invalid_path', 'Name the file to create.')
-  check(local || !isAbsolute(out), 'unsafe_path', 'Use a path relative to the downloads folder.')
-  const root = local ? null : realpathSync(directory('downloads'))
-  const path = local ? resolve(out) : join(root, out)
+  const absolute = isAbsolute(out)
+  const root = realpathSync(directory('downloads'))
+  const path = absolute ? out : join(root, out)
   const parent = dirname(path)
-  if (!local) {
+  if (!absolute) {
     let existing = parent
     while (!lstatSync(existing, { throwIfNoEntry: false })) existing = dirname(existing)
-    const real = existsSync(existing) && realpathSync(existing)
-    check(real === root || (real && inside(root, real)), 'unsafe_path', 'The destination must stay inside the downloads folder.')
+    const found = existsSync(existing) && realpathSync(existing)
+    check(found === root || (found && inside(root, found)), 'unsafe_path', 'The destination must stay inside the downloads folder.')
     mkdirSync(parent, { recursive: true, mode: 0o700 })
   }
   let folder
@@ -46,11 +70,14 @@ export function destination(out, local) {
   } catch {
     check(false, 'invalid_path', 'The destination folder must exist.')
   }
-  check(statSync(folder).isDirectory() && (local || folder === root || inside(root, folder)),
+  check(statSync(folder).isDirectory() && (absolute || folder === root || inside(root, folder)),
     'unsafe_path', 'The destination must stay inside the downloads folder.')
   const target = join(folder, basename(path))
+  guardPrivate(target)
+  check(!absolute || inside(root, target) || !target.split('/').some(name => name.startsWith('.')), 'unsafe_path',
+    'Files from messages cannot be saved to hidden files or folders. Leave out empty to use the downloads folder.')
   check(!lstatSync(target, { throwIfNoEntry: false }), 'file_exists', 'That file already exists. Choose a new name.')
-  return { target, shown: local ? target : relative(root, target) }
+  return target
 }
 
 export function place(temp, target) {

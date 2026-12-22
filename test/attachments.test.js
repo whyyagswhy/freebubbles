@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { openProvider } from '../src/provider.js'
-import { cli, connect, liveFixture } from './support.js'
+import { invoke, tools } from '../src/tools.js'
+import { cli, connect, liveFixture, service, stored } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
 const when = n => new Date(Date.UTC(2026, 0, 2, 0, 0, n)).toISOString()
@@ -42,7 +39,7 @@ function fixture(t) {
 }
 
 const requests = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-const save = (part, out) => cli('download', '--chat', friend, '--target', 'files', '--part', String(part), '--out', out)
+const save = (part, out) => cli('download', 'files', '--part', String(part), '--out', out)
 
 test('download saves MMCS and inline attachments with private permissions and no pointers in output', t => {
   const home = fixture(t)
@@ -54,8 +51,8 @@ test('download saves MMCS and inline attachments with private permissions and no
   const text = save(4, join(home, 'note.txt'))
   assert.equal(text.size, 5)
   assert.equal(readFileSync(join(home, 'note.txt'), 'utf8'), 'pears')
-  for (const output of [mapped, text, cli('message', '--chat', friend, '--target', 'files')]) assert.doesNotMatch(JSON.stringify(output), leaks)
-  const files = cli('message', '--chat', friend, '--target', 'files').files
+  for (const output of [mapped, text, cli('message', 'files')]) assert.doesNotMatch(JSON.stringify(output), leaks)
+  const files = cli('message', 'files').files
   assert.deepEqual(files.map(file => file.part), [2, 4, 6])
   const sent = requests().filter(request => request.method === 'download')
   assert.deepEqual(sent.map(request => Object.keys(request.source)), [['mmcs'], ['inline']])
@@ -66,10 +63,7 @@ test('download saves MMCS and inline attachments with private permissions and no
 test('download refuses traversal, overwrites, unsafe folders, unknown, retracted and oversized parts', t => {
   const home = fixture(t)
   const refuse = (code, part, out) => assert.equal(save(part, out).error.code, code)
-  refuse('unsafe_path', 2, '../escape.png')
-  refuse('unsafe_path', 2, `${home}/a/../escape.png`)
   refuse('invalid_path', 2, join(home, 'missing', 'map.png'))
-  refuse('invalid_path', 2, home + '/')
   refuse('invalid_path', 2, 'back\\slash')
   writeFileSync(join(home, 'taken.png'), 'keep')
   refuse('file_exists', 2, join(home, 'taken.png'))
@@ -79,50 +73,48 @@ test('download refuses traversal, overwrites, unsafe folders, unknown, retracted
   refuse('unknown_attachment', 9, join(home, 'none.png'))
   refuse('unknown_attachment', 7, join(home, 'gone.png'))
   refuse('too_large', 6, join(home, 'huge.bin'))
-  assert.equal(cli('download', '--chat', friend, '--target', 'missing', '--part', '2', '--out', join(home, 'x')).error.code, 'unknown_attachment')
-  assert.equal(cli('download', '--chat', friend, '--target', 'files', '--part=-1', '--out', join(home, 'x')).error.code, 'invalid_input')
+  assert.equal(cli('download', 'missing', '--part', '2', '--out', join(home, 'x')).error.code, 'unknown_message')
+  assert.equal(cli('download', 'files', '--part=-1', '--out', join(home, 'x')).error.code, 'invalid_input')
   process.env.FAKE_FAILURE = 'download_failed'
   refuse('download_failed', 2, join(home, 'failed.png'))
   assert.ok(!existsSync(join(home, 'failed.png')))
   assert.deepEqual(readdirSync(home).filter(name => /png|bin|escape/.test(name)).sort(), ['link.png', 'taken.png'])
+  delete process.env.FAKE_FAILURE
+  refuse('unsafe_path', 2, `${home}/a/../escape.png`)
+  refuse('unsafe_path', 2, '../escape.png')
+  refuse('invalid_path', 2, home + '/')
 })
 
-test('MCP save_attachment needs write access, stays inside the downloads folder and returns no pointers', { timeout: 15000 }, async t => {
+test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {
   const home = fixture(t)
-  const listener = createServer().listen(0, '127.0.0.1')
-  await once(listener, 'listening')
-  const port = String(listener.address().port)
-  listener.close()
-  const child = spawn('bin/freebubbles', ['--json', 'serve', '--port', port, '--allow-write'])
-  t.after(() => child.kill())
-  const [line] = await once(createInterface({ input: child.stdout }), 'line')
-  const { url } = JSON.parse(line)
-  const token = scope => readFileSync(join(home, 'openbubbles', `${scope}.token`), 'utf8')
-  const args = { chat: friend, target: 'files', part: 2, out: 'nested/map.png' }
-  const reader = await connect(t, url, token('read'))
-  assert.ok(!(await reader.client.listTools()).tools.some(tool => tool.name === 'save_attachment'))
-  assert.equal((await reader.call('save_attachment', args)).structuredContent.error.code, 'insufficient_scope')
-  assert.doesNotMatch(JSON.stringify((await reader.call('get_message', { chat: friend, target: 'files' })).structuredContent), leaks)
-  const writer = await connect(t, url, token('write'))
-  const listed = (await writer.client.listTools()).tools.find(tool => tool.name === 'save_attachment')
-  assert.equal(listed.annotations.readOnlyHint, false)
-  const saved = (await writer.call('save_attachment', args)).structuredContent
-  assert.deepEqual(saved, { mode: 'live', name: 'map.png', mime: 'image/png', size: 9, path: 'nested/map.png' })
-  const file = join(home, 'downloads/nested/map.png')
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const { resource } = await service(t, { shared: provider })
+  for (const scope of ['read', 'write']) {
+    const { client, call } = await connect(t, resource, readFileSync(join(home, 'openbubbles', `${scope}.token`), 'utf8'))
+    assert.ok(!(await client.listTools()).tools.some(tool => tool.name === 'save_attachment'))
+    assert.equal((await call('save_attachment', { message: 'files', part: 2 })).result.error.code, 'unknown_tool')
+    assert.match(client.getInstructions(), /Files stay on the machine of the owner/)
+    const { result } = await call('get_message', { message: 'files' })
+    assert.ok(result.files.some(file => file.name === 'map.png' && file.part === 2 && file.size > 0))
+    assert.doesNotMatch(JSON.stringify(result), leaks)
+  }
+  const save = out => invoke(provider, tools.find(tool => tool.name === 'save_attachment'), { message: 'files', part: 2, out }, { local: true })
+  const file = join(realpathSync(home), 'downloads/nested/map.png')
+  assert.deepEqual(await save('nested/map.png'), { name: 'map.png', mime: 'image/png', size: 9, path: file })
   assert.equal(readFileSync(file, 'utf8'), 'largelarg')
   assert.equal(lstatSync(file).mode & 0o777, 0o600)
   assert.equal(lstatSync(join(home, 'downloads/nested')).mode & 0o777, 0o700)
-  for (const out of ['/tmp/escape.png', '../escape.png', 'nested/../../escape.png']) {
-    assert.equal((await writer.call('save_attachment', { ...args, out })).structuredContent.error.code, 'unsafe_path')
-  }
-  assert.equal((await writer.call('save_attachment', args)).structuredContent.error.code, 'file_exists')
+  for (const out of ['../escape.png', 'nested/../../escape.png']) await assert.rejects(save(out), { code: 'unsafe_path' })
+  await assert.rejects(save('nested/map.png'), { code: 'file_exists' })
   const outside = join(home, 'outside')
   mkdirSync(outside)
   symlinkSync(outside, join(home, 'downloads/link'))
-  assert.equal((await writer.call('save_attachment', { ...args, out: 'link/map.png' })).structuredContent.error.code, 'unsafe_path')
-  assert.equal((await writer.call('save_attachment', { ...args, out: 'link/new/map.png' })).structuredContent.error.code, 'unsafe_path')
+  await assert.rejects(save('link/map.png'), { code: 'unsafe_path' })
+  await assert.rejects(save('link/new/map.png'), { code: 'unsafe_path' })
   assert.deepEqual(readdirSync(outside), [])
-  assert.equal((await writer.call('save_attachment', { ...args, out: '..photos/map.png' })).structuredContent.path, '..photos/map.png')
+  assert.equal((await save('..photos/map.png')).path, join(realpathSync(home), 'downloads/..photos/map.png'))
 })
 
 test('send --file stages, uploads by token, pushes attachment parts and the sent files can be saved', async t => {
@@ -132,14 +124,14 @@ test('send --file stages, uploads by token, pushes attachment parts and the sent
   writeFileSync(first, 'image bytes')
   writeFileSync(second, 'plain bytes')
   const digest = bytes => createHash('sha256').update(bytes).digest('hex')
-  const request = cli('send', '--chat', friend, '--file', first, '--file', second, '--text', 'Here you go')
-  assert.equal(request.state, 'pending')
-  assert.deepEqual(request.action.files, [
-    { digest: digest('image bytes'), name: 'a.png', size: 11 }, { digest: digest('plain bytes'), name: 'b.txt', size: 11 }])
+  const request = cli('send', friend, 'Here you go', '--file', first, '--file', second)
+  assert.equal(request.state, 'needs_approval')
   const provider = openProvider('live')
   t.after(() => { provider.engine.close(); provider.db.close() })
+  assert.deepEqual(provider.proposal(request.request_id).action.files, [
+    { digest: digest('image bytes'), name: 'a.png', size: 11 }, { digest: digest('plain bytes'), name: 'b.txt', size: 11 }])
   await provider.connect()
-  const accepted = await provider.decide(provider.proposal(request.id), true)
+  const accepted = await provider.decide(provider.proposal(request.request_id), true)
   assert.equal(accepted.state, 'accepted')
   const log = requests()
   const uploads = log.filter(entry => entry.method === 'upload')
@@ -152,18 +144,20 @@ test('send --file stages, uploads by token, pushes attachment parts and the sent
   assert.deepEqual(push.parts.map(({ type, idx }) => [type, idx]), [['attachment', 0], ['attachment', 1], ['text', 2]])
   assert.ok(push.parts.slice(0, 2).every(part => /^[0-9a-f-]{36}$/.test(part.upload) && Object.keys(part).length === 3))
   assert.equal(push.parts[2].text, 'Here you go')
-  const row = cli('message', '--chat', friend, '--target', accepted.result.message)
+  const row = cli('message', accepted.result.message)
   assert.equal(row.text, 'Here you go')
   assert.deepEqual(row.files, [
     { name: 'a.png', mime: 'image/png', size: 11, part: 0 }, { name: 'b.txt', mime: 'text/plain', size: 11, part: 1 }])
   assert.doesNotMatch(JSON.stringify(row), leaks)
   const out = join(home, 'sent.png')
-  assert.equal(cli('download', '--chat', friend, '--target', accepted.result.message, '--part', '0', '--out', out).size, 11)
-  const only = cli('send', '--address', 'friend@example.invalid', '--file', first)
-  assert.equal(only.action.text, undefined)
-  const sentOnly = await provider.decide(provider.proposal(only.id), true)
+  assert.equal(cli('download', accepted.result.message, '--part', '0', '--out', out).size, 11)
+  const only = cli('send', 'new@example.invalid', '--file', first)
+  const { action } = provider.proposal(only.request_id)
+  assert.deepEqual([action.kind, action.text], ['direct', undefined])
+  const sentOnly = await provider.decide(provider.proposal(only.request_id), true)
   assert.deepEqual(requests().filter(entry => entry.method === 'push').at(-1).parts.map(part => part.type), ['attachment'])
-  assert.equal(cli('message', '--chat', friend, '--target', sentOnly.result.message).text, null)
+  const last = stored(sentOnly.result.message)
+  assert.deepEqual([last.chat, last.text], ['mailto:new@example.invalid', null])
 })
 
 test('sends refuse missing, oversized, unstaged and empty content, and a failed upload sends nothing', async t => {
@@ -171,22 +165,22 @@ test('sends refuse missing, oversized, unstaged and empty content, and a failed 
   const big = join(home, 'big.bin')
   writeFileSync(big, '')
   truncateSync(big, 25 * 1024 ** 2 + 1)
-  assert.equal(cli('send', '--chat', friend, '--file', join(home, 'missing.png')).error.code, 'invalid_file')
-  assert.equal(cli('send', '--chat', friend, '--file', big).error.code, 'invalid_file')
-  assert.equal(cli('send', '--chat', friend, '--file', home).error.code, 'invalid_file')
-  assert.equal(cli('send', '--chat', friend).error.code, 'invalid_input')
+  assert.equal(cli('send', friend, '--file', join(home, 'missing.png')).error.code, 'invalid_file')
+  assert.equal(cli('send', friend, '--file', big).error.code, 'invalid_file')
+  assert.equal(cli('send', friend, '--file', home).error.code, 'invalid_file')
+  assert.equal(cli('send', friend).error.code, 'invalid_input')
   const digest = 'f'.repeat(64)
   const small = join(home, 'small.png')
   writeFileSync(small, 'x')
-  const request = cli('send', '--chat', friend, '--file', small)
+  const request = cli('send', friend, '--file', small)
   process.env.FAKE_FAILURE = 'upload_failed'
   const provider = openProvider('live')
   t.after(() => { provider.engine.close(); provider.db.close() })
   await provider.connect()
   assert.throws(() => provider.propose('send', { request_id: 'unstaged-1', chat: friend, files: [{ digest, name: 'x.png' }] }),
     { code: 'unknown_file' })
-  await assert.rejects(provider.decide(provider.proposal(request.id), true), { code: 'upload_failed' })
-  assert.equal(provider.proposal(request.id).state, 'unknown')
+  await assert.rejects(provider.decide(provider.proposal(request.request_id), true), { code: 'upload_failed' })
+  assert.equal(provider.proposal(request.request_id).state, 'failed')
   assert.ok(!requests().some(entry => entry.method === 'push'))
   assert.ok(!readdirSync(join(home)).includes('downloads'))
 })
@@ -223,13 +217,17 @@ test('demo sends accept staged files and keep the 4 MiB limit', t => {
   const demo = (...args) => cli('--mode', 'demo', ...args)
   const file = join(home, 'doc.txt')
   writeFileSync(file, 'hello')
-  const request = demo('send', '--chat', 'picnic', '--file', file)
-  assert.equal(request.action.files[0].name, 'doc.txt')
-  assert.equal(demo('send', '--chat', 'picnic', '--text', 'x', '--file', join(home, 'nope')).error.code, 'invalid_file')
+  const request = demo('send', 'picnic', '--file', file)
+  assert.equal(request.state, 'needs_approval')
+  const provider = openProvider('demo')
+  t.after(() => provider.db.close())
+  assert.equal(provider.proposal(request.request_id).action.files[0].name, 'doc.txt')
+  assert.equal(demo('send', 'picnic', 'x', '--file', join(home, 'nope')).error.code, 'invalid_file')
   const big = join(home, 'big.bin')
   writeFileSync(big, '')
   truncateSync(big, 5 * 1024 ** 2)
   assert.equal(demo('stage', big).error.code, 'invalid_file')
-  assert.equal(cli('--mode', 'offline', 'send', '--chat', 'x', '--file', file).error.code, 'usage')
+  assert.equal(demo('send', 'picnic', '--file', big).error.code, 'invalid_file')
+  assert.equal(cli('--mode', 'offline', 'send', 'x', '--file', file).error.code, 'read_only')
   chmodSync(home, 0o700)
 })

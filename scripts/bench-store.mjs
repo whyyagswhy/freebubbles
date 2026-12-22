@@ -163,8 +163,8 @@ async function bench(runs) {
   }
   provider.db.close()
   const commands = {
-    '--version': ['--version'], 'chats': ['chats'], 'search word': ['search', '--query', 'Zuba'], 'search none': ['search', '--query', 'qqxxqq'],
-    'read': ['history', '--chat', busiest]
+    '--version': ['--version'], 'chats': ['chats'], 'search word': ['search', 'Zuba'], 'search none': ['search', 'qqxxqq'],
+    'read': ['read', busiest]
   }
   const once = args => {
     const { ms, readMB } = runCli(args)
