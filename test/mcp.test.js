@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { readAccess, saveAccess } from '../src/access.js'
+import { setOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, connect, isolate, liveFixture, service } from './support.js'
@@ -363,4 +364,24 @@ test('remote clients keep asking when local agents may send', { timeout: 20000 }
   assert.doesNotMatch(send.description, /files/)
   assert.equal((await call('send_message', { to: 'Ann Lee', files: [join(home, 'map.txt')] })).result.error.code, 'invalid_input')
   assert.equal(pushes().length, 0)
+})
+
+test('on-message gives the command the same JSON as waiting', { timeout: 20000 }, async t => {
+  const home = liveFixture(t)
+  process.env.FAKE_EVENTS = join(home, 'events.json')
+  writeFileSync(process.env.FAKE_EVENTS, '[]')
+  cli('setup', '--no-contacts', '--no-history')
+  const provider = new OpenBubbles()
+  t.after(() => provider.db.close())
+  const out = join(home, 'out.json')
+  setOnMessage(provider.db, ['sh', '-c', 'cat > "$0.part" && mv "$0.part" "$0"', out])
+  const peer = 'mailto:friend@example.invalid'
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([{ event: 'message', id: 'ping', sender: peer, members: [peer],
+    time: new Date().toISOString(), service: 'imessage', parts: [{ type: 'text', idx: 0, text: 'hi' }] }]))
+  const child = spawn('bin/freebubbles', ['--mode', 'live', 'wait', '--follow', '--json'], { stdio: 'ignore' })
+  t.after(() => child.kill())
+  while (!existsSync(out)) await sleep(50)
+  const { messages, cursor } = cli('wait', '--after', '1', '--timeout', '0')
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { messages, cursor })
+  assert.equal(messages[0].from, 'friend@example.invalid')
 })
