@@ -98,7 +98,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
     return { ...old, history_next: undefined, ...send(`Old messages are still locked. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
   }
   if (service.linger === false) {
-    return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, run there:\n   sudo loginctl enable-linger ${username}`) }
+    return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, someone who may use sudo runs there:\n   sudo loginctl enable-linger ${username}`) }
   }
   return { ...old, next: `Ready. Try ${run} chats.` }
 }
@@ -324,5 +324,5 @@ export async function setup(v, { json, track }) {
   const trouble = startService(interactive)
   const left = nextStep({ connected: true, ...keychain })
   return { ...status, ...keychain, imported_contacts, ...imported, access: readAccess(live), tools: addToAgents(),
-    ...(trouble && { problem: trouble }), ...left, ...(interactive && { next: left.tell_owner ? 'Do what tell_owner says. Then tell your agent that setup is done.' : 'Tell your agent that setup is done.' }) }
+    ...(trouble && { problem: trouble }), ...left, ...(interactive && { next: left.tell_owner ? 'One step is left, below. Then tell your agent that setup is done.' : 'Tell your agent that setup is done.' }) }
 }

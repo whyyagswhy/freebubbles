@@ -66,7 +66,7 @@ async function question(provider, { action }) {
   const members = destination.members.map(member => destination.members.length > 1 ? people.name(member) : bare(member)).join(', ')
   const who = name === members ? name : `${name} (${members})`
   const label = reaction === 'emoji' ? emoji : reaction
-  const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => file.name)].join(' and ')
+  const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => JSON.stringify(file.name))].join(' and ')
   return printable({
     tapback: remove ? `Remove ${label} from ${quoted} in the chat with ${who}?` : `React with ${label} to ${quoted} in the chat with ${who}?`,
     read: `Mark the chat with ${who} as read?`,
