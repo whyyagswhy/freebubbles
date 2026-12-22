@@ -1,3 +1,5 @@
+import com.google.i18n.phonenumbers.NumberParseException
+import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.localob.messaging.backend.rust.*
 import org.json.JSONObject
 import java.time.Instant
@@ -183,6 +185,21 @@ internal class Uploads(private val limit: Int = 64) {
 internal fun pushParticipants(request: JSONObject): List<String> {
     val participants = requireNotNull(request.optJSONArray("participants"))
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }
+}
+
+private val phones = PhoneNumberUtil.getInstance()
+
+private fun parsePhone(number: String, region: String?) =
+    try { phones.parse(number, region) } catch (_: NumberParseException) { null }
+
+// Contacts are often saved the way they are dialled at home, so the owner's own number says which country is meant.
+internal fun phoneRegion(handles: List<String>): String? = handles.filter { it.startsWith("tel:") }
+    .firstNotNullOfOrNull { handle -> parsePhone(handle.removePrefix("tel:"), null)?.let(phones::getRegionCodeForNumber) }
+
+internal fun phoneHandle(number: String, region: String?): String? {
+    val parsed = parsePhone(number, region)?.takeIf(phones::isValidNumber)
+    val digits = parsed?.let { phones.format(it, PhoneNumberUtil.PhoneNumberFormat.E164) } ?: number.filter { it.isDigit() || it == '+' }
+    return digits.takeIf { it.isNotEmpty() }?.let { "tel:$it" }
 }
 
 private val groupId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
