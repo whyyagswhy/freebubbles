@@ -192,9 +192,10 @@ private val phones = PhoneNumberUtil.getInstance()
 private fun parsePhone(number: String, region: String?) =
     try { phones.parse(number, region) } catch (_: NumberParseException) { null }
 
-// Contacts are often saved the way they are dialled at home, so the owner's own number says which country is meant.
+// Contacts are often saved the way they are dialled at home, so the owner's own numbers say which country is meant, if they agree.
 internal fun phoneRegion(handles: List<String>): String? = handles.filter { it.startsWith("tel:") }
-    .firstNotNullOfOrNull { handle -> parsePhone(handle.removePrefix("tel:"), null)?.let(phones::getRegionCodeForNumber) }
+    .mapNotNull { parsePhone(it.removePrefix("tel:"), null) }
+    .takeIf { own -> own.distinctBy { it.countryCode }.size == 1 }?.firstNotNullOfOrNull(phones::getRegionCodeForNumber)
 
 internal fun phoneHandle(number: String, region: String?): String? {
     val parsed = parsePhone(number, region)?.takeIf(phones::isValidNumber)

@@ -253,6 +253,23 @@ test('a group SMS that was going out when the engine died waits for the iPhone',
   await until(() => state().result.sms === 'sent')
 })
 
+test('an answer from the iPhone that comes before the confirmation still settles the SMS', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const add = provider.db.prepare("INSERT INTO proposals (id,action,expires,state,result) VALUES (?,?,?,?,json_object('message',?))")
+  for (const [id, ok, state] of [['sent-sms', true, 'unknown'], ['failed-sms', false, 'unknown'], ['early-sms', false, 'sending']]) {
+    add.run(id, JSON.stringify({ kind: 'direct', service: 'sms', text: 'hi', sender: 'tel:+15550100009',
+      destination: { members: ['tel:+15550100001'] } }), Date.now(), state, `ID-${id}`)
+    await provider.receive({ event: 'sms_confirm_sent', ok, id: `answer-${id}`, sender: 'mailto:me@example.invalid',
+      members: ['tel:+15550100001'], target: `ID-${id}`, isGroup: false, time: new Date().toISOString() })
+    await provider.receive({ event: 'send_confirm', uuid: `ID-${id}`, ok: true })
+    const { state: settled, result } = provider.proposal(id)
+    assert.deepEqual([settled, result.sms], ok ? ['accepted', 'sent'] : ['failed', 'failed'])
+    assert.equal(provider.message(provider.locate(`ID-${id}`)).text, 'hi')
+  }
+})
+
 test('while missed messages come in after a start, status already says that the disk is full', { timeout: 30000 }, async t => {
   box(t)
   const owner = open(t)
@@ -399,13 +416,14 @@ test('a new chat with a number that has no country code asks for it, and a short
   process.env.FAKE_PHONE = 'tel:+15550100009'
   const provider = open(t)
   await provider.connect()
-  provider.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  provider.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone'), ('tel:54321','My Bank')")
   const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
   await assert.rejects(act(context, 'send', { to: 'Bob Stone', text: 'hi' }), { code: 'no_country_code' })
   append(provider.db, { chats: [{ id: 'tel:72345', title: 'tel:72345', members: ['tel:72345'] }],
     messages: [{ id: 'code', chat: 'tel:72345', sender: 'tel:72345', time: new Date().toISOString(), text: '1234', service: 'sms' }] })
   assert.equal((await act(context, 'send', { to: 'tel:72345', text: 'STOP' })).state, 'sent')
-  assert.deepEqual(pushes().map(({ participants }) => participants), [['tel:72345']])
+  assert.equal((await act(context, 'send', { to: 'My Bank', text: 'BAL', sms: true })).state, 'sent')
+  assert.deepEqual(pushes().map(({ participants }) => participants), [['tel:72345'], ['tel:54321']])
 })
 
 test('the receiver reads contacts again when earlier ones have no country code', { timeout: 20000 }, async t => {
@@ -415,4 +433,9 @@ test('the receiver reads contacts again when earlier ones have no country code',
   receiver(t)
   await until(() => requests().some(({ method }) => method === 'contacts-sync'))
   await until(() => !store.db.prepare("SELECT 1 FROM contacts WHERE handle='tel:4165550123'").get())
+  store.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  const provider = open(t)
+  await provider.connect()
+  await provider.repairContacts()
+  assert.equal(requests().filter(({ method }) => method === 'contacts-sync').length, 1)
 })
