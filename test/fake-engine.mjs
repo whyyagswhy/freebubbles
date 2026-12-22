@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
@@ -73,7 +73,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     console.log('unexpected private diagnostic')
     break
   }
-  if (method === 'enroll' && process.env.FAKE_ENROLL) {
+  if (method.startsWith('enroll') && process.env.FAKE_ENROLL_STEPS) {
+    const [step, ...rest] = JSON.parse(readFileSync(process.env.FAKE_ENROLL_STEPS, 'utf8'))
+    writeFileSync(process.env.FAKE_ENROLL_STEPS, JSON.stringify(rest))
+    if (step === 'done') writeFileSync(join(process.argv.at(-2), 'account.plist'), '', { mode: 0o600 })
+    emit({ id, result: { state: step, ...(step === 'done' && { keychain: process.env.FAKE_KEYCHAIN ?? 'joined' }) } })
+  } else if (method === 'enroll' && process.env.FAKE_ENROLL) {
     if (process.env.FAKE_ENROLL === 'done') deliver([['during-setup', { ...message, id: 'during-setup' }]])
     emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN,
       keychain_reason: process.env.FAKE_KEYCHAIN_REASON, keychain_via: process.env.FAKE_KEYCHAIN_REASON && 'circle' } })

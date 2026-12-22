@@ -1,9 +1,12 @@
-#!/usr/bin/env node
+#!/bin/sh
+':' //; n="$HOME/.freebubbles/node/bin"; [ ! -x "$n/node" ] || PATH="$n:$PATH"; exec node "$0" "$@"
 const [major, minor] = process.versions.node.split('.').map(Number)
 const args = process.argv.slice(2)
 const help = !args.length || args[0] === 'help' ||
   ['-h', '--help'].includes(args.find(arg => ['-h', '--help', '--'].includes(arg)))
-if (!help && (major < 24 || (major === 24 && minor < 13))) {
+if (!help && args.find(arg => !arg.startsWith('-')) === 'mac-code') {
+  import('../src/mac-code.js')
+} else if (!help && (major < 24 || (major === 24 && minor < 13))) {
   const message = `Node.js ${process.versions.node} is too old. Install Node.js 24.13 or newer from https://nodejs.org/en/download.`
   console.log(process.argv.includes('--json') ? JSON.stringify({ error: { code: 'node_too_old', message } }) : `node_too_old: ${message}`)
   process.exitCode = 1

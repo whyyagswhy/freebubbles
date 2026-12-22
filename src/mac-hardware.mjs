@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
@@ -166,8 +166,9 @@ function required(value, name) {
 }
 
 function readRegistry() {
-  const python = existsSync('/usr/bin/python3') ? '/usr/bin/python3' : 'python3'
-  const output = execFileSync(python, ['-I', '-c', IOKIT_HELPER], { encoding: 'utf8', timeout: 30000 })
+  const tools = spawnSync('/usr/bin/xcode-select', ['-p'], { stdio: 'ignore' }).status === 0
+  const python = tools && existsSync('/usr/bin/python3') ? '/usr/bin/python3' : 'python3'
+  const output = execFileSync(python, ['-I', '-c', IOKIT_HELPER], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] })
   return JSON.parse(output)
 }
 

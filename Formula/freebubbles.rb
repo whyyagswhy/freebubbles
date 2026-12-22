@@ -9,7 +9,7 @@ class Freebubbles < Formula
 
   def install
     system "npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"
-    libexec.install "bin", "src", "engine", "node_modules", "package.json"
+    libexec.install "bin", "src", "engine", "skills", "node_modules", "package.json"
     bin.install_symlink libexec/"bin/freebubbles"
   end
 
