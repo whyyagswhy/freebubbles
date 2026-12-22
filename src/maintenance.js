@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, release } from 'node:os'
+import { homedir, release, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { check } from './data.js'
@@ -50,7 +50,7 @@ function quote(value) {
   return JSON.stringify(value.replaceAll('%', '%%'))
 }
 
-function executablePaths() {
+export function executablePaths() {
   const target = join(root, 'bin/freebubbles')
   const entry = resolve(process.argv[1])
   const cli = managed ? join(current, 'bin/freebubbles') :
@@ -169,6 +169,15 @@ WantedBy=timers.target
   return { unit: name, enabled: enable }
 }
 
+function lingers() {
+  const { status, stdout } = spawnSync('loginctl', ['show-user', userInfo().username, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
+  return status === 0 ? stdout.trim() === 'yes' : undefined
+}
+
+export function keepRunning() {
+  if (lingers() === false) spawnSync('loginctl', ['--no-ask-password', 'enable-linger'], { stdio: 'ignore', timeout: 10000 })
+}
+
 export function manageService(action) {
   check(process.platform === 'linux', 'systemd_unavailable', unavailable)
   if (action !== 'status') return unitsFor(service, action === 'install')
@@ -177,6 +186,7 @@ export function manageService(action) {
   return {
     installed,
     active: installed && receiverActive(),
+    linger: lingers(),
     auto_update: owned(timer) && systemctl('show', timer, '--property=ActiveState', '--value') === 'active'
   }
 }

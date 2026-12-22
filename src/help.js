@@ -30,11 +30,18 @@ Run it yourself in a terminal.`,
   mcp: `mcp                    MCP server over stdio, for an agent on this machine
 No port and no token. Register the command "freebubbles mcp" in your agent, or run freebubbles connect.`,
   history: `history unlock         Owner only. Trust this machine with one device passcode
-history import [--attachments] [--since DATE]     Download Messages in iCloud. Run again to resume`,
+history import [--attachments] [--since DATE]     Download Messages in iCloud. Run again to resume
+history skip           The owner does not want old messages. unlock or import turns this off`,
   service: `service install | status | uninstall     Keep receiving in the background (Linux systemd)`,
   update: `update [--auto | --no-auto]     Update now, or turn the daily update on or off`,
-  setup: `setup [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
-Owner only. Sign in on Linux in a private terminal. Run again after a failed step.`,
+  setup: `setup [--access send|ask|read] [--state PATH] [--contacts | --no-contacts] [--history | --no-history]
+Owner only. Sign in on Linux in a private terminal. Run again after a failed step.
+setup --json           For agents. Asks nothing, fetches the engine and says what the owner must do`,
+  'mac-code': `mac-code               Run once on a Mac to print its activation code
+curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
+With Node.js on the Mac: npx -y freebubbles mac-code`,
+  connect: `connect [claude|codex|cursor|hermes|openclaw ...] [--print]
+Add freebubbles and its skill to your agent. With no name it finds the installed ones. --print writes nothing`,
   approve: decide,
   deny: decide,
   stage: 'stage PATH             Let remote clients send this file',
