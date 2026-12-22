@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
@@ -321,9 +321,9 @@ test('local file sends take a path, but never freebubbles own files, and downloa
     size: 4, source: { inline } }] }))
   await call('wait_for_messages', { timeout: 1, after: 0 })
   const saved = await call('save_attachment', { message: 'photo' })
-  assert.equal(saved.path, join(home, 'downloads/pic.txt'))
+  assert.equal(saved.path, join(realpathSync(home), 'downloads/pic.txt'))
   assert.equal(readFileSync(saved.path, 'utf8'), 'read')
-  assert.equal((await call('save_attachment', { message: 'photo' })).path, join(home, 'downloads/pic-2.txt'))
+  assert.equal((await call('save_attachment', { message: 'photo' })).path, join(realpathSync(home), 'downloads/pic-2.txt'))
   assert.equal((await call('save_attachment', { message: 'photo', out: join(home, 'openbubbles/other') })).error.code, 'private_file')
   const other = join(home, 'work/openbubbles')
   mkdirSync(other, { recursive: true, mode: 0o700 })

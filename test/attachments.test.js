@@ -101,7 +101,7 @@ test('files never travel over HTTP, and local saves stay inside the downloads fo
     assert.doesNotMatch(JSON.stringify(result), leaks)
   }
   const save = out => invoke(provider, tools.find(tool => tool.name === 'save_attachment'), { message: 'files', part: 2, out }, { local: true })
-  const file = join(home, 'downloads/nested/map.png')
+  const file = join(realpathSync(home), 'downloads/nested/map.png')
   assert.deepEqual(await save('nested/map.png'), { name: 'map.png', mime: 'image/png', size: 9, path: file })
   assert.equal(readFileSync(file, 'utf8'), 'largelarg')
   assert.equal(lstatSync(file).mode & 0o777, 0o600)
@@ -114,7 +114,7 @@ test('files never travel over HTTP, and local saves stay inside the downloads fo
   await assert.rejects(save('link/map.png'), { code: 'unsafe_path' })
   await assert.rejects(save('link/new/map.png'), { code: 'unsafe_path' })
   assert.deepEqual(readdirSync(outside), [])
-  assert.equal((await save('..photos/map.png')).path, join(home, 'downloads/..photos/map.png'))
+  assert.equal((await save('..photos/map.png')).path, join(realpathSync(home), 'downloads/..photos/map.png'))
 })
 
 test('send --file stages, uploads by token, pushes attachment parts and the sent files can be saved', async t => {
