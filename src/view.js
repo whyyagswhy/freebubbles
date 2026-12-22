@@ -59,7 +59,7 @@ export function contactView({ handle }, people) {
 const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not send it again. Check get_status: if sms is not on, pass sms_next to the owner.'
 
 const states = {
-  pending: ['needs_approval', (id, demo) => `The owner runs freebubbles ${demo ? '--mode demo ' : ''}approve ${id} in a terminal within 5 minutes. Then check the request.`],
+  pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
   sending: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
   unknown: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
   accepted: ['sent'], simulated: ['simulated', () => 'Demo only. Nothing left this machine.'],

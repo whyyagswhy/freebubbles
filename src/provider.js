@@ -315,6 +315,11 @@ class Reviewed extends Archive {
     return item
   }
 
+  waiting() {
+    return this.db.prepare("SELECT id FROM proposals WHERE state='pending' AND expires > ? ORDER BY expires").all(Date.now())
+      .map(({ id }) => this.proposal(id))
+  }
+
   known(id) {
     return this.db.prepare('SELECT 1 FROM proposals WHERE id=?').get(id) && this.proposal(id)
   }
@@ -416,12 +421,17 @@ function running(pid) {
   }
 }
 
+export function importRunning(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='import_owner'").get()) return false
+  const owner = db.prepare('SELECT pid FROM import_owner WHERE id=1').get()
+  return Boolean(owner && running(owner.pid))
+}
+
 function claimImport(db) {
   transaction(db, () => {
     db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
-    const owner = db.prepare('SELECT pid FROM import_owner WHERE id=1').get()
-    check(!owner || !running(owner.pid), 'import_busy',
-      'Another history import is running for this store. Wait for it to finish, then try again.')
+    check(!importRunning(db), 'import_busy',
+      'Old messages are already being imported. freebubbles status says when that is done.')
     db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
   })
 }
@@ -791,7 +801,7 @@ export class OpenBubbles extends Reviewed {
       await worker.terminate()
       await retryBusy(this.db, () => this.db.prepare('DELETE FROM import_owner WHERE pid=?').run(process.pid))
     }
-    throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
+    throw new Problem('history_failed', 'Could not import history. Check the free disk space, then run freebubbles history import again.')
   }
 
   prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', sender: chosen, ...rest }) {

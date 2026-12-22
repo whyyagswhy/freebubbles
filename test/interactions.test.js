@@ -230,10 +230,10 @@ test('new tools queue owner proposals through the CLI, and send --reply-to reach
     ['usage', 'typing', friend, '--remove']
   ]) assert.equal(cli(...args).error?.code, code, args.join(' '))
 
-  const review = spawnSync('python3', ['test/terminal.py', 'send', 'reply-e2e', 'reply-e2e',
+  const review = spawnSync('python3', ['test/terminal.py', 'send', 'reply-e2e', 'y',
     friend, 'Approved', '--reply-to', 'dinner'], { timeout: 15000, encoding: 'utf8' })
   assert.equal(review.status, 0, review.stdout + review.stderr)
-  assert.match(review.stdout, /"reply_to": "dinner"/)
+  assert.match(review.stdout, /Send "Approved" to \S+@\S+, as a reply to ".+"\? \[y\/N\]/)
   assert.deepEqual(pushes().at(-1), {
     method: 'push', kind: 'message', participants: [friend], sender: me, parts: [text('Approved')],
     reply_to: 'dinner', reply_part: '0:0:12'

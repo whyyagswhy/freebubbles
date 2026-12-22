@@ -1,14 +1,14 @@
 import { parseArgs } from 'node:util'
-import { createInterface } from 'node:readline/promises'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { help } from './help.js'
 import { formatOutput, printable } from './output.js'
-import { askHidden, askLine } from './prompt.js'
+import { modern, oldOptions, replaced } from './legacy.js'
+import { askLine, askYes } from './prompt.js'
 
 process.umask(0o077)
-const strings = ['mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
+const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
   'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'rotate', 'foreground',
@@ -29,7 +29,7 @@ let engine
 
 function print(value) {
   const result = { mode, ...value }
-  const line = json ? JSON.stringify(result) : process.stdout.isTTY && formatOutput(currentCommand, result)
+  const line = json ? JSON.stringify(result) : (process.stdout.isTTY || currentCommand === 'setup') && formatOutput(currentCommand, result)
   return process.stdout.write((line || printable(JSON.stringify(result, null, 2))) + '\n')
 }
 
@@ -44,53 +44,39 @@ function versionInfo() {
   return /^[a-f0-9]{40}$/.test(commit) ? { version, commit } : { version }
 }
 
-async function unlockHistory(engine, state) {
-  const { check } = await import('./data.js')
-  const { problem } = await import('./engine.js')
-  check(process.stdin.isTTY && process.stdout.isTTY && !json, 'owner_required',
-    'Run freebubbles history unlock yourself in a private interactive terminal, without --json. It asks for a device passcode.')
-  const status = await engine.call('keychain-status')
-  if (!status?.available) throw problem('keychain_unavailable')
-  const next = 'Run freebubbles history import to download Messages in iCloud.'
-  if (status.joined) return { unlocked: true, next }
-  const { devices } = await engine.call('clique-bottles')
-  if (!devices?.length) throw problem('no_trusted_devices')
-  const label = value => printable(String(value ?? '').replace(/\s+/g, ' ').trim())
-  console.log('Trusted devices on this Apple Account:')
-  devices.forEach((device, i) => console.log(`  ${i + 1}. ${label(device.name)} (${label(device.model)})`))
-  const choice = devices.length === 1 ? 1 : Number(await askLine(`Device number [1-${devices.length}]: `))
-  const device = devices[choice - 1]
-  if (!device) throw problem('unknown_device')
-  const passcode = await askHidden(`Passcode for ${label(device.name)} (hidden): `)
-  check(passcode, 'cancelled', 'Nothing changed.')
-  check(!device.digits || (passcode.length === device.digits && /^\d+$/.test(passcode)), 'invalid_passcode',
-    `Enter the ${device.digits}-digit passcode of ${label(device.name)}. Nothing was sent.`)
-  await engine.call('clique-join', { index: device.index, device: device.name, passcode })
-  return { unlocked: true, passcode_file: join(state, 'keychain-passcode'), next }
-}
-
 async function requireOwner() {
   const { check } = await import('./data.js')
-  check(process.stdin.isTTY && process.stdout.isTTY, 'owner_required', 'Only the owner can do this, in an interactive terminal.')
+  check(process.stdin.isTTY && process.stdout.isTTY && !json, 'owner_required', 'Only the owner can do this, in an interactive terminal.')
 }
 
-async function confirm({ action, ...details }) {
+async function confirm(details) {
   const { check } = await import('./data.js')
   await requireOwner()
-  const { input, ...shown } = action ?? {}
-  console.log(printable(JSON.stringify({ mode, ...details, ...(action && { action: shown }) }, null, 2)))
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    const answer = await rl.question('Type the exact request ID to confirm, or press Enter to cancel: ')
-    check(answer === details.id, 'cancelled', 'Nothing changed.')
-  } finally {
-    rl.close()
-  }
+  console.log(printable(JSON.stringify({ mode, ...details }, null, 2)))
+  check(await askYes('Do this?'), 'cancelled', 'Nothing changed.')
+}
+
+async function question(provider, { action }) {
+  const { bare, People } = await import('./people.js')
+  const { chat, kind, text, files, service, reaction, emoji, remove, stop, destination } = action
+  const people = new People(provider.db, provider.handles)
+  const target = kind !== 'read' && (action.reply_to ?? action.target)
+  const quoted = target && JSON.stringify(provider.message({ chat, target }).text ?? '')
+  const name = people.title(destination)
+  const members = destination.members.map(member => destination.members.length > 1 ? people.name(member) : bare(member)).join(', ')
+  const who = name === members ? name : `${name} (${members})`
+  const label = reaction === 'emoji' ? emoji : reaction
+  const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => JSON.stringify(file.name))].join(' and ')
+  return printable({
+    tapback: remove ? `Remove ${label} from ${quoted} in the chat with ${who}?` : `React with ${label} to ${quoted} in the chat with ${who}?`,
+    read: `Mark the chat with ${who} as read?`,
+    typing: stop ? `Stop showing ${who} that a reply is being typed?` : `Show ${who} that a reply is being typed?`
+  }[kind] ?? `Send ${what} to ${who}${service === 'sms' ? ' by SMS' : ''}${quoted ? `, as a reply to ${quoted}` : ''}?`).replace(/[\r\n\t]+/g, ' ')
 }
 
 async function main() {
-  const { values: v, positionals: [name, ...rest], tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true })
-  const command = name === 'watch' && v.follow ? 'wait' : name
+  const { values: v, positionals } = parseArgs({ args, options, allowPositionals: true })
+  const [command, ...rest] = modern(positionals, v)
   currentCommand = command
   if (v.version || command === 'version') {
     const info = versionInfo()
@@ -98,6 +84,7 @@ async function main() {
   }
   if (v.help || !command || command === 'help') return console.log(await help(command === 'help' ? rest[0] : command))
   const { check, importArchive, importContacts, importImsg, importMessagesDB } = await import('./data.js')
+  check(!Object.hasOwn(replaced, command), 'replaced', `This is now freebubbles ${replaced[command]}.`)
   check(process.platform !== 'win32', 'unsupported_platform', 'Use freebubbles inside Ubuntu on WSL2, not native Windows.')
   const { openProvider } = await import('./provider.js')
   const { configured, sessionPath } = await import('./engine.js')
@@ -154,6 +141,8 @@ async function main() {
         return messages.map(message => messageView(message, people))
       }
       runOnMessage(provider, { view }).catch(() => {})
+      const { importWanted } = await import('./setup.js')
+      importWanted(provider).catch(() => {})
     }
   }
   if (command === 'on-message') {
@@ -166,17 +155,22 @@ async function main() {
     return print(setOnMessage(db, rest))
   }
   if (command === 'history') {
-    currentCommand = `history ${rest[0] ?? ''}`.trim()
     expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])
-    check(['unlock', 'import', 'skip'].includes(rest[0]), 'usage', 'Use history unlock, history import or history skip.')
-    if (rest[0] === 'skip') return print((await import('./setup.js')).skipHistory(true))
-    check(engine, 'unsupported_action', 'Run freebubbles setup first. History unlock and import need a live session.')
+    check(['unlock', 'import'].includes(rest[0]), 'usage', 'Use freebubbles history import, or freebubbles read CHAT for one chat.')
+    check(engine, 'unsupported_action', 'Run freebubbles setup first. Old messages come from a live session.')
     const since = v.since === undefined ? undefined : new Date(v.since)
     check(since === undefined || !Number.isNaN(since.getTime()), 'usage', 'Use --since with a date such as 2024-01-31.')
+    const { saveHistory, unlockHistory } = await import('./setup.js')
+    if (rest[0] === 'unlock') {
+      await requireOwner()
+      await connect()
+      await unlockHistory(engine)
+      saveHistory('wanted')
+      return print({ unlocked: true, passcode_file: join(sessionPath(), 'keychain-passcode'), next: 'Run freebubbles history import to download Messages in iCloud.' })
+    }
     await connect()
-    ;(await import('./setup.js')).skipHistory(false)
-    if (rest[0] === 'unlock') return print(await unlockHistory(engine, sessionPath()))
     const imported = await provider.syncHistory({ since: since?.toISOString(), attachments: Boolean(v.attachments) })
+    saveHistory('imported')
     return print({ ...provider.status(), ...imported })
   }
   const tool = tools.find(t => t.command === command)
@@ -225,7 +219,7 @@ async function main() {
       const result = await invoke(provider, tool, input, settings())
       if (result.state !== 'needs_approval' || json || !process.stdin.isTTY || !process.stdout.isTTY) return print(result)
       const item = provider.proposal(result.request_id)
-      await confirm(item)
+      check(await askYes(`Only the owner may answer. ${await question(provider, item)}`), 'cancelled', 'Nothing was sent.')
       await provider.decide(item, true)
       return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, settings()))
     }
@@ -271,14 +265,25 @@ async function main() {
     return print(imports.get(command)(db, rest[0]))
   }
   if (['approve', 'deny'].includes(command)) {
-    expect(1)
+    expect(command === 'approve' && !rest.length ? 0 : 1)
     check(provider.writable, 'demo_required', 'Use demo or live mode for this command.')
-    const item = provider.proposal(rest[0])
-    check(item.state === 'pending', 'not_pending', 'Request expired or already reviewed.')
-    await confirm({ ...item, decision: command })
-    if (command === 'approve') await connect()
-    await provider.decide(item, command === 'approve')
-    return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, { local: true }))
+    const items = rest.length ? [provider.proposal(rest[0])] : provider.waiting()
+    check(items.every(item => item.state === 'pending'), 'not_pending', 'Request expired or already reviewed.')
+    await requireOwner()
+    if (!items.length) return console.log('Nothing is waiting for you.')
+    let connecting
+    let left = 0
+    for (const item of items) {
+      const yes = command === 'deny' ? false : await askYes(await question(provider, item))
+      if (yes === undefined) {
+        left++
+        continue
+      }
+      if (yes) await (connecting ??= connect())
+      await provider.decide(item, yes)
+      print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, { local: true }))
+    }
+    return check(!left, 'cancelled', 'Nothing was sent. It still waits for your answer.')
   }
   if (command === 'grants' || command === 'revoke') {
     expect(command === 'grants' ? 0 : 1)
@@ -298,7 +303,7 @@ async function main() {
     const { remote } = await import('./remote.js')
     return remote(rest, provider, { ...v, json }, { print, connect })
   }
-  check(['serve', 'client-config', 'probe'].includes(command), 'usage', 'Run freebubbles --help.')
+  check(['serve', 'client-config', 'probe'].includes(command), 'usage', `Unknown command: ${command}. Run freebubbles help.`)
   expect(0, ['port', 'allow-write', ...({ probe: ['modern'], 'client-config': ['output'] }[command] ?? [])])
   const { runNetwork } = await import('./server.js')
   await runNetwork(command, provider, v, print, connect)
@@ -309,6 +314,7 @@ main().catch(async error => {
     error.code === 'ERR_MODULE_NOT_FOUND' ? { code: 'missing_dependencies', message: 'Install the trusted lockfile with npm ci --ignore-scripts --no-audit --no-fund.' } :
     (await import('./tools.js')).failure(error)
   if (currentCommand === 'mcp') console.error(problem.message)
-  else print({ error: problem, ...(currentCommand === 'status' && mode === 'live' && (await import('./setup.js')).onboarding({ connected: false })) })
+  else print({ error: problem, ...((currentCommand === 'status' || problem.code === 'not_signed_in') && mode === 'live' &&
+    (await import('./setup.js')).nextStep({ error })) })
   process.exitCode = 1
 }).finally(() => engine?.close())

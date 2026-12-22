@@ -25,7 +25,8 @@ Usage: install.sh [mac-code | --branch NAME | --update | --check-update | --unin
 
   (no option)      Install or upgrade the freebubbles CLI from GitHub main.
                    On Linux, also get a private Node.js into ~/.freebubbles/node
-                   when the system one is missing or too old.
+                   when the system one is missing or too old, then prepare
+                   everything that does not need the owner.
   mac-code         On a Mac, print the activation code and leave nothing behind.
   --branch NAME    Install and track another branch instead of main.
   --update         Refresh the installed CLI from its tracked branch.
@@ -237,25 +238,7 @@ next_step() {
     say "Next: $command mac-code"
     return 0
   fi
-  if [[ -f ${FREEBUBBLES_HOME:-$HOME/.local/share/freebubbles}/openbubbles/session.json ]]; then
-    say "Next: $command status"
-    return 0
-  fi
-  cat >&2 <<EOF
-
-You need: a real Mac for one command, this Linux box left on, your Apple ID,
-and a trusted Apple device nearby for the six-digit code.
-
-  1. On the Mac, in Terminal:
-       curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | bash -s -- mac-code
-  2. On this Linux box, as user $(id -un):
-       $command setup
-
-The owner does both in a private terminal. The Mac can stay off afterwards.
-Agents: run the next command now. It asks nothing, fetches the engine, and
-gives you the question and the exact commands for the owner.
-Next: $command setup --json
-EOF
+  "$link" setup </dev/null >&2 || say "Next: $command setup --json"
 }
 
 main() {
@@ -312,12 +295,15 @@ main() {
   fi
   if [[ $mode == uninstall ]]; then
     local units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-    [[ ! -e $units/freebubbles-update.timer ]] || die "Run 'freebubbles update --no-auto' first."
-    [[ ! -e $units/freebubbles.service ]] || die "Run 'freebubbles service uninstall' first."
+    [[ ! -e $units/freebubbles-update.timer ]] || "$link" update --no-auto >/dev/null ||
+      die 'Could not remove the update timer. Run freebubbles update --no-auto, then retry.'
+    [[ ! -e $units/freebubbles.service ]] || "$link" service uninstall >/dev/null ||
+      die 'Could not remove the background service. Run freebubbles service uninstall, then retry.'
     rm -f -- "$link" "$cli/current"
     rm -rf -- "$node_home"
     prune '' ''
-    say 'Removed the freebubbles CLI. Kept the engine, user data and PATH.'
+    say 'Removed the freebubbles CLI and its background service. Kept the engine, user data and PATH.'
+    say 'Your agent may still list the freebubbles MCP server. Remove it there too.'
     return 0
   fi
   if [[ $mode != install && -f $cli/current/.freebubbles-branch ]]; then

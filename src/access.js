@@ -4,7 +4,7 @@ import { check, directory } from './data.js'
 
 export const accessChoices = {
   read: 'Agents on this machine can read but not send.',
-  ask: 'You approve each send in a terminal.',
+  ask: 'You approve each send with freebubbles approve, in a terminal.',
   send: 'Agents on this machine send at once, without asking you.'
 }
 
