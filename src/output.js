@@ -42,8 +42,7 @@ function formatStatus(command, result) {
   lines.push(...formatSms(result))
   if (command === 'doctor') {
     lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
-      `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`,
-      `Remote: ${result.remote.state}`)
+      `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
   }
   lines.push(...formatLeft(result))
   return lines.join('\n')
@@ -77,6 +76,21 @@ function formatClient(c) {
   if (c.skill) lines.push(`  Skill: ${clean(c.skill)}${c.skill_source ? ` (copy of ${clean(c.skill_source)})` : ''}`)
   if (c.next) lines.push(`  ${clean(c.next)}`)
   return lines.join('\n')
+}
+
+const formatGrant = g => `${clean(g.id)}  ${clean(g.app)}  may ${g.access}  since ${g.created.slice(0, 10)}, last refresh ${g.last_refresh.slice(0, 10)}`
+
+function formatRemote(result) {
+  const { remote, url, reachable, problem, warning, code, allows, key, access, claude, chatgpt, header_clients, connections, keys = [], next } = result
+  if (code) return [`Code: ${code}`, `Address: ${url}`, `May allow at most: ${allows}`, clean(next)].join('\n')
+  if (typeof key === 'string') return [`Key: ${key}`, ...(url ? [`Address: ${url}`] : []), ...(access ? [`May: ${access}`] : []), ...(next ? [clean(next)] : [])].join('\n')
+  return [
+    remote === 'on' ? `Remote is on${reachable ? ' and answers from the internet' : ''}: ${url}` : 'Remote is off.',
+    ...(problem ?? result.this_network ? [clean(problem ?? result.this_network)] : []), ...(warning ? [clean(warning)] : []),
+    ...(claude ? ['', `Claude: ${claude}`, '', `ChatGPT: ${chatgpt}`, '', clean(result.pairing), clean(header_clients), ...(result.cloudflare ? [clean(result.cloudflare)] : [])] : []),
+    ...(connections ? connections.map(formatGrant) : []), ...keys.map(k => `API key ${clean(k.name)}: may ${k.access}, made ${k.created.slice(0, 10)}`),
+    ...(next ? [clean(next)] : [])
+  ].join('\n')
 }
 
 export function formatOutput(command, result) {
@@ -121,6 +135,10 @@ export function formatOutput(command, result) {
     case 'deny':
       return [`${clean(result.state)}${result.to ? `: ${clean(result.to)}` : ''}`, `request_id: ${clean(result.request_id)}`,
         ...(result.message ? [`message: ${clean(result.message)}`] : []), ...(result.next ? [clean(result.next)] : [])].join('\n')
+    case 'grants':
+      return result.grants.map(formatGrant).join('\n') || 'No connections.'
+    case 'remote':
+      return formatRemote(result)
     case 'access':
       return `${result.access}: ${result.means}`
   }

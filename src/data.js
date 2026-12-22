@@ -276,9 +276,6 @@ export function openDatabase(mode) {
     );
     CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
-    CREATE TABLE IF NOT EXISTS consents (
-      id TEXT PRIMARY KEY, details TEXT, expires INTEGER, allowed INTEGER DEFAULT 0
-    );
   `)
   migrateMessages(db)
   db.exec(`${indexes}; ${unreadIndex}`)

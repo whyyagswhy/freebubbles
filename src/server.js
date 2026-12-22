@@ -2,22 +2,24 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import express from 'express'
-import { createMcpHandler, isLegacyRequest } from '@modelcontextprotocol/server'
+import { createMcpHandler, isLegacyRequest, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/server'
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import pkg from '../package.json' with { type: 'json' }
 import { check, directory } from './data.js'
-import { createServer, readScope, Session, writeScope } from './mcp.js'
-import { mountOAuth, validateCallback, clientId, chatgptId, chatgptCallback } from './oauth.js'
-import { httpsOrigin, listenPort } from './tunnel.js'
+import { keyAccess } from './grants.js'
+import { createServer, Session } from './mcp.js'
+import { challenge, mountOAuth } from './oauth.js'
+import { listenPort } from './tunnel.js'
 
-function tokenPath(mode, write, origin) {
-  const prefix = origin ? `remote-${createHash('sha256').update(origin).digest('hex')}-` : ''
-  return join(directory(mode), prefix + (write ? 'write.token' : 'read.token'))
-}
+const bodyLimit = 128 * 1024
+const newest = '2026-07-28'
+const versions = [newest, ...SUPPORTED_PROTOCOL_VERSIONS]
 
-function ensureToken(mode, write, origin) {
-  const path = tokenPath(mode, write, origin)
+const tokenPath = (mode, write) => join(directory(mode), write ? 'write.token' : 'read.token')
+
+function ensureToken(mode, write) {
+  const path = tokenPath(mode, write)
   try {
     writeFileSync(path, randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 })
   } catch (err) {
@@ -40,45 +42,47 @@ function readToken(path) {
   }
 }
 
-function keyAuth(mode, write, origin) {
+function tokenAccess(mode, write) {
   const digest = value => createHash('sha256').update(value).digest()
-  const reader = digest(ensureToken(mode, false, origin))
-  const writer = write && digest(ensureToken(mode, true, origin))
+  const reader = digest(ensureToken(mode, false))
+  const writer = write && digest(ensureToken(mode, true))
   return token => {
     const actual = digest(token)
-    const readKey = timingSafeEqual(reader, actual)
-    const writeKey = writer && timingSafeEqual(writer, actual)
-    if (readKey) return [readScope]
-    if (writeKey) return [readScope, writeScope]
-    return []
+    if (timingSafeEqual(reader, actual)) return 'read'
+    if (writer && timingSafeEqual(writer, actual)) return 'ask'
   }
 }
 
 function rateLimit(limit) {
   let reset = 0
-  let requests = 0
+  let total
+  let callers
   return (req, res, next) => {
     const now = Date.now()
     if (now >= reset) {
       reset = now + 60000
-      requests = 0
+      total = 0
+      callers = new Map()
     }
-    if (++requests <= limit) return next()
+    const mine = (callers.get(req.caller) ?? 0) + 1
+    callers.set(req.caller, mine)
+    if (mine <= limit && ++total <= limit * 20) return next()
     res.set('Retry-After', String(Math.ceil((reset - now) / 1000))).sendStatus(429)
   }
 }
 
-function transport(factory, jsonOnly) {
-  const maxRequestBodySize = 128 * 1024
-  if (!jsonOnly) return toNodeHandler(createMcpHandler(factory, { maxRequestBodySize }))
-  const modern = toNodeHandler(createMcpHandler(factory, {
-    maxRequestBodySize, legacy: 'reject', responseMode: 'json'
-  }))
-  return [express.json({ limit: maxRequestBodySize }), async (req, res) => {
+function transport(factory) {
+  const modern = toNodeHandler(createMcpHandler(factory, { maxRequestBodySize: bodyLimit, legacy: 'reject', responseMode: 'json', logger: {} }))
+  return [express.json({ limit: bodyLimit }), async (req, res) => {
     if (req.method !== 'POST') return res.set('Allow', 'POST').status(405).json({ error: 'post_required' })
     if (!req.is('application/json')) return res.status(415).json({ error: 'json_required' })
+    const asked = req.headers['mcp-protocol-version']
+    if (asked && !versions.includes(asked) && [undefined, asked].includes(req.body?.params?._meta?.['io.modelcontextprotocol/protocolVersion'])) {
+      return res.status(400).json({ jsonrpc: '2.0', id: req.body?.id ?? null,
+        error: { code: -32022, message: 'Unsupported protocol version', data: { supported: versions, requested: asked } } })
+    }
     if (req.body?.method === 'subscriptions/listen') {
-      return res.json({ jsonrpc: '2.0', id: req.body.id ?? null, error: { code: -32601, message: 'Subscriptions unavailable.' } })
+      return res.status(404).json({ jsonrpc: '2.0', id: req.body.id ?? null, error: { code: -32601, message: 'Subscriptions unavailable.' } })
     }
     if (!await isLegacyRequest(await toWebRequest(req, req.body), req.body)) {
       return modern(req, res, req.body)
@@ -91,61 +95,44 @@ function transport(factory, jsonOnly) {
   }]
 }
 
-export function application(provider, origin, callback, write, { chatgpt = false, jsonOnly = false, apiKey = false } = {}) {
-  check(!jsonOnly || (provider.mode === 'demo' && !write && chatgpt && callback === chatgptCallback),
-    'invalid_json_transport', 'Use --json-only with --mode demo, --origin and --chatgpt, without --allow-write.')
+function presented(req) {
+  const auth = req.headersDistinct.authorization ?? []
+  const api = req.headersDistinct['x-api-key'] ?? []
+  if (auth.length + api.length !== 1) return
+  return api.length ? { key: api[0] } : { bearer: /^Bearer (\S+)$/i.exec(auth[0])?.[1] }
+}
+
+function callerOf(req, via) {
+  const address = (via === 'cloudflare' ? req.headers['cf-connecting-ip'] : req.headers['x-forwarded-for']?.split(',').at(-1))?.trim()
+  return address?.includes(':') ? address.split(':').slice(0, 4).join(':') : address
+}
+
+function base(origin, via) {
   const app = express()
   app.disable('x-powered-by')
   const { host, protocol } = new URL(origin)
-  const cloud = protocol === 'https:' || Boolean(callback)
   app.use((req, res, next) => {
     if (req.headersDistinct.host?.length !== 1 || req.headers.host !== host ||
-        (req.headers.origin !== undefined && req.headers.origin !== origin)) {
-      return jsonOnly ? res.status(403).json({ error: 'origin_denied' }) : res.sendStatus(403)
-    }
+        (req.headers.origin !== undefined && req.headers.origin !== origin)) return res.sendStatus(403)
+    req.caller = callerOf(req, via)
     for (const name of Object.keys(req.headers)) {
       if (name === 'forwarded' || name.startsWith('x-forwarded-')) delete req.headers[name]
     }
     req.headers['x-forwarded-proto'] = protocol.slice(0, -1)
-    res.set('Cache-Control', 'no-store')
+    res.set('Cache-Control', 'no-store, no-transform')
     next()
   })
-  if (cloud) {
-    app.use('/reg', rateLimit(10))
-    const oauthLimit = rateLimit(120)
-    const mcpLimit = rateLimit(300)
-    app.use((req, res, next) => (req.path === '/mcp' ? mcpLimit : oauthLimit)(req, res, next))
-  }
-  const oauth = cloud && mountOAuth(app, provider, origin, callback, write, chatgpt)
-  const keys = (!cloud || apiKey) && keyAuth(provider.storage, write, cloud ? origin : undefined)
+  return app
+}
+
+function serveMcp(app, provider, authorize, { maxWait, denied, limit = (req, res, next) => next() }) {
   const session = new Session(provider)
-  const mcp = transport(({ authInfo }) => createServer(session, {
-    origin: authInfo.oauth && origin, canRequestWrite: Boolean(authInfo.oauth && write),
-    access: write && authInfo.scopes.includes(writeScope) ? 'ask' : 'read' }), jsonOnly)
   app.all('/mcp', async (req, res, next) => {
-    const auth = req.headersDistinct.authorization ?? []
-    const api = req.headersDistinct['x-api-key'] ?? []
-    const bearer = /^Bearer (\S+)$/i.exec(auth[0])?.[1]
-    let scopes = []
-    let viaOAuth = false
-    if (auth.length + api.length === 1) {
-      const key = bearer ?? api[0]
-      if (keys && key && (bearer || apiKey)) scopes = keys(key)
-      if (!scopes.length && bearer && oauth) {
-        scopes = await oauth(bearer)
-        viaOAuth = true
-      }
-    }
-    if (!scopes.includes(readScope)) {
-      const challenge = cloud ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${readScope}"` :
-        'Bearer realm="freebubbles"'
-      res.set('WWW-Authenticate', challenge)
-      return jsonOnly ? res.status(401).json({ error: 'authorization_required' }) : res.sendStatus(401)
-    }
+    req.auth = await authorize(presented(req) ?? {})
+    if (!req.auth) return denied(req, res)
     delete req.headers['x-api-key']
-    req.auth = { scopes, oauth: viaOAuth }
-    next()
-  }, mcp)
+    limit(req, res, next)
+  }, transport(({ authInfo }) => createServer(session, { ...authInfo, maxWait })))
   app.use((err, req, res, next) => {
     if (!res.headersSent) res.status(err.status === 413 ? 413 : 400).json({ error: 'request_failed' })
     else res.end()
@@ -153,9 +140,48 @@ export function application(provider, origin, callback, write, { chatgpt = false
   return app
 }
 
+export function localApplication(provider, origin, write) {
+  const access = tokenAccess(provider.storage, write)
+  return serveMcp(base(origin), provider, ({ bearer }) => {
+    const level = bearer && access(bearer)
+    return level && { access: level }
+  }, { denied: (req, res) => res.set('WWW-Authenticate', 'Bearer realm="freebubbles"').sendStatus(401) })
+}
+
+export function remoteApplication(provider, { origin, via }) {
+  const app = base(origin, via)
+  const signIn = rateLimit(120)
+  const register = rateLimit(20)
+  const refused = rateLimit(120)
+  const calls = rateLimit(300)
+  app.use((req, res, next) => req.path === '/mcp' ? next() : signIn(req, res, next))
+  app.use('/reg', register)
+  const oauth = mountOAuth(app, provider, origin)
+  return serveMcp(app, provider, async ({ key, bearer }) => {
+    const byKey = (key || bearer) && keyAccess(provider.db, key ?? bearer)
+    if (byKey) return { access: byKey }
+    const access = bearer && await oauth(bearer)
+    return access && { access, origin }
+  }, {
+    maxWait: 45, limit: calls,
+    denied: (req, res) => refused(req, res, () =>
+      res.set('WWW-Authenticate', challenge(origin, Boolean(req.headers.authorization))).status(401).json({ error: 'authorization_required' }))
+  })
+}
+
+export async function listen(app, port) {
+  const listener = app.listen(port, '127.0.0.1')
+  listener.keepAliveTimeout = 120000
+  await new Promise((resolve, reject) => listener.once('listening', resolve).once('error', reject))
+  return () => {
+    listener.close()
+    listener.closeAllConnections()
+  }
+}
+
 async function probe(url, token, modern) {
   const client = new Client({ name: 'freebubbles-probe', version: pkg.version }, {
-    versionNegotiation: { mode: modern ? { pin: '2026-07-28' } : 'legacy' }
+    versionNegotiation: { mode: modern ? { pin: newest } : 'legacy' }
   })
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } }
@@ -177,61 +203,33 @@ async function probe(url, token, modern) {
 }
 
 export async function runNetwork(command, provider, options, print, connect) {
-  const { mode } = provider
-  const port = listenPort(options.port ?? (mode === 'live' && options.origin ? 7332 : 7331))
+  const port = listenPort(options.port ?? 7331)
   const write = options['allow-write'] ?? false
-  check(!write || provider.writable, 'read_only', 'Use live or demo mode for proposals.')
-  check(mode !== 'live' || !options.origin || options.mode === 'live', 'local_only',
-    'Remote live access requires explicit --mode live and --origin. See docs/connect.md before sharing real messages.')
+  check(!write || provider.writable, 'read_only', 'Use live or demo mode for sending.')
   const local = `http://127.0.0.1:${port}`
-  const origin = options.origin ?? local
-  if (options.origin !== undefined) httpsOrigin(origin)
-  const url = origin + '/mcp'
-  const apiKey = options['api-key'] ?? false
-  check(!apiKey || (options.origin && (command === 'serve' || (!options.chatgpt && options.callback === undefined))),
-    'invalid_oauth', 'Set --origin for remote API keys. Choose one authentication method for client-config.')
-  check(!options.chatgpt || (options.origin && options.callback === undefined),
-    'invalid_oauth', 'Use --chatgpt with --origin and no --callback.')
-  const callback = options.chatgpt ? chatgptCallback : options.callback
-  check(callback === undefined || (options.origin && callback), 'invalid_oauth', 'Set --origin with a nonempty --callback.')
-  validateCallback(callback)
+  const url = local + '/mcp'
   if (command === 'probe') {
     return print(await probe(url, readToken(tokenPath(provider.storage, write)), options.modern))
   }
   if (command === 'client-config') {
-    const config = { url, auth: apiKey ? 'remote API key' : options.origin ? 'OAuth 2.1' : 'local bearer',
-      scopes: write ? [readScope, writeScope] : [readScope] }
-    if (apiKey) config.key_file = tokenPath(provider.storage, write, origin)
-    if (options.origin && !apiKey) {
-      config.registration = options.chatgpt ? 'CIMD' : callback ? 'predefined' : 'DCR'
-      if (callback) Object.assign(config, { client_id: options.chatgpt ? chatgptId : clientId, callback })
-    }
     if (options.output) {
-      const headers = options.origin && !apiKey ? {} :
-        { Authorization: `Bearer ${ensureToken(provider.storage, write, options.origin)}` }
-      const value = { mcpServers: { freebubbles: { type: 'http', url, headers } } }
+      const headers = { Authorization: `Bearer ${ensureToken(provider.storage, write)}` }
       try {
-        writeFileSync(options.output, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' })
+        writeFileSync(options.output, JSON.stringify({ mcpServers: { freebubbles: { type: 'http', url, headers } } }, null, 2),
+          { mode: 0o600, flag: 'wx' })
       } catch (err) {
         check(err.code !== 'EEXIST', 'file_exists', 'Refusing to overwrite an existing file. Choose a new --output path.')
         throw err
       }
-      config.saved = true
     }
-    return print(config)
+    return print({ url, auth: 'local bearer', write, ...(options.output && { saved: true }) })
   }
-  const jsonOnly = options['json-only'] ?? false
-  check(!jsonOnly || (!apiKey && mode === 'demo' && options.chatgpt && !write),
-    'invalid_json_transport', 'The JSON-only demo requires read-only ChatGPT OAuth.')
   await connect()
-  const app = application(provider, origin, callback, write, { chatgpt: options.chatgpt, jsonOnly, apiKey })
-  const listener = app.listen(port, '127.0.0.1')
-  await new Promise((resolve, reject) => listener.once('listening', resolve).once('error', reject))
-  print({ listening: local, url, auth: options.origin ? 'OAuth 2.1' : 'local bearer', api_key: apiKey, write, json_only: jsonOnly })
+  const close = await listen(localApplication(provider, local, write), port)
+  print({ listening: local, url, auth: 'local bearer', write })
   if (provider.engine) {
     const error = await provider.engine.closed.promise
-    listener.close()
-    listener.closeAllConnections()
+    close()
     throw error
   }
 }

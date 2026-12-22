@@ -72,25 +72,10 @@ const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.f
 const currentJar = path => existsSync(path) && readFileSync(path).equals(readFileSync(new URL('../engine/daemon.jar', import.meta.url)))
 export const configured = () => existsSync(config())
 
-const javaPath = dest => join(dest, 'OpenBubbles/lib/runtime/bin/java')
-function classpath(dest) {
-  const app = join(dest, 'OpenBubbles/lib/app')
-  return ['-Xlog:cds=off', `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`]
-}
-
-export async function heicToJpeg(source, target) {
-  const dest = installation()
-  const child = spawn(javaPath(dest), ['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', ...classpath(dest), 'HeicKt', source, target],
-    { stdio: 'ignore', timeout: 60000, killSignal: 'SIGKILL' })
-  child.on('error', () => {})
-  const [code] = await once(child, 'close')
-  return code === 0 && existsSync(target)
-}
-
 function runtimeReady(dest) {
   const lib = join(dest, 'OpenBubbles/lib')
   try {
-    accessSync(javaPath(dest), constants.X_OK)
+    accessSync(join(lib, 'runtime/bin/java'), constants.X_OK)
     return statSync(join(lib, 'app/backend-jvm.jar')).isFile()
   } catch {
     return false
@@ -254,14 +239,17 @@ export class Engine {
       }
     }
     const dest = installation()
+    const app = join(dest, 'OpenBubbles/lib/app')
+    const java = join(dest, 'OpenBubbles/lib/runtime/bin/java')
     check(runtimeReady(dest) && currentJar(join(dest, 'daemon.jar')), 'engine_missing', errors.engine_missing)
     const locks = join(homedir(), '.freebubbles', 'locks')
     mkdirSync(locks, { recursive: true, mode: 0o700 })
     const lock = join(locks, createHash('sha256').update(path).digest('hex'))
-    const child = spawn(javaPath(dest), [
+    const child = spawn(java, [
       '-Xms8m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1',
       '-XX:PerfDataSamplingInterval=5000', '-XX:+UnlockDiagnosticVMOptions', '-XX:AsyncDeflationInterval=5000',
-      ...classpath(dest), 'DaemonKt', path, lock
+      '-Xlog:cds=off',
+      `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock
     ], { stdio: ['pipe', 'pipe', 'ignore'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
     child.on('error', () => this.close(problem('engine_missing')))

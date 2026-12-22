@@ -56,13 +56,6 @@ function startupFrames() {
 
 const uploads = new Map()
 
-const heic = process.argv.indexOf('HeicKt')
-if (heic !== -1) {
-  if (process.env.FAKE_FAILURE === 'heic') process.exit(1)
-  writeFileSync(process.argv[heic + 2], `jpeg of ${readFileSync(process.argv[heic + 1], 'utf8')}`)
-  process.exit(0)
-}
-
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, ...request } = JSON.parse(line)
   const { method, event, token } = request

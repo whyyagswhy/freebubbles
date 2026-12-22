@@ -178,6 +178,10 @@ export function keepRunning() {
   if (lingers() === false) spawnSync('loginctl', ['--no-ask-password', 'enable-linger'], { stdio: 'ignore', timeout: 10000 })
 }
 
+export function restartService() {
+  systemctl('restart', service)
+}
+
 export function manageService(action) {
   check(process.platform === 'linux', 'systemd_unavailable', unavailable)
   if (action !== 'status') return unitsFor(service, action === 'install')

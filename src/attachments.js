@@ -2,7 +2,8 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, r
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
 import { check, dataPath, directory } from './data.js'
-import { heicToJpeg, sessionPath } from './engine.js'
+import { sessionPath } from './engine.js'
+import { heicToJpeg } from './photo.js'
 
 export const sendLimit = 25 * 1024 ** 2
 export const saveLimit = 100 * 1024 ** 2
@@ -30,7 +31,7 @@ const real = path => existsSync(path) ? realpathSync(path) : path
 
 export function guardPrivate(path) {
   const target = real(path)
-  const roots = [...['offline', 'demo', 'openbubbles'].map(dataPath), join(homedir(), '.freebubbles'), sessionPath()].map(real)
+  const roots = [...['offline', 'demo', 'openbubbles', 'cloudflare'].map(dataPath), join(homedir(), '.freebubbles'), sessionPath()].map(real)
   check(inside(real(dataPath('openbubbles/attachments')), target) || !roots.some(root => root === target || inside(root, target)),
     'private_file', 'That path belongs to freebubbles itself. Choose another file.')
   const folder = dirname(target)
@@ -88,8 +89,7 @@ export function placeBeside(temp, path, extension) {
 
 const isHeic = ({ name, mime }) => ['image/heic', 'image/heif'].includes(mime?.toLowerCase()) || /\.hei[cf]$/i.test(name ?? '')
 
-export async function jpegBeside(file, path, work) {
-  const temp = join(work, 'jpeg')
+export async function jpegBeside(file, path, temp) {
   return isHeic(file) && await heicToJpeg(path, temp) ? placeBeside(temp, path, '.jpg') : undefined
 }
 
