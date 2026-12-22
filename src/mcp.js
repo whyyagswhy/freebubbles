@@ -34,11 +34,15 @@ function describe(tool, { local, origin }) {
   }
 }
 
-export function createServer(session, { access = 'read', local = false, origin, canRequestWrite = false, maxWait } = {}) {
+export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait } = {}) {
   const level = typeof access === 'function' ? access : () => access
+  const allowed = () => {
+    guard()
+    return level()
+  }
   const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {} }, instructions: instructions(local) })
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
-    (!tool.write || level() !== 'read' || canRequestWrite))
+    (!tool.write || level() !== 'read'))
   server.setRequestHandler('tools/list', () => ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin })) }))
   server.setRequestHandler('tools/call', async ({ params }, context) => {
     let result
@@ -46,18 +50,15 @@ export function createServer(session, { access = 'read', local = false, origin, 
       const tool = tools.find(t => t.name === params.name)
       check(tool && (local || !tool.saves), 'unknown_tool', 'Choose a tool from tools/list.')
       check(!tool.write || local || session.provider.writable, 'read_only', 'This is an offline archive. It cannot send.')
-      check(local || !tool.write || level() !== 'read', 'insufficient_scope', 'Sending requires messages:write.')
-      result = await session.run(tool, params.arguments ?? {}, { local, access: level, maxWait, signal: context.mcpReq.signal })
+      check(local || !tool.write || allowed() !== 'read', 'insufficient_scope', 'Sending requires messages:write.')
+      result = await session.run(tool, params.arguments ?? {}, { local, access: allowed, maxWait, signal: context.mcpReq.signal })
+      if (!tool.write) guard()
       delete result.handles
     } catch (error) {
       result = { error: failure(error) }
     }
-    const challenge = origin && canRequestWrite && result.error?.code === 'insufficient_scope' ?
-      { _meta: { 'mcp/www_authenticate': [
-        `Bearer error="insufficient_scope", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${readScope} ${writeScope}"`
-      ] } } : {}
     const { image, ...rest } = result
-    return { ...challenge, isError: Boolean(result.error),
+    return { isError: Boolean(result.error),
       content: [{ type: 'text', text: JSON.stringify(rest) }, ...(image ? [{ type: 'image', ...image }] : [])] }
   })
   return server

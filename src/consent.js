@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { inDemo } from './output.js'
 
 const style = `
 :root{color-scheme:light dark;--bg:#f2f2f7;--card:#fff;--text:#1c1c1e;--dim:#636366;--line:#d1d1d6;--blue:#0067d6;--bad:#c4221a}
@@ -39,13 +40,13 @@ function form({ app, host, local, offered, demo, access = offered.includes('ask'
     <label class="label" for="code">Pairing code</label>
     <input id="code" name="code" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required${refused ? ' aria-invalid="true" aria-describedby="problem"' : ''}>
     ${refused ? `<p class="hint bad" id="problem" role="alert">${escape(refused)}</p>` :
-    '<p class="hint">Get one with <code>freebubbles remote pair</code>, or ask your agent for it.</p>'}
+    '<p class="hint">From <code>freebubbles remote on</code>. Run it again for a new code, or ask your agent.</p>'}
     <button>Connect</button><button class="quiet" name="cancel" value="1" formnovalidate>Cancel</button></form>`
 }
 
 export function consentPage(res, page) {
   res.set({ 'Content-Security-Policy': policy, 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' })
-  const body = page.ended ? `<form><h1>Not connected</h1><p>${escape(page.ended)}</p></form>` : form(page)
+  const body = page.ended ? `<form><h1>Not connected</h1><p>${escape(page.ended)}</p></form>` : page.demo ? inDemo(form(page)) : form(page)
   return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Connect to freebubbles</title><style>${style}</style><main>${body}</main></html>`)
 }

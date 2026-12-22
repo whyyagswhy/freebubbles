@@ -55,18 +55,17 @@ setup does this too. Adds freebubbles and its skill to your agent. With no name 
   approve: decide,
   deny: decide,
   remote: `Use freebubbles from Claude, Claude Duet, ChatGPT or an app on another machine.
-remote on [--via tailscale|cloudflare|HTTPS_ADDRESS] [--port 7332] [--foreground]
-    Get a free public address and print the clicks. Default: Tailscale Funnel.
-    cloudflare is a trial without an account. The address changes each time.
-remote on --via cloudflare --host imessage.example.com
-    Use your own domain on Cloudflare. Makes a tunnel only for this name.
-remote pair            A code for the page that Claude or ChatGPT opens. Works once, 10 minutes
-remote key [NAME] [--access read|ask|send] [--rotate | --off]
-    Owner only. An API key for apps that send a header. Give each app its own
-remote status | off
-grants | revoke ID     See or end connections. Each has its own access: read, ask or send
-Local HTTP with a token: serve, client-config [--output NEW_FILE], probe [--modern]
-    Each takes [--port 7331] [--allow-write]`,
+remote on              Get a free public address, a pairing code and the clicks. Run it again for a new code
+                       Needs Tailscale, or:
+  --via cloudflare       Try it without an account. The address changes each time
+  --host NAME            Your own domain on Cloudflare, such as imessage.example.com
+  --via HTTPS_ADDRESS    An address you already forward to port 7332
+  --port N, --foreground
+remote status          Does it work, and which apps and keys have access
+remote key [NAME] [--access read|ask|send] [--expires 30d]
+                       Owner only. An API key for an app that sends a header
+remote pause NAME | resume NAME | remove NAME     For an app or a key
+remote off             Close it. The address, apps and keys are kept for the next remote on`,
   archive: `Archives: read a copy of old messages without an account. Add --mode offline after setup.
 import PATH              freebubbles JSON
 import-db PATH           A copy of the Mac chat.db

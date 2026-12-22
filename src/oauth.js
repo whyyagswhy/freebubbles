@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { Provider, errors } from 'oidc-provider'
 import { consentPage } from './consent.js'
-import { connectionAccess, idleLife, initialize, levels, providerStorage, redeemPairing, saveConnection } from './grants.js'
+import { idleLife, initialize, levels, newTokenWorks, providerStorage, redeemPairing, saveApp } from './grants.js'
 import { readScope, writeScope } from './mcp.js'
 
 const scopes = [readScope, writeScope]
@@ -46,8 +46,22 @@ export function mountOAuth(app, provider, origin) {
   const { db } = provider
   const resource = origin + '/mcp'
   initialize(db)
+  const storage = providerStorage(db, origin)
+  const lastGood = storage.adapter('Document')
   const oidc = new Provider(origin, {
-    ...providerStorage(db, origin),
+    ...storage,
+    async fetch(url, options) {
+      try {
+        const res = await fetch(url, options)
+        if (res.status !== 200) throw new Error(`http ${res.status}`)
+        await lastGood.upsert(String(url), { document: await res.clone().json() }, idleLife)
+        return res
+      } catch (error) {
+        const saved = await lastGood.find(String(url))
+        if (!saved) throw error
+        return Response.json(saved.document)
+      }
+    },
     clientAuthMethods: ['none', 'client_secret_post', 'client_secret_basic'],
     ttl: { Interaction: 600, Grant: idleLife, RefreshToken: idleLife, Session: 3600,
       AuthorizationCode: 60, IdToken: 3600, AccessToken: 3600 },
@@ -112,7 +126,8 @@ export function mountOAuth(app, provider, origin) {
     }
     const { host } = new URL(params.redirect_uri)
     const web = webApp(params.redirect_uri)
-    const name = web?.name ?? `${client.clientName ?? 'An app'} on this computer`
+    const app = web?.name ?? client.clientName ?? 'An app'
+    const name = web ? app : `${app} on this computer`
     const offered = asked.includes(writeScope) ? levels : ['read']
     const page = { app: name, host, local: !web, offered, demo: provider.mode === 'demo' }
     if (req.method === 'GET') return consentPage(res, page)
@@ -120,8 +135,9 @@ export function mountOAuth(app, provider, origin) {
     const finish = result => oidc.interactionFinished(req, res, result, { mergeWithLastSubmission: false })
     const { code, access, cancel } = req.body ?? {}
     if (cancel !== undefined) return finish({ error: 'access_denied', error_description: 'The owner canceled.' })
+    if (interaction.result?.consent) return finish(interaction.result)
     if (!offered.includes(access)) return res.sendStatus(400)
-    const refused = redeemPairing(db, code, access)
+    const refused = await redeemPairing(db, code, access)
     if (refused) return consentPage(res.status(403), { ...page, access, refused })
     const grant = new oidc.Grant({ accountId: 'owner', clientId: client.clientId })
     const allowed = access === 'read' ? asked.filter(s => s !== writeScope) : asked
@@ -132,7 +148,7 @@ export function mountOAuth(app, provider, origin) {
       grant.rejectResourceScope(resource, writeScope)
     }
     const grantId = await grant.save()
-    saveConnection(db, { grant: grantId, origin, app: name, access })
+    await saveApp(db, { grant: grantId, origin, app, access })
     return finish({ login: { accountId: 'owner', remember: false }, consent: { grantId } })
   })
   const handler = oidc.callback()
@@ -151,6 +167,7 @@ export function mountOAuth(app, provider, origin) {
     if (!grant || grant.clientId !== access.clientId || grant.accountId !== 'owner') return
     const granted = access.scope?.split(' ') ?? []
     if (!granted.includes(readScope)) return
-    return granted.includes(writeScope) ? connectionAccess(db, access.grantId) : 'read'
+    newTokenWorks(db, access.grantId, access.iat)
+    return { grant: access.grantId, readOnly: !granted.includes(writeScope) }
   }
 }

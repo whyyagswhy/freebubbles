@@ -14,6 +14,7 @@ function route(name) {
 globalThis.fetch = async url => {
   if (!/^https:\/\/(?:cloudflare-dns\.com|dns\.google)\//.test(url)) throw new Error(`Unexpected request to ${url}`)
   if (FAKE_DNS === 'blocked') throw new Error('blocked')
+  if (FAKE_DNS === 'clock') throw new TypeError('fetch failed', { cause: { code: 'CERT_NOT_YET_VALID' } })
   if (FAKE_TAILSCALE === 'slow') return Response.json({})
   return Response.json({ Answer: [{ type: 1, data: '192.0.2.1' }] })
 }
