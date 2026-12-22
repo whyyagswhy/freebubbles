@@ -5,7 +5,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
 import { check } from './data.js'
-import { configured, Engine } from './engine.js'
+import { configured } from './engine.js'
 import { openProvider } from './provider.js'
 import { failure, invoke, parseInput, schemaFor, tools } from './tools.js'
 
@@ -70,8 +70,17 @@ export class Session {
   }
 
   async run(tool, input, options) {
-    if (this.provider.engine?.failure) throw this.provider.engine.failure
-    return invoke(this.provider, tool, input, options)
+    let offline
+    if (tool.engine) {
+      try {
+        parseInput(tool, input, options.local)
+        await this.provider.online?.()
+      } catch (error) {
+        if (tool.name !== 'get_status') throw error
+        offline = error
+      }
+    }
+    return invoke(this.provider, tool, input, { ...options, offline })
   }
 }
 
@@ -81,71 +90,28 @@ class LocalSession extends Session {
   constructor(mode) {
     super(openProvider(mode ?? (configured() ? 'live' : 'offline')))
     this.follow = !mode
-    this.keepConnected()
+    this.provider.stayOnline?.()
   }
 
   refresh() {
     if (!this.follow || this.provider.mode === 'live' || !configured()) return
     this.provider = openProvider('live')
-    this.keepConnected()
-  }
-
-  connect() {
-    const { provider } = this
-    if (!provider.engine || (this.connected && !provider.engine.failure)) return
-    return this.connecting ??= (async () => {
-      this.connected = false
-      if (provider.engine.failure) provider.engine = new Engine()
-      try {
-        await provider.connect()
-        await provider.engine.share(provider.handles)
-      } catch (error) {
-        provider.engine.close()
-        throw error
-      }
-      this.connected = true
-    })().finally(() => { this.connecting = undefined })
-  }
-
-  async keepConnected() {
-    const { provider } = this
-    for (let delay = 1000; provider.engine && !this.closed; delay = Math.min(delay * 2, 30000)) {
-      try {
-        await this.connect()
-        delay = 500
-        await provider.engine.closed.promise
-      } catch {}
-      if (!this.closed) await sleep(delay, undefined, { ref: false })
-    }
+    this.provider.stayOnline()
   }
 
   run(tool, input, options) {
-    const call = this.start(tool, input, options)
+    this.refresh()
+    const call = super.run(tool, input, options)
     if (!tool.write) return call
     this.active.add(call)
     return call.finally(() => this.active.delete(call))
-  }
-
-  async start(tool, input, options) {
-    this.refresh()
-    let offline
-    if (tool.engine) {
-      try {
-        parseInput(tool, input, true)
-        await this.connect()
-      } catch (error) {
-        if (tool.name !== 'get_status') throw error
-        offline = error
-      }
-    }
-    return invoke(this.provider, tool, input, { ...options, offline })
   }
 
   async close() {
     if (this.closed) return
     this.closed = true
     await Promise.race([Promise.allSettled(this.active), sleep(15000)])
-    this.provider.engine?.close()
+    await this.provider.end?.()
   }
 }
 

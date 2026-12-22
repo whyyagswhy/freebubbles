@@ -14,7 +14,7 @@ const text = (text, idx = 0) => ({ type: 'text', idx, text })
 const frame = (event, id, n, data = {}) => ({ event, id, sender: friend, members: [friend], time: at(n), ...data })
 const message = (id, n, body, data = {}) => frame('message', id, n, { service: 'imessage', parts: [text(body)], ...data })
 const requests = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(s => JSON.parse(s))
-const pushes = () => requests().filter(r => r.method === 'push')
+const pushes = () => requests().filter(request => request.method === 'push').map(({ uuid, ...request }) => request)
 const journal = () => JSON.parse(readFileSync(process.env.FAKE_JOURNAL, 'utf8'))
 
 async function session(t, frames) {

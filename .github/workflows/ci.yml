@@ -95,7 +95,7 @@ jobs:
         run: |
           engine/build.sh --compile "$RUNNER_TEMP/engine"
           cmp engine/daemon.jar "$RUNNER_TEMP/engine/daemon.jar"
-      - name: Test the Kotlin adapters with synthetic messages and photos
+      - name: Test the Kotlin adapters with synthetic messages
         run: |
           engine="$RUNNER_TEMP/engine"
           jars=("$engine"/OpenBubbles/lib/app/*.jar)

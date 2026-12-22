@@ -42,21 +42,7 @@ export function liveFixture(t) {
   chmodSync(join(bin, 'java'), 0o700)
   t.after(() => {
     process.env.PATH = PATH
-    delete process.env.FAKE_FAILURE
-    delete process.env.FAKE_EMPTY
-    delete process.env.FAKE_GROUP
-    delete process.env.FAKE_MIXED_GROUPS
-    delete process.env.FAKE_EVENTS
-    delete process.env.FAKE_JOURNAL
-    delete process.env.FAKE_REQUESTS
-    delete process.env.FAKE_FULL
-    delete process.env.FAKE_KEYCHAIN
-    delete process.env.FAKE_KEYCHAIN_REASON
-    delete process.env.FAKE_REASON
-    delete process.env.FAKE_LOG
-    delete process.env.FAKE_MISSING
-    delete process.env.FAKE_SMS
-    delete process.env.FAKE_PHONE
+    for (const name of Object.keys(process.env)) if (name.startsWith('FAKE_')) delete process.env[name]
   })
   return home
 }

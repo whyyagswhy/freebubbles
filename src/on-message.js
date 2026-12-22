@@ -4,7 +4,8 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { check } from './data.js'
+import { check, retryBusy } from './data.js'
+import { changeOrTimeout } from './provider.js'
 
 const attempts = 3
 const runLimit = 60 * 60 * 1000
@@ -69,11 +70,14 @@ async function run({ command, cwd, path }, input, stop) {
   }
 }
 
-export async function runOnMessage(provider, { retryDelay = 5000, view = messages => messages } = {}) {
-  const { db, engine } = provider
-  const closing = new AbortController()
-  const stop = closing.signal
-  engine.closed.promise.then(() => closing.abort())
+function closing({ closed }) {
+  const stop = new AbortController()
+  closed.promise.then(() => stop.abort())
+  return stop.signal
+}
+
+export async function runOnMessage(provider, { retryDelay = 5000, view = messages => messages, stop = closing(provider.engine) } = {}) {
+  const { db } = provider
   const pause = () => sleep(retryDelay, undefined, { signal: stop })
   let failing
   let failures = 0
@@ -82,7 +86,7 @@ export async function runOnMessage(provider, { retryDelay = 5000, view = message
     const fields = Object.keys(changes).map(name => `${name}=?`).join(', ')
     for (;;) {
       try {
-        return await provider.write(() => db.prepare(`UPDATE on_message SET ${fields} WHERE command=? AND cursor=?`)
+        return await retryBusy(db, () => db.prepare(`UPDATE on_message SET ${fields} WHERE command=? AND cursor=?`)
           .run(...Object.values(changes), hook.command, hook.cursor))
       } catch {
         await pause()
@@ -91,9 +95,9 @@ export async function runOnMessage(provider, { retryDelay = 5000, view = message
   }
 
   async function next() {
-    const change = engine.nextChange()
+    const change = provider.engine.nextChange()
     const hook = stored(db)
-    if (!hook) return change
+    if (!hook) return changeOrTimeout(change, change ? 2 ** 31 - 1 : 1000, stop)
     const { messages, cursor } = await provider.waitForMessages({ after: hook.cursor, timeout: 60000, signal: stop })
     if (!messages.length) return cursor > hook.cursor && save(hook, { cursor })
     const current = stored(db)

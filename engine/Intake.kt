@@ -254,7 +254,8 @@ internal fun pushMessage(
 internal fun PushChatMessage.awaitsConfirmation(): Boolean = this is PushChatMessage.Message || this is PushChatMessage.React
 
 internal fun pushId(request: JSONObject, message: PushChatMessage): String =
-    if (message is PushChatMessage.Read) requireNotNull(request.stringOrNull("target")) else UUID.randomUUID().toString().uppercase()
+    if (message is PushChatMessage.Read) requireNotNull(request.stringOrNull("target"))
+    else request.stringOrNull("uuid")?.uppercase()?.takeIf { groupId.matches(it.lowercase()) } ?: UUID.randomUUID().toString().uppercase()
 
 internal fun pushConversation(request: JSONObject, participants: List<String>, handles: List<String>, sender: String): ConversationData {
     val name = request.stringOrNull("group_name")?.trim()?.takeIf { it.isNotEmpty() }

@@ -39,10 +39,39 @@ export function transaction(db, change) {
     db.exec('COMMIT')
     return result
   } catch (err) {
-    db.exec('ROLLBACK')
+    if (db.isTransaction) db.exec('ROLLBACK')
     throw err
   }
 }
+
+// Locks that end with the process, however it ends. The wait covers other processes that only look.
+export function processLock(name) {
+  const db = new DatabaseSync(join(directory('openbubbles'), name), { timeout: 200 })
+  try {
+    db.exec('BEGIN EXCLUSIVE')
+    return db
+  } catch (error) {
+    db.close()
+    if (!isBusy(error)) throw error
+  }
+}
+
+export function lockHeld(name) {
+  const db = new DatabaseSync(join(directory('openbubbles'), name), { timeout: 0 })
+  try {
+    db.prepare('SELECT count(*) FROM sqlite_schema').get()
+    return false
+  } catch (error) {
+    if (!isBusy(error)) throw error
+    return true
+  } finally {
+    db.close()
+  }
+}
+
+const sqliteError = (error, codes) => error?.code === 'ERR_SQLITE_ERROR' && codes.includes(error.errcode & 255)
+const isBusy = error => sqliteError(error, [5])
+export const cannotStore = error => sqliteError(error, [7, 8, 10, 11, 13, 14, 26])
 
 export async function retryBusy(db, write, { worker = false } = {}) {
   for (;;) {
@@ -50,7 +79,7 @@ export async function retryBusy(db, write, { worker = false } = {}) {
     try {
       return write()
     } catch (error) {
-      if (error.code !== 'ERR_SQLITE_ERROR' || (error.errcode & 255) !== 5) throw error
+      if (!isBusy(error)) throw error
     } finally {
       if (!worker) db.exec('PRAGMA busy_timeout=5000')
     }
@@ -276,6 +305,7 @@ export function openDatabase(mode) {
     );
     CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
+    CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
   `)
   migrateMessages(db)
   db.exec(`${indexes}; ${unreadIndex}`)

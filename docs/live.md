@@ -166,13 +166,13 @@ This starts a systemd **user** service. It receives messages without publishing 
 
 To start at boot without logging in, review `loginctl enable-linger "$USER"` with your administrator. That setting affects all your user services. `freebubbles service uninstall` removes the receiver without deleting messages. Disable automatic updates separately.
 
-Without a systemd user manager, leave `freebubbles watch --follow` or `freebubbles serve` running instead. If that terminal closes, restart any commands sharing its connection.
+Without a systemd user manager, leave `freebubbles watch --follow` or `freebubbles serve` running instead. If that terminal closes, commands sharing its connection reconnect or start the engine themselves.
 
 `chats`, `chat`, `history`, `message`, `events`, `search`, `contacts`, and `watch` without `--follow` show what's already stored. They work without starting the engine. **Without a receiver, the store may be out of date.** Use `status` to check the live connection. Use `watch --follow` to receive new messages.
 
-The receiver retries busy writes in order. While storage is busy, it holds up to 128 messages in memory and queues overflow in a temporary SQLite database up to 64 MiB. If the queue fills or a message is invalid, the receiver skips that message and keeps running. A skipped event is not acknowledged, so the engine delivers it again at the next start. `status --json` reports `skipped_events` for the current receiver.
+The receiver retries busy writes in order. While storage is busy, it holds up to 128 messages in memory and queues overflow in a temporary SQLite database up to 64 MiB. If the queue fills, the receiver saves what it holds and restarts the engine, which then delivers the rest again. If the disk is full, it keeps the message and tries again until there is space. It skips an invalid message and keeps running. A skipped event is not acknowledged, so the engine delivers it again at the next start. `status --json` reports `skipped_events` for the current receiver.
 
-Let imports finish before restarting or updating. A restart resets the counter and discards any messages still waiting to reach the store.
+The receiver stays up when the engine stops or this machine is offline, and starts the engine again after 1 to 30 seconds. Meanwhile stored messages stay readable, and `status` says what is wrong. Let imports finish before restarting or updating.
 
 | Task | Command |
 | --- | --- |
