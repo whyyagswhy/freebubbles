@@ -133,7 +133,7 @@ test('the receiver imports old messages by itself, once', { timeout: 20000 }, as
 test('mac-code prints only the code on stdout, on an old Node, and removes its npx copy', t => {
   const cache = join(realpathSync(mkdtempSync(join(tmpdir(), 'bubbles-npx-'))), '_npx')
   t.after(() => rmSync(join(cache, '..'), { recursive: true, force: true }))
-  isolate(t)
+  const home = isolate(t)
   const copy = join(cache, 'abc/node_modules/freebubbles')
   mkdirSync(copy, { recursive: true })
   for (const path of ['bin', 'src', 'package.json']) cpSync(path, join(copy, path), { recursive: true })
@@ -145,21 +145,29 @@ test('mac-code prints only the code on stdout, on an old Node, and removes its n
     power: Object.fromEntries(['serialEnc', 'uuidEnc', 'rootDiskEnc', 'romEnc', 'mlbEnc'].map(key => [key, data(key)])),
     mac: data('abcdef'), osProductVersion: '1', osVersion: 'A'
   })
-  const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const run = (terminal = false) => spawnSync(process.execPath, ['--input-type=module', '-e', `
     import cp from 'node:child_process'
+    Object.defineProperty(process.stdout, 'isTTY', { value: ${terminal} })
     import { syncBuiltinESMExports } from 'node:module'
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     Object.defineProperty(process.versions, 'node', { value: '18.0.0' })
     cp.execFileSync = () => ${JSON.stringify(raw)}
     syncBuiltinESMExports()
     await import(${JSON.stringify(join(copy, 'bin/freebubbles'))})
-  `, 'freebubbles', 'mac-code'], { encoding: 'utf8' })
+  `, 'freebubbles', 'mac-code'], { encoding: 'utf8', env: { ...process.env, PATH: `${home}:${process.env.PATH}` } })
+  writeFileSync(join(home, 'pbcopy'), `#!/bin/sh\ncat > '${home}/clipboard'\n`, { mode: 0o700 })
+  cpSync(join(cache, 'abc'), join(cache, 'def'), { recursive: true })
   const child = run()
   assert.equal(child.status, 0, child.stderr)
   assert.match(child.stderr, /Copy this activation code/)
   assert.match(child.stdout, /^T0FC[A-Za-z0-9+/=]+\n$/)
   assert.equal(child.stderr.includes(child.stdout.trim()), false)
   assert.equal(existsSync(join(cache, 'abc')), false)
+  assert.equal(existsSync(join(home, 'clipboard')), false)
+  cpSync(join(cache, 'def'), join(cache, 'abc'), { recursive: true })
+  const shown = run(true)
+  assert.match(shown.stderr, /^Copied\./)
+  assert.equal(readFileSync(join(home, 'clipboard'), 'utf8'), shown.stdout.trim())
 })
 
 test('the launcher prefers the private Node', t => {

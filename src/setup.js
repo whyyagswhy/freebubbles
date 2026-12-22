@@ -81,11 +81,13 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
   if (!connected) return { next: `Wait a minute, then run ${run} status again. If it still fails, run ${run} setup --json.` }
 
   const choice = oldMessages()
-  const old = history !== 'unlocked' ? choice === 'skipped' && history === 'locked' ? { history: 'skipped' } : {} :
-    provider && importRunning(provider.db) ? { history: 'importing' } :
-    choice === 'wanted' ? { history: 'waiting', history_next: 'The background service imports old messages by itself.' } :
-    choice === 'empty' ? { history: 'empty', history_next: `iCloud has no messages. Turn on Messages in iCloud on the iPhone, then run ${run} history import.` } :
-    choice ? { history: choice } : { history_next: `To add older messages from iCloud, run ${run} history import.` }
+  const old = history === 'unlocked' ? provider && importRunning(provider.db) ? { history: 'importing' } : {
+    wanted: { history: 'waiting', history_next: 'The background service imports old messages by itself.' },
+    imported: { history: 'imported' },
+    skipped: { history: 'skipped' },
+    empty: { history: 'empty', history_next: `iCloud has no messages. Turn on Messages in iCloud on the iPhone, then run ${run} history import.` }
+  }[choice] ?? { history_next: `To add older messages from iCloud, run ${run} history import.` } :
+    history === 'locked' && choice === 'skipped' ? { history: 'skipped' } : {}
 
   const service = receiver()
   if (!service.unavailable && !service.active) return { ...old, next: `Run ${run} setup --json. It starts the background service.` }
