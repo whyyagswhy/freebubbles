@@ -196,9 +196,9 @@ test('status and doctor say history is locked, why, and the owner-only next step
     assert.equal(result.keychain, 'needs_unlock')
     assert.equal(result.keychain_reason, 'token_missing')
     assert.equal(result.history, 'locked')
-    assert.match(result.history_next, /^Owner only, because an agent cannot type the device passcode: run freebubbles history unlock in a private terminal, then freebubbles history import\.$/)
+    assert.match(result.history_next, /^Messages already on this machine can be read and searched\. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import\. An agent cannot type the device passcode\.$/)
     const text = owner('', '', command).output
-    assert.match(text, /History: locked \(iCloud Keychain needs_unlock, reason: token_missing\)\r?\nOwner only, because an agent cannot type the device passcode/)
+    assert.match(text, /History: locked \(iCloud Keychain needs_unlock, reason: token_missing\)\r?\nMessages already on this machine can be read and searched/)
     assert.equal(text.match(/token_missing/g).length, 1)
   }
   process.env.FAKE_KEYCHAIN = 'unavailable'
