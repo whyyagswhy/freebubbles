@@ -78,6 +78,7 @@ async function sendNow({ provider, level }, item) {
     if (level() !== 'send') return provider.proposal(item.id)
     try {
       await provider.online?.()
+      if (level() !== 'send') return provider.proposal(item.id)
       return await provider.decide(item, true)
     } catch (error) {
       if (error.code === 'not_pending') return provider.proposal(item.id)

@@ -55,7 +55,7 @@ ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B206/OpenBu
 
 src=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
-dest=${1:-"$HOME/.freebubbles/engine"}
+dest=${1:-${FREEBUBBLES_ENGINE:-"$HOME/.freebubbles/engine"}}
 mkdir -p -- "$dest"
 dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
