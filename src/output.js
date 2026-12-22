@@ -44,7 +44,34 @@ function formatStatus(command, result) {
       `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`,
       `Remote: ${result.remote.state}`)
   }
-  if (result.next) lines.push(clean(result.next))
+  lines.push(...formatLeft(result))
+  return lines.join('\n')
+}
+
+function formatLeft({ needs, ask_owner, owner_todo, next }) {
+  const lines = []
+  if (needs) lines.push('Needs:', ...needs.map(need => `  - ${need}`))
+  if (ask_owner) lines.push(`Ask the owner: ${ask_owner.question}`, ...Object.entries(ask_owner.answers).map(([answer, run]) => `  ${answer}: ${run}`))
+  if (owner_todo?.length) lines.push('Only the owner can do this:', ...owner_todo.map((step, i) => `  ${i + 1}. ${step.run}${step.or ? `\n     or ${step.or}` : ''}\n     ${step.where}. ${step.why}`))
+  if (next) lines.push(`Next: ${next}`)
+  return lines
+}
+
+function formatSetup(result) {
+  if (!result.connected) return formatLeft(result)
+  return [
+    '', `Connected to iMessage as Linux user ${clean(result.linux_user)}.`,
+    `Send access: ${result.access}. Change it with: ${result.change_access}`,
+    ...formatLeft(result)
+  ]
+}
+
+function formatClient(c) {
+  const lines = [`${c.client}: ${clean(c.config)}`]
+  if (c.snippet) lines.push('', printable(c.snippet.trimEnd()), '')
+  if (c.command) lines.push(`  Or run: ${clean(c.command)}`)
+  if (c.skill) lines.push(`  Skill: ${clean(c.skill)}${c.skill_source ? ` (copy of ${clean(c.skill_source)})` : ''}`)
+  if (c.next) lines.push(`  ${clean(c.next)}`)
   return lines.join('\n')
 }
 
@@ -53,14 +80,18 @@ export function formatOutput(command, result) {
     const { code, message, reason, candidates = [], request_id } = result.error
     return [`${clean(code)}: ${clean(message)}${reason ? ` (reason: ${clean(reason)})` : ''}`,
       ...candidates.map(c => `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`),
-      ...(request_id ? [`request_id: ${clean(request_id)}`] : [])].join('\n')
+      ...(request_id ? [`request_id: ${clean(request_id)}`] : []), ...formatLeft(result)].join('\n')
   }
   switch (command) {
+    case 'setup':
+      return formatSetup(result).join('\n')
     case 'chats':
       return result.chats.map(formatChat).join('\n') || 'No chats.'
     case 'doctor':
     case 'status':
       return formatStatus(command, result)
+    case 'connect':
+      return result.clients.map(formatClient).join('\n')
     case 'contacts':
       return result.contacts.map(c => `${clean(c.name)}  ${clean(c.handle)}`).join('\n') || 'No contacts.'
     case 'message':

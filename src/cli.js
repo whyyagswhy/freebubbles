@@ -1,18 +1,19 @@
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { help } from './help.js'
 import { formatOutput, printable } from './output.js'
+import { askHidden, askLine } from './prompt.js'
 
 process.umask(0o077)
 const strings = ['mode', 'port', 'origin', 'callback', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
-  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id']
+  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'chatgpt', 'json-only', 'api-key', 'status',
-  'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only', 'auto', 'no-auto', 'scheduled', 'attachments',
-  'unread', 'sms', 'remove', 'stop', 'off']
+  'history', 'no-history', 'contacts', 'no-contacts', 'auto', 'no-auto', 'scheduled', 'attachments',
+  'unread', 'sms', 'remove', 'stop', 'off', 'print']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
@@ -41,74 +42,6 @@ function versionInfo() {
   const file = new URL('../.freebubbles-commit', import.meta.url)
   const commit = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
   return /^[a-f0-9]{40}$/.test(commit) ? { version, commit } : { version }
-}
-
-async function askLine(question) {
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try { return (await rl.question(question)).trim() } finally { rl.close() }
-}
-
-async function askHidden(question) {
-  const { stdin, stdout } = process
-  return new Promise(resolve => {
-    const wasRaw = stdin.isRaw
-    if (stdin.setRawMode) stdin.setRawMode(true)
-    stdin.resume()
-    stdout.write(question)
-    let value = ''
-    const cleanup = () => {
-      stdin.off('data', onData)
-      if (stdin.setRawMode) stdin.setRawMode(wasRaw ?? false)
-      stdin.pause()
-    }
-    const onData = buf => {
-      for (const ch of buf.toString('utf8')) {
-        if (ch === '\r' || ch === '\n') { cleanup(); stdout.write('\n'); resolve(value); return }
-        if (ch === '\u0003') { cleanup(); stdout.write('\n'); process.exit(130) }
-        if (ch === '\u007f' || ch === '\b') { value = value.slice(0, -1); continue }
-        if (ch >= ' ') value += ch
-      }
-    }
-    stdin.on('data', onData)
-  })
-}
-
-async function enroll(client, activation, state) {
-  const { check } = await import('./data.js')
-  const { keychainFields, safeReason } = await import('./engine.js')
-  console.log('After sign-in, freebubbles joins this box to iCloud Keychain, as the OpenBubbles app does, so it can read Messages in iCloud.')
-  const email = await askLine('Apple ID email: ')
-  const password = await askHidden('Apple ID password (hidden): ')
-  let result = await client.enroll(activation, email, password)
-  while (result?.state === 'needs_code' || result?.state === 'needs_sms_code') {
-    const source = result.state === 'needs_sms_code' ? 'SMS' : 'your Apple devices'
-    result = await client.enrollCode(await askHidden(`6-digit code from ${source} (hidden): `))
-  }
-  const sms = 'Apple requires SMS verification. Check your trusted numbers and sign-in options at account.apple.com, then run freebubbles setup again.'
-  const states = {
-    invalid_code: 'That activation code was not accepted. Run freebubbles setup --hardware-only on a Mac.',
-    auth_error: 'Apple did not accept that Apple ID and password. Run freebubbles setup again.',
-    bad_code: 'That code was not accepted. Run freebubbles setup again to request a new one.',
-    needs_sms: sms,
-    needs_2fa: sms,
-    needs_extra: 'Complete the required step at account.apple.com, then run freebubbles setup again.',
-    register_error: 'Sign-in worked but registering with iMessage failed. Try again in a minute.',
-    session_error: 'Sign-in worked but the messaging session could not start. Try again in a minute.',
-    icloud_error: 'Could not connect to iCloud. Check your network and try freebubbles setup again.',
-    engine_error: 'The messaging engine could not start. Check network access and run freebubbles setup again.',
-    not_enrolling: 'The sign-in session ended. Run freebubbles setup again.',
-    needs_support: 'Apple needs attention on this account at account.apple.com. Then run freebubbles setup again.'
-  }
-  check(result?.state === 'done', 'enroll_failed', states[result?.state] ?? 'Sign-in did not finish. Run freebubbles setup again.')
-  const reason = safeReason(result.keychain_reason)
-  const keychain = {
-    joined: `This box joined iCloud Keychain. Its new device passcode is in ${join(state, 'keychain-passcode')} (owner-only). Keep it private, like any device passcode.`,
-    needs_unlock: `This box could not join iCloud Keychain by itself${reason ? ` (reason: ${reason})` : ''}. To read Messages in iCloud, the owner runs freebubbles history unlock in a private terminal (an agent cannot type the device passcode), then freebubbles history import.`,
-    unavailable: 'This Apple Account has no iCloud Keychain, so Messages in iCloud stays locked. Sending and receiving still work.'
-  }
-  if (keychain[result.keychain]) console.log(keychain[result.keychain])
-  return result.keychain && keychainFields({ available: result.keychain !== 'unavailable', joined: result.keychain === 'joined',
-    reason, via: result.keychain_via })
 }
 
 async function unlockHistory(engine, state) {
@@ -176,8 +109,8 @@ async function main() {
   }
   const { check, importArchive, importContacts, importImsg, importMessagesDB } = await import('./data.js')
   check(process.platform !== 'win32', 'unsupported_platform', 'Use freebubbles inside Ubuntu on WSL2, not native Windows.')
-  const { openProvider, OpenBubbles } = await import('./provider.js')
-  const { configured, install, saveSession, sessionPath } = await import('./engine.js')
+  const { openProvider } = await import('./provider.js')
+  const { configured, sessionPath } = await import('./engine.js')
   const { tools, invoke, longestWait, parseInput } = await import('./tools.js')
   const { accessChoices, readAccess, saveAccess } = await import('./access.js')
   mode = command === 'demo' ? 'demo' : v.mode ?? (command === 'setup' || configured() ? 'live' : mode)
@@ -208,61 +141,17 @@ async function main() {
     check(fields.length <= 1, 'usage', 'Choose --auto or --no-auto.')
     return print(update(v))
   }
+  if (command === 'connect') {
+    expect(rest.length, ['print'])
+    const { connect } = await import('./connect.js')
+    return print(connect(rest, v))
+  }
   if (command === 'setup') {
-    expect(0, ['state', 'history', 'no-history', 'contacts', 'no-contacts', 'hardware-only'])
+    expect(0, ['state', 'access', 'history', 'no-history', 'contacts', 'no-contacts'])
     check(mode === 'live' && !(v.history && v['no-history']) && !(v.contacts && v['no-contacts']),
       'usage', 'Choose one setting for each import.')
-    if (v['hardware-only']) {
-      expect(0, ['hardware-only'])
-      check(process.platform === 'darwin', 'unsupported_platform', 'Run setup --hardware-only on a Mac once to get your activation code.')
-      const { readMacHardware } = await import('./mac-hardware.mjs')
-      let code
-      try { code = readMacHardware() } catch {}
-      check(typeof code === 'string' && /^[A-Za-z0-9+/=_-]+$/.test(code) &&
-        Buffer.from(code, 'base64').subarray(0, 4).toString('ascii') === 'OABS',
-      'hardware_failed', 'Could not read this Mac hardware. Use a real Mac, not a VM. If Python 3 is missing, run xcode-select --install and try again.')
-      return json ? print({ code }) : console.log(code)
-    }
-    const path = v.state ?? sessionPath()
-    const signedIn = existsSync(join(path, 'account.plist'))
-    const macStep = 'In a private terminal on the Mac, run freebubbles setup --hardware-only.'
-    if (process.platform === 'darwin' && !signedIn) {
-      return print({ next: macStep + ' Then run freebubbles setup on Linux.' })
-    }
-    const interactive = process.stdin.isTTY && !json
-    check(signedIn || interactive, 'usage', 'Run freebubbles setup in a terminal to answer the sign-in questions.')
-    let activation
-    let contacts = v.contacts
-    let history = v.history
-    if (interactive) {
-      if (!signedIn) {
-        console.log('\nInstall freebubbles on the Mac first: https://github.com/whyyagswhy/freebubbles#start-on-mac')
-        console.log(macStep + ' Copy the code privately and paste it here.\n')
-      }
-      const rl = createInterface({ input: process.stdin, output: process.stdout })
-      try {
-        if (!signedIn) {
-          activation = (await rl.question('Paste the activation code from your Mac: ')).trim()
-          check(activation, 'usage', macStep)
-        }
-        const yes = async prompt => /^(y|yes)$/i.test((await rl.question(prompt)).trim())
-        if (!contacts && !v['no-contacts']) contacts = await yes('Import names and addresses from iCloud Contacts? [y/N] ')
-        if (!history && !v['no-history']) history = await yes('Import your Messages in iCloud history (iMessage and SMS)? [y/N] ')
-      } finally { rl.close() }
-    }
-    if (!signedIn) mkdirSync(path, { recursive: true, mode: 0o700 })
-    const state = await install(path, { allowEmpty: !signedIn })
-    const live = new OpenBubbles()
-    engine = live.engine
-    let keychain
-    await live.connect(state, signedIn ? undefined : async client => { keychain = await enroll(client, activation, state) })
-    saveSession(state)
-    const imported_contacts = contacts ? await live.syncContacts() : 0
-    const locked = history && keychain !== undefined && keychain.keychain !== 'joined'
-    const imported = history && !locked ? await live.syncHistory() : {}
-    return print({ ...live.status(), ...await live.keychain(), ...keychain, imported_contacts, ...imported,
-      next: locked ? 'History stays locked until you run freebubbles history unlock, then freebubbles history import.'
-        : 'Use freebubbles service install to keep receiving messages, or freebubbles wait --follow.' })
+    const { setup } = await import('./setup.js')
+    return print(await setup(v, { json, track: provider => { engine = provider.engine; return provider } }))
   }
   const provider = openProvider(mode)
   const db = provider.db
@@ -294,11 +183,13 @@ async function main() {
   if (command === 'history') {
     currentCommand = `history ${rest[0] ?? ''}`.trim()
     expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])
-    check(['unlock', 'import'].includes(rest[0]), 'usage', 'Use history unlock or history import.')
+    check(['unlock', 'import', 'skip'].includes(rest[0]), 'usage', 'Use history unlock, history import or history skip.')
+    if (rest[0] === 'skip') return print((await import('./setup.js')).skipHistory(true))
     check(engine, 'unsupported_action', 'Run freebubbles setup first. History unlock and import need a live session.')
     const since = v.since === undefined ? undefined : new Date(v.since)
     check(since === undefined || !Number.isNaN(since.getTime()), 'usage', 'Use --since with a date such as 2024-01-31.')
     await connect()
+    ;(await import('./setup.js')).skipHistory(false)
     if (rest[0] === 'unlock') return print(await unlockHistory(engine, sessionPath()))
     const imported = await provider.syncHistory({ since: since?.toISOString(), attachments: Boolean(v.attachments) })
     return print({ ...provider.status(), ...imported })
@@ -427,6 +318,6 @@ main().catch(async error => {
     error.code === 'ERR_MODULE_NOT_FOUND' ? { code: 'missing_dependencies', message: 'Install the trusted lockfile with npm ci --ignore-scripts --no-audit --no-fund.' } :
     (await import('./tools.js')).failure(error)
   if (currentCommand === 'mcp') console.error(problem.message)
-  else print({ error: problem })
+  else print({ error: problem, ...(currentCommand === 'status' && mode === 'live' && (await import('./setup.js')).onboarding({ connected: false })) })
   process.exitCode = 1
 }).finally(() => engine?.close())
