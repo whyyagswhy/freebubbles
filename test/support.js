@@ -10,13 +10,18 @@ import { localApplication } from '../src/server.js'
 import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 
-export function isolate(t) {
+const homes = []
+process.on('exit', () => {
+  for (const home of homes) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+})
+
+export function isolate() {
   const home = mkdtempSync(join(tmpdir(), 'bubbles-'))
+  homes.push(home)
   delete process.env.DISPLAY
   delete process.env.WAYLAND_DISPLAY
   process.env.HOME = home
   process.env.FREEBUBBLES_HOME = home
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   return home
 }
 
