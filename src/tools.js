@@ -176,7 +176,7 @@ export const tools = [
     hints: { destructiveHint: false, openWorldHint: false },
     description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
     schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
-      out: z.string().min(1).max(1024).optional().describe('Path for the new file. Default: a free name in the downloads folder') },
+      out: z.string().min(1).max(1024).optional().describe('Path for the new file, or an existing folder. Default: the downloads folder') },
     call: ({ provider }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input })
   },
   {
