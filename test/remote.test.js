@@ -73,7 +73,7 @@ const reach = port => (url, init = {}) => new Promise((done, reject) => {
 })
 
 test('remote on runs inside the background service, survives its restart, and turns off', inService, async t => {
-  const { serving, calls } = live(t)
+  const { home, serving, calls } = live(t)
   const port = await freePort()
   const receive = async () => {
     const service = await run(t, 'wait', '--follow')
@@ -107,6 +107,13 @@ test('remote on runs inside the background service, survives its restart, and tu
   assert.deepEqual([status.reachable, status.connections.map(item => [item.name, item.access])], [true, [['key', 'ask']]])
   assert.equal(cli('status').remote.reachable, true)
   const funnels = calls().filter(line => line.startsWith('funnel --bg')).length
+  const unit = readFileSync(join(home, 'config/systemd/user/freebubbles.service'), 'utf8')
+  mkdirSync(join(home, 'second/openbubbles'), { recursive: true, mode: 0o700 })
+  copyFileSync(join(home, 'openbubbles/session.json'), join(home, 'second/openbubbles/session.json'))
+  process.env.FREEBUBBLES_HOME = join(home, 'second')
+  assert.equal(cli('remote', 'on').error.code, 'other_store')
+  process.env.FREEBUBBLES_HOME = home
+  assert.equal(readFileSync(join(home, 'config/systemd/user/freebubbles.service'), 'utf8'), unit)
   assert.equal(cli('remote', 'on').reachable, true)
   assert.equal(calls().filter(line => line.startsWith('funnel --bg')).length, funnels)
   assert.equal(cli('remote', 'off').remote, 'off')
@@ -183,6 +190,7 @@ test('a trial stopped while its address is being checked leaves nothing public',
   process.env.FAKE_TAILSCALE = 'slow'
   for (const signal of ['SIGINT', 'SIGINT twice', 'SIGKILL']) {
     const child = spawn('bin/freebubbles', ['--json', 'remote', 'on', '--foreground', '--port', port], { stdio: 'ignore' })
+    t.after(() => child.kill('SIGKILL'))
     const exit = once(child, 'exit')
     for (const deadline = Date.now() + 10000; !serving().AllowFunnel && Date.now() < deadline;) await sleep(50)
     assert.ok(serving().AllowFunnel)
