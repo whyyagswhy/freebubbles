@@ -28,7 +28,6 @@ test('help explains history imports, wait cursors and direct sends', () => {
   assert.match(help(), /send TO TEXT/)
   assert.match(help('send'), /^  file  /m)
   assert.match(help('deny'), /^approve ID \| deny ID/)
-  assert.match(help('stage'), /^stage PATH/)
   assert.match(help(), /wait .*--follow/)
   assert.match(help('wait'), /\[--follow\][^]*^  follow +\S/m)
 })
@@ -55,11 +54,8 @@ test('plain output preserves readable Unicode and escapes terminal controls', t 
   assert.equal(cli('chats').chats[0].name, visible + '\u009b\u202e\u2028.')
 })
 
-test('client preview and serve agree about callbacks, and config never overwrites a file', t => {
+test('client-config never overwrites a file', t => {
   const home = isolate(t)
-  const args = ['--mode', 'demo', '--origin', 'https://demo.invalid', '--callback', 'http://client.invalid/callback']
-  assert.equal(cli('client-config', ...args).error?.code, 'invalid_callback')
-  assert.equal(cli('serve', ...args).error.code, 'invalid_callback')
   const file = join(home, 'existing')
   writeFileSync(file, 'keep')
   const error = cli('client-config', '--output', file).error

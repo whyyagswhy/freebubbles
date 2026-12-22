@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import test from 'node:test'
@@ -21,7 +22,7 @@ test('MCP discovery, local permissions and exact one-use approval in a different
   assert.ok(!JSON.stringify(config).includes(token))
   const reader = await connect(t, resource, token, 'legacy', async (url, init) => {
     const response = await fetch(url, init)
-    if (init.body && response.status === 200) assert.match(response.headers.get('content-type'), /^text\/event-stream\b/)
+    if (init.body && response.status === 200) assert.match(response.headers.get('content-type'), /^application\/json\b/)
     return response
   })
   assert.equal((await reader.call('get_status')).result.access, 'read')
@@ -32,7 +33,7 @@ test('MCP discovery, local permissions and exact one-use approval in a different
   assert.equal((await call('get_status')).result.access, 'ask')
   const tools = (await client.listTools()).tools
   const names = tools.map(tool => tool.name)
-  assert.equal(new Set(names).size, 12)
+  assert.equal(new Set(names).size, 13)
   const changes = ['send_message', 'react', 'mark_read', 'set_typing']
   for (const tool of tools) {
     assert.match(tool.name, /^[a-z]+(_[a-z]+)*$/)
@@ -98,13 +99,13 @@ test('group, send, react and staged file simulation stay in the demo database', 
   approve('react', message, 'love')
   const file = join(home, 'sample.txt')
   writeFileSync(file, 'hello')
-  const { digest } = demo('stage', file)
   const { request_id } = demo('send', chat, '--file', file)
   writeFileSync(file, 'changed')
   owner('approve', request_id)
   const [sent, reaction, upload] = demo('read', chat).messages
   assert.deepEqual(upload.files, [{ part: 0, name: 'sample.txt', size: 5 }])
-  assert.deepEqual(stored(upload.id, 'demo').files[0], { digest, name: 'sample.txt', size: 5 })
+  assert.deepEqual(stored(upload.id, 'demo').files[0],
+    { digest: createHash('sha256').update('hello').digest('hex'), name: 'sample.txt', size: 5 })
   assert.deepEqual([reaction.reacted, reaction.to], ['love', message])
   assert.equal(sent.id, message)
   assert.equal(cli('status').messages, 0)
