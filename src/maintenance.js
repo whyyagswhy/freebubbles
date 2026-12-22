@@ -174,8 +174,11 @@ function lingers() {
   return status === 0 ? stdout.trim() === 'yes' : undefined
 }
 
-export function keepRunning() {
+export function keepRunning(owner = false) {
   if (lingers() === false) spawnSync('loginctl', ['--no-ask-password', 'enable-linger'], { stdio: 'ignore', timeout: 10000 })
+  if (!owner || lingers() !== false) return
+  console.log('To keep messages coming after you log out, Linux may ask for the password of this machine.')
+  spawnSync('sudo', ['loginctl', 'enable-linger', userInfo().username], { stdio: 'inherit' })
 }
 
 export function restartService() {

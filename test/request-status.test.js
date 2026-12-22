@@ -43,7 +43,7 @@ test('MCP request lookups show status, not drafts, even with a known request ID'
   const action = draftOf(id, 'live')
   assert.equal(action.text, 'fixture')
   for (const state of ['needs_approval', 'denied']) {
-    if (state === 'denied') execFileSync('python3', ['test/terminal.py', 'deny', id, id, '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
+    if (state === 'denied') execFileSync('python3', ['test/terminal.py', 'deny', id, 'n', '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
     for (const { call } of [reader, writer]) {
       const response = await call('get_request', { request_id: id })
       const { next, ...status } = response.result

@@ -63,7 +63,7 @@ function fixture(t) {
     mkdirSync(join(top, 'engine'))
     writeFileSync(join(top, 'package.json'), '{"name":"freebubbles"}\n')
     writeFileSync(join(top, 'package-lock.json'), '{}\n')
-    writeFileSync(join(top, 'bin/freebubbles'), `#!/bin/sh\necho "freebubbles ${sha}"\n`)
+    writeFileSync(join(top, 'bin/freebubbles'), `#!/bin/sh\necho "freebubbles ${sha}\${*:+ $*}"\n`)
     writeFileSync(join(top, 'engine/build.sh'), `printf 'build %s current=%s script=%s\\n' "$*" "$(readlink "$HOME/.freebubbles/cli/current")" "$0" >> "$FAKE_LOG"
 exit "\${FAKE_BUILD_FAIL:-0}"
 `)
@@ -379,7 +379,7 @@ for (const [name, installed] of [['no Node', ''], ['an old Node', '#!/bin/sh\nex
     assert.match(first.log, /nodejs\.org\/dist\/v24\.24\.0\/node-v24\.24\.0-linux-x64\.tar\.gz/)
     assert.equal(existsSync(join(f.node, 'bin/node')), true)
     assert.equal(existsSync(join(f.node, 'include')), false)
-    assert.match(first.stderr, /bash -s -- mac-code[^]*\/freebubbles setup --json\n$/)
+    assert.match(first.stderr, /Installed freebubbles a{12}\.\nfreebubbles a{40} setup\n$/)
     const second = f.install()
     assert.equal(second.status, 0, second.stderr)
     assert.doesNotMatch(second.log, /nodejs\.org/)

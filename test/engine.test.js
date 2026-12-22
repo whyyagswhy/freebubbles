@@ -151,7 +151,7 @@ test('the owner can inspect and decline a request when the engine is unavailable
   renameSync(java, java + '.missing')
   const state = () => cli('request', item.request_id).state
   assert.equal(state(), 'needs_approval')
-  execFileSync('python3', ['test/terminal.py', 'deny', item.request_id, item.request_id, '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
+  execFileSync('python3', ['test/terminal.py', 'deny', item.request_id, 'n', '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
   assert.equal(state(), 'denied')
 })
 
@@ -343,11 +343,9 @@ test('a failed send cannot be repeated or appear in history', async t => {
 test('interactive send reviews the exact request before sending once', t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
-  const output = execFileSync('python3', ['test/terminal.py', 'send', 'terminal-test', 'terminal-test',
+  const output = execFileSync('python3', ['test/terminal.py', 'send', 'terminal-test', 'y',
     'friend@example.invalid', 'check terminal'], { encoding: 'utf8', timeout: 10000 })
-  const review = output.split('press Enter to cancel:')[0]
-  assert.match(review, /check terminal/)
-  assert.ok(review.includes(chat))
+  assert.match(output, /Only the owner may answer\. Send "check terminal" to friend@example\.invalid\? \[y\/N\]/)
   assert.match(output, /^sent: friend@example\.invalid\r?\nrequest_id: terminal-test\r?$/m)
   assert.equal(cli('search', 'check terminal').messages.length, 1)
 })

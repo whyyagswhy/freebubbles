@@ -87,13 +87,14 @@ function shellQuote(value) {
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
 }
 
-function installed({ binaries, locate }) {
+export const installedClients = () => names.filter(id => {
+  const { binaries, locate } = clients[id]
   const { dir, config } = locate()
   return existsSync(dir) || existsSync(config) || binaries.some(binary =>
     process.env.PATH?.split(delimiter).some(path => {
       try { accessSync(join(path, binary), constants.X_OK); return true } catch { return false }
     }))
-}
+})
 
 function launcher() {
   check(!skillSource.includes('/_npx/'), 'install_first', 'npx keeps only a temporary copy. Install freebubbles first, then run freebubbles connect.')
@@ -211,9 +212,9 @@ function apply({ id, config, edit, skill }) {
 export function connect(requested, { print } = {}) {
   const unknown = requested.find(id => !Object.hasOwn(clients, id))
   check(unknown === undefined, 'usage', `Unknown client. Use ${names.join(', ')}.`)
-  const found = requested.length ? [...new Set(requested)] : names.filter(id => installed(clients[id]))
+  const found = requested.length ? [...new Set(requested)] : installedClients()
   if (print) return { clients: (found.length ? found : names).map(preview) }
   check(found.length, 'no_client',
-    `No supported client found. Name one: ${names.join(', ')}. Add --print to see its config without writing it.`)
+    `No supported agent app found. Name one: ${names.join(', ')}. For another MCP client, register the command "freebubbles mcp", or see --print.`)
   return { clients: found.map(plan).map(apply) }
 }

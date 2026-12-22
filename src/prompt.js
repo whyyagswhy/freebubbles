@@ -5,6 +5,11 @@ export async function askLine(question) {
   try { return (await rl.question(question)).trim() } finally { rl.close() }
 }
 
+export async function askYes(question) {
+  const answer = (await askLine(`${question} [y/N] `)).toLowerCase()
+  return { y: true, yes: true, n: false, no: false }[answer]
+}
+
 export async function askHidden(question) {
   const { stdin, stdout } = process
   return new Promise(resolve => {

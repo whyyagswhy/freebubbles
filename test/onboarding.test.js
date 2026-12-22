@@ -1,23 +1,25 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
 import { cli, isolate, liveFixture } from './support.js'
 
 const linux = { skip: process.platform !== 'linux' }
-const code = 'synthetic-activation-code'
+const code = 'T0FCc3ludGhldGlj'
 const paste = ['Paste the activation code from your Mac: ', code]
 const login = [['Apple ID email: ', 'me@example.invalid'], ['Apple ID password (hidden): ', 'synthetic-password']]
 const digits = ['6-digit code from your Apple devices (hidden): ', '000000']
+const passcode = [['Device number [1-2]: ', ''], ['iPhone (hidden): ', '246810']]
 const ask = answer => ['Type send, ask or read. Enter means ask: ', answer]
 
 function fresh(t, steps) {
   const home = liveFixture(t)
   rmSync(join(home, '.freebubbles/state/account.plist'))
   writeFileSync(join(home, 'steps'), JSON.stringify(steps))
-  writeFileSync(join(home, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  process.env.FAKE_KEYCHAIN = 'joined'
   return home
 }
 
@@ -25,40 +27,55 @@ function drive(home, answers, ...args) {
   const child = spawnSync('python3', ['test/drive.py', JSON.stringify(answers), 'bin/freebubbles', ...args], {
     env: { ...process.env, PATH: `${home}:${process.env.PATH}`, FAKE_ENROLL_STEPS: join(home, 'steps') }, encoding: 'utf8', timeout: 20000
   })
-  assert.doesNotMatch(child.stdout, /synthetic-password|000000/)
+  assert.doesNotMatch(child.stdout, /synthetic-password|000000|246810/)
   return child
 }
 
 test('one setup run recovers from a bad password and a bad six-digit code without starting over', linux, t => {
   const home = fresh(t, ['auth_error', 'needs_code', 'bad_code', 'needs_code', 'done'])
-  const child = drive(home, [paste, ...login, ...login, digits, digits, ask('send')], 'setup')
+  const child = drive(home, [ask('send'), paste, ...login, ...login, digits, digits], 'setup')
   assert.equal(child.status, 0, child.stdout)
   assert.equal(child.stdout.match(/Paste the activation code/g).length, 1)
-  assert.match(child.stdout, /Connected to iMessage as Linux user \S+\.\r\nSend access: send\. Change it with: \S*freebubbles access send\|ask\|read/)
-  assert.match(child.stdout.trim().split('\n').at(-1), /^Next: /)
-  assert.equal(existsSync(join(home, '.freebubbles/state/activation-code')), false)
+  assert.match(child.stdout, /Connected to iMessage as .*\.\r\nSend access: send\. /)
+  assert.match(child.stdout.trim().split('\n').at(-1), /^Next: Tell your agent that setup is done\./)
   assert.equal(readFileSync(join(home, 'openbubbles/access'), 'utf8'), 'send\n')
 
   const again = drive(home, [], 'setup')
   assert.equal(again.status, 0, again.stdout)
-  assert.doesNotMatch(again.stdout, /Paste|Apple ID email|Enter means/)
+  assert.doesNotMatch(again.stdout, /Paste|Apple ID email|Enter means|Passcode/)
 })
 
-test('a later setup run continues with the saved activation code and forgets a rejected one', linux, t => {
+test('a setup that stops anywhere continues with the answers it has', linux, t => {
   const home = fresh(t, ['needs_extra', 'invalid_code', 'done'])
   const saved = join(home, '.freebubbles/state/activation-code')
-  const stopped = drive(home, [paste, ...login], 'setup')
+  const nothing = drive(home, [ask('read'), ['Mac: ', '']], 'setup')
+  assert.equal(nothing.status, 1)
+  const typo = ['Paste the activation code from your Mac: ', 'the code']
+  const stopped = drive(home, [typo, paste, ...login], 'setup')
   assert.equal(stopped.status, 1)
-  assert.match(stopped.stdout, /account\.apple\.com.*freebubbles setup again\. It continues from here/)
+  assert.match(stopped.stdout, /not the whole code[^]*account\.apple\.com.*freebubbles setup again\. It continues from here/)
   assert.equal(statSync(saved).mode & 0o777, 0o600)
-  const status = cli('status')
-  assert.deepEqual(status.owner_todo.map(step => step.run), ['freebubbles setup --access CHOICE'])
+  assert.match(cli('status').tell_owner, /one step is left/)
+  assert.doesNotMatch(cli('status').tell_owner, /mac-code/)
 
-  const resumed = drive(home, [...login, paste, ask('')], 'setup')
+  const resumed = drive(home, [...login, paste], 'setup')
   assert.equal(resumed.status, 0, resumed.stdout)
   assert.match(resumed.stdout, /Using the activation code you pasted earlier/)
-  assert.equal(existsSync(saved), false)
-  assert.equal(readFileSync(join(home, 'openbubbles/access'), 'utf8'), 'ask\n')
+  assert.match(resumed.stdout, /Send access: read\./)
+})
+
+test('a sign-in that Apple ended needs no second visit to the Mac', linux, t => {
+  const home = fresh(t, ['done', 'done'])
+  assert.equal(drive(home, [ask(''), paste, ...login], 'setup').status, 0)
+  process.env.FAKE_FAILURE = 'not_signed_in'
+  const status = cli('status')
+  assert.equal(status.error.code, 'not_signed_in')
+  assert.match(status.next, /online/)
+  assert.doesNotMatch(status.tell_owner, /mac-code/)
+  delete process.env.FAKE_FAILURE
+  rmSync(join(home, '.freebubbles/state/account.plist'))
+  const again = drive(home, login, 'setup')
+  assert.equal(again.status, 0, again.stdout)
 })
 
 test('setup --access answers the access question and only an interactive owner can use it', linux, t => {
@@ -71,51 +88,46 @@ test('setup --access answers the access question and only an interactive owner c
   assert.doesNotMatch(child.stdout, /Enter means ask/)
 })
 
-test('setup without a terminal prepares the box and says what only the owner can do', linux, t => {
-  fresh(t, [])
-  for (const result of [cli('setup'), cli('status')]) {
-    assert.equal(result.connected, false)
-    assert.equal(result.needs.length, 4)
-    assert.match(result.ask_owner.question, /without asking you each time/)
-    assert.deepEqual(result.ask_owner.answers, { 'Send freely': 'send', 'Ask each time': 'ask', 'Read only': 'read' })
-    assert.deepEqual(result.owner_todo.map(step => step.run), ['curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code', 'freebubbles setup --access CHOICE'])
-    assert.equal(result.owner_todo[0].or, 'npx -y freebubbles mac-code')
-    assert.match(result.next, /owner_todo in order/)
-  }
+test('setup without a terminal prepares the box and gives one message for the owner', linux, t => {
+  const home = fresh(t, [])
+  mkdirSync(join(home, '.codex'))
+  const result = cli('setup')
+  assert.equal(result.connected, false)
+  assert.match(result.tools, /^Added to codex\./)
+  assert.match(readFileSync(join(home, '.codex/config.toml'), 'utf8'), /mcp_servers\.freebubbles/)
+  assert.match(result.tell_owner, /1\. On a Mac[^]*bash -s -- mac-code\n[^]*2\. On [^]*freebubbles setup\n/)
+  assert.match(result.next, /tell_owner message, word for word.*freebubbles status/)
+  const { tell_owner, next } = cli('status')
+  assert.deepEqual([tell_owner, next], [result.tell_owner, result.next])
 })
 
-test('an access choice survives a stopped setup and stays in the next command', linux, t => {
-  const home = fresh(t, ['needs_extra'])
-  assert.equal(drive(home, [], 'setup', '--access', 'CHOICE').status, 1)
-  const child = drive(home, [paste, ...login], 'setup', '--access', 'send')
-  assert.equal(child.status, 1)
-  assert.match(child.stdout, /Setting up iMessage as user \S+/)
-  const status = cli('status')
-  assert.equal(status.ask_owner, undefined)
-  assert.deepEqual(status.owner_todo.map(step => step.run), ['freebubbles setup --access send'])
-})
-
-test('a box that does not want old messages is not asked to unlock them again', t => {
-  liveFixture(t)
+test('setup asks for the history passcode once, and Enter goes without old messages', linux, t => {
+  const home = fresh(t, ['done', 'done'])
   process.env.FAKE_KEYCHAIN = 'needs_unlock'
-  cli('setup')
-  assert.match(cli('status').owner_todo[0].why, /freebubbles history skip/)
-  assert.equal(cli('history', 'skip').history, 'skipped')
+  const [device, unlock] = passcode
+  const skipped = drive(home, [ask(''), paste, ...login, device, [unlock[0], '']], 'setup')
+  assert.equal(skipped.status, 0, skipped.stdout)
   const status = cli('status')
   assert.equal(status.history, 'skipped')
-  assert.doesNotMatch(JSON.stringify(status), /history (unlock|import)/)
-  cli('setup', '--history')
-  assert.match(cli('status').owner_todo[0].run, /history unlock$/)
+  assert.equal(status.tell_owner, undefined)
+
+  rmSync(join(home, 'openbubbles/history'))
+  const opened = drive(home, [device, [unlock[0], '111111'], ...passcode], 'setup')
+  assert.equal(opened.status, 0, opened.stdout)
+  assert.match(opened.stdout, /Old messages: waiting/)
 })
 
-test('connected status names the owner-only history step and then the agent step', t => {
-  liveFixture(t)
-  process.env.FAKE_KEYCHAIN = 'needs_unlock'
-  cli('setup')
-  assert.match(cli('status').owner_todo[0].run, /freebubbles history unlock$/)
+test('the receiver imports old messages by itself, once', { timeout: 20000 }, async t => {
+  const home = liveFixture(t)
   process.env.FAKE_KEYCHAIN = 'joined'
-  const unlocked = cli('status')
-  assert.equal(unlocked.owner_todo.some(step => /unlock/.test(step.run)), false)
+  cli('setup', '--no-contacts')
+  assert.equal(cli('status').history, 'unlocked')
+  writeFileSync(join(home, 'openbubbles/history'), 'wanted\n')
+  const child = spawn('bin/freebubbles', ['--mode', 'live', 'wait', '--follow', '--json'], { stdio: 'ignore' })
+  t.after(() => child.kill())
+  while (readFileSync(join(home, 'openbubbles/history'), 'utf8') !== 'imported\n') await sleep(50)
+  const status = cli('status')
+  assert.deepEqual([status.history, status.messages], ['imported', 3])
 })
 
 test('mac-code prints only the code on stdout, on an old Node, and removes its npx copy', t => {
@@ -144,6 +156,7 @@ test('mac-code prints only the code on stdout, on an old Node, and removes its n
   `, 'freebubbles', 'mac-code'], { encoding: 'utf8' })
   const child = run()
   assert.equal(child.status, 0, child.stderr)
+  assert.match(child.stderr, /Copy this activation code/)
   assert.match(child.stdout, /^T0FC[A-Za-z0-9+/=]+\n$/)
   assert.equal(child.stderr.includes(child.stdout.trim()), false)
   assert.equal(existsSync(join(cache, 'abc')), false)
@@ -160,20 +173,26 @@ test('the launcher prefers the private Node', t => {
   assert.match(run(), /^freebubbles /)
 })
 
-test('setup offers the background service last and starts it on Enter', linux, t => {
+test('setup starts the background service, restarts it on a second run and turns on linger', linux, t => {
   const home = fresh(t, ['done'])
-  writeFileSync(join(home, 'loginctl'), '#!/bin/sh\necho "$*" >> "$HOME/loginctl.calls"\necho no\n', { mode: 0o700 })
+  writeFileSync(join(home, 'loginctl'), '#!/bin/sh\necho no\n', { mode: 0o700 })
+  writeFileSync(join(home, 'sudo'), '#!/bin/sh\necho "$*" >> "$HOME/sudo.calls"\n', { mode: 0o700 })
   writeFileSync(join(home, 'systemctl'), `#!/bin/sh
 case "$*" in
   *"enable --now"*) touch "$HOME/started" ;;
+  *restart*) echo restart >> "$HOME/restarts" ;;
   *ActiveState*) [ -e "$HOME/started" ] && echo active || echo inactive ;;
 esac
 `, { mode: 0o700 })
   process.env.XDG_CONFIG_HOME = join(home, 'config')
   t.after(() => { delete process.env.XDG_CONFIG_HOME })
-  const child = drive(home, [paste, ...login, ask(''), ['after a restart? [Y/n]: ', '']], 'setup')
+  const child = drive(home, [ask(''), paste, ...login], 'setup')
   assert.equal(child.status, 0, child.stdout)
   assert.equal(existsSync(join(home, 'started')), true)
-  assert.match(readFileSync(join(home, 'loginctl.calls'), 'utf8'), /enable-linger/)
-  assert.match(child.stdout, /sudo loginctl enable-linger/)
+  assert.match(readFileSync(join(home, 'sudo.calls'), 'utf8'), /^loginctl enable-linger \S+\n$/)
+  assert.match(cli('status').tell_owner, /sudo loginctl enable-linger/)
+  assert.equal(existsSync(join(home, 'restarts')), false)
+  assert.equal(cli('setup').connected, true)
+  assert.equal(readFileSync(join(home, 'restarts'), 'utf8'), 'restart\n')
+  assert.equal(readFileSync(join(home, 'sudo.calls'), 'utf8').split('\n').length, 2)
 })

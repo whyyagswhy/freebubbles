@@ -26,7 +26,7 @@ while True:
     if not chunk:
         break
     review += chunk
-    if any(prompt in review for prompt in (b"press Enter to cancel:", b"Enter means")) and answer is not None:
+    if any(prompt in review for prompt in (b"press Enter to cancel:", b"Enter means", b"[y/N]")) and answer is not None:
         os.write(terminal, (answer + "\n").encode())
         answer = None
 print(review.decode())

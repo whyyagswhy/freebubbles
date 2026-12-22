@@ -22,6 +22,9 @@ export function isolate(t) {
 
 export function liveFixture(t) {
   const home = isolate(t)
+  const { PATH } = process.env
+  writeFileSync(join(home, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  process.env.PATH = `${home}:${PATH}`
   const root = join(home, '.freebubbles')
   const bin = join(root, 'engine/OpenBubbles/lib/runtime/bin')
   mkdirSync(bin, { recursive: true })
@@ -33,6 +36,7 @@ export function liveFixture(t) {
   copyFileSync('test/fake-engine.mjs', join(bin, 'java'))
   chmodSync(join(bin, 'java'), 0o700)
   t.after(() => {
+    process.env.PATH = PATH
     delete process.env.FAKE_FAILURE
     delete process.env.FAKE_EMPTY
     delete process.env.FAKE_GROUP
@@ -78,11 +82,11 @@ export function storedEvents(kind) {
   }
 }
 
-export function owner(command, id, answer = id) {
+export function owner(command, id, answer = command === 'deny' ? 'n' : 'y') {
   const child = spawnSync('python3', ['test/terminal.py', command, id, answer], {
     timeout: 10000, encoding: 'utf8'
   })
-  assert.equal(child.status, answer === id ? 0 : 1, child.stdout + child.stderr)
+  assert.equal(child.status, ['y', 'n'].includes(answer) ? 0 : 1, child.stdout + child.stderr)
   return child.stdout
 }
 
