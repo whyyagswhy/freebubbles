@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -401,6 +401,17 @@ test('a lock left by a killed install does not block the next one', t => {
   f.publish(commit('a'))
   mkdirSync(f.cli, { recursive: true })
   symlinkSync(String(spawnSync('true').pid), join(f.cli, '.lock'))
+  f.install()
+  assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
+})
+
+test('a lock from before a power cut does not block updates when another program got its process ID', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  mkdirSync(f.cli, { recursive: true })
+  symlinkSync(String(process.pid), join(f.cli, '.lock'))
+  const old = Date.now() / 1000 - 7200
+  lutimesSync(join(f.cli, '.lock'), old, old)
   f.install()
   assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
 })

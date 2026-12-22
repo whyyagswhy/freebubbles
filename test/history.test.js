@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -232,19 +233,20 @@ test('a terminal reaches the shared engine for unlock and downloads', async t =>
   assert.deepEqual(await peer.call('history-download', { files: { 'record-1': path } }), { downloaded: 1 })
 })
 
-test('only one history import runs per store, and a dead owner does not block the next', async t => {
+test('only one history import runs per store, and a dead owner does not block the next', { timeout: 20000 }, async t => {
   fixture(t)
   cli('setup')
-  const provider = openProvider('live')
-  t.after(() => provider.db.close())
-  provider.db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
-  provider.db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
-  const busy = cli('history', 'import')
-  assert.equal(busy.error.code, 'import_busy')
-  const dead = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim()
-  provider.db.prepare('UPDATE import_owner SET pid=?').run(Number(dead))
+  const other = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { processLock } from './src/data.js'
+    globalThis.lock = processLock('import.lock')
+    console.log('held')
+    setInterval(() => {}, 1000)`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => other.kill('SIGKILL'))
+  await once(other.stdout, 'data')
+  assert.equal(cli('history', 'import').error.code, 'import_busy')
+  other.kill('SIGKILL')
+  await once(other, 'exit')
   assert.equal(cli('history', 'import').imported_messages, 2)
-  assert.equal(provider.db.prepare('SELECT count(*) n FROM import_owner').get().n, 0)
 })
 
 test('a committed import wakes watchers before attachment downloads finish', async t => {

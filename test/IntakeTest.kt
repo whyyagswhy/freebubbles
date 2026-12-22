@@ -227,6 +227,13 @@ fun main() {
     }
     check(pushMessage(push(""""kind":"read","target":"T"""")) == PushChatMessage.Read)
     check(pushId(push(""""kind":"read","target":"T""""), PushChatMessage.Read) == "T")
+    val chosen = "0F8FAD5B-D9CB-469F-A165-70867728950E"
+    for (uuid in listOf(chosen, chosen.lowercase())) {
+        check(pushId(push(""""kind":"typing","typing":true,"uuid":"$uuid""""), PushChatMessage.Typing(true, null)) == chosen)
+    }
+    val replaced = pushId(push(""""kind":"typing","typing":true,"uuid":"not-a-uuid""""), PushChatMessage.Typing(true, null))
+    check(replaced != "NOT-A-UUID" && java.util.UUID.fromString(replaced).toString().uppercase() == replaced)
+    check(pushId(push(""""kind":"read","target":"T","uuid":"$chosen""""), PushChatMessage.Read) == "T")
     val typing = pushMessage(push(""""kind":"typing","typing":false""")) as PushChatMessage.Typing
     check(!typing.v1 && typing.v2 == null)
     check(PushChatMessage.React(heart.v1).awaitsConfirmation() && PushChatMessage.Message(sent).awaitsConfirmation())

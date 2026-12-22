@@ -26,7 +26,7 @@ const history = (id, n, data) => ({
 })
 const setup = () => cli('setup', '--no-contacts', '--no-history')
 const requests = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-const pushes = () => requests().filter(request => request.method === 'push')
+const pushes = () => requests().filter(request => request.method === 'push').map(({ uuid, ...request }) => request)
 const acks = () => requests().filter(request => request.method === 'ack')
 
 async function live(t, frames = [], sms) {
@@ -70,7 +70,7 @@ test('an SMS to one number is relayed to the iPhone and the true outcome is reco
   const shown = cli('message', accepted.result.message)
   assert.deepEqual([shown.chat, shown.from, shown.service], [neighbor, 'me', 'sms'])
   assert.equal(provider.listChats({ limit: 20, offset: 0 }).chats.find(chat => chat.id === neighbor).last.service, 'sms')
-  assert.equal(acks().length, 2)
+  assert.equal(acks().length, 3)
 })
 
 test('a failed relay is reported as failed and stays visible on the message', async t => {

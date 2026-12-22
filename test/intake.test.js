@@ -417,7 +417,7 @@ test('shared receiver ignores peer acknowledgements and forwards full push reque
   assert.deepEqual(JSON.parse((await lines.next()).value), { id: 2, result: { message: 'sent', confirmed: true } })
 })
 
-test('deliver pushes an approved message and records its confirmation echo without acking it', async t => {
+test('deliver pushes an approved message and records its confirmation echo, acking only the confirmation', async t => {
   script(t, [])
   assert.ok(setup().connected)
   const provider = openProvider('live')
@@ -431,8 +431,9 @@ test('deliver pushes an approved message and records its confirmation echo witho
   const row = stored(accepted.result.message)
   assert.equal(row.sender, 'me')
   assert.equal(row.service, 'imessage')
-  assert.deepEqual(requests().filter(r => r.method === 'push'), [{
+  assert.deepEqual(requests().filter(r => r.method === 'push').map(({ uuid, ...push }) => push), [{
     method: 'push', kind: 'message', participants: [friend], sender: me, parts: [text('Confirm this')]
   }])
-  assert.deepEqual(ackTokens(), [journal().delivered.first])
+  assert.equal(requests().find(r => r.method === 'push').uuid, accepted.result.message)
+  assert.deepEqual([ackTokens()[0], ackTokens().length], [journal().delivered.first, 2], 'the echo carries no token, its confirmation does')
 })

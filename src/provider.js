@@ -5,9 +5,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, check, directory, effects, frame, handles, indexSearchChunk, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
-import { configured, Engine, keychainFields, problem, sessionPath, smsFields } from './engine.js'
+import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -20,6 +20,8 @@ const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const recentRows = 3000
 const sendLimitMs = 120000
+const checkEveryMs = 15000
+const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
 function containing(query) {
@@ -216,13 +218,14 @@ export class Archive {
 
   arrivals({ chat, after, limit }) {
     const { last } = this.db.prepare('SELECT coalesce(max(seq),0) last FROM messages').get()
+    after = Math.min(after, last)
     const rows = this.db.prepare(`SELECT ${messageFields} ${fromMessages}
       WHERE m.seq>? AND m.seq<=? ${chat ? 'AND m.chat=?' : ''} AND ${this.arrived}
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=m.id)
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
           AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
       ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(decode)
-    return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : Math.max(after, last) }
+    return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : last }
   }
 
   async waitForMessages({ chat, after, timeout = 30000, signal, limit = 100 }) {
@@ -245,7 +248,7 @@ export class Archive {
   }
 }
 
-async function changeOrTimeout(change, ms, signal) {
+export async function changeOrTimeout(change, ms, signal) {
   const done = new AbortController()
   const timer = sleep(ms, undefined, { signal: signal ? AbortSignal.any([signal, done.signal]) : done.signal })
   try {
@@ -412,29 +415,7 @@ async function inWorkFolder(use) {
   }
 }
 
-function running(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === 'EPERM'
-  }
-}
-
-export function importRunning(db) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='import_owner'").get()) return false
-  const owner = db.prepare('SELECT pid FROM import_owner WHERE id=1').get()
-  return Boolean(owner && running(owner.pid))
-}
-
-function claimImport(db) {
-  transaction(db, () => {
-    db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
-    check(!importRunning(db), 'import_busy',
-      'Old messages are already being imported. freebubbles status says when that is done.')
-    db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
-  })
-}
+export const importRunning = () => lockHeld('import.lock')
 
 function bindAccount(db, registered) {
   const hash = value => createHash('sha256').update(value).digest('hex')
@@ -500,6 +481,27 @@ function insertMessage(db, { id, sender, time }, chat, body) {
   append(db, { chats: [chat], messages: [{ id, chat: chat.id, sender, time, ...body }] })
   const put = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
   for (const member of chat.members) put.run(member, member)
+  if (sender === 'me') settleSend(db, id, { chat: chat.id, ...(body.service === 'sms' && { sms: 'pending' }) })
+}
+
+function settleSend(db, message, details) {
+  return db.prepare(`UPDATE proposals SET state=?, result=? WHERE json_extract(result,'$.message')=? AND state IN ('sending','unknown')`)
+    .run('accepted', JSON.stringify({ message, ...details, confirmed: true }), message).changes > 0
+}
+
+// The engine confirmed a send after the process that asked for it had stopped waiting.
+function recordConfirm(db, { uuid, ok }) {
+  const row = db.prepare(`SELECT action, expires FROM proposals WHERE json_extract(result,'$.message')=?
+    AND state IN ('sending','unknown')`).get(uuid)
+  if (!row || !ok) return false
+  const { destination, text, files, target, reply_to = target, service, sender, ...action } = JSON.parse(row.action)
+  const { id = destination.members[0], title = id, members } = destination
+  if (!destination.id && members.length > 1) return settleSend(db, uuid, service === 'sms' && { sms: 'pending' })
+  insertMessage(db, { id: uuid, sender: 'me', time: new Date(row.expires - 300000).toISOString() }, { id, title, members }, {
+    text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
+    files: files?.map(({ name, size }, part) => ({ name, mime: typeOf(name).mime, size, part }))
+  })
+  return true
 }
 
 function recordMessage(db, event, chat) {
@@ -607,10 +609,9 @@ function recordSmsConfirm(db, event) {
   const { changes } = db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
     WHERE id=? AND sender='me' AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), message)
   event.target = changes ? message : null
-  if (changes) {
-    db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
-      WHERE state='accepted' AND json_extract(result,'$.message')=?`).run(ok ? 'accepted' : 'failed', ok ? 'sent' : 'failed', message)
-  }
+  db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
+    WHERE state='accepted' AND json_extract(result,'$.sms') IS NOT NULL AND json_extract(result,'$.message')=?`)
+    .run(ok ? 'accepted' : 'failed', ok ? 'sent' : 'failed', message)
   return { ok }
 }
 
@@ -654,76 +655,175 @@ export class OpenBubbles extends Reviewed {
 
   async decide(item, accept) {
     if (!accept) return this.claim(item, 'denied')
-    const action = item.action
-    const current = this.prepare(action)
-    check(current.account === action.account && current.sender === action.sender &&
-      JSON.stringify(current.destination) === JSON.stringify(action.destination),
+    const current = this.prepare(item.action)
+    const { account, sender, destination } = item.action
+    check(current.account === account && current.sender === sender && JSON.stringify(current.destination) === JSON.stringify(destination),
       'destination_changed', 'The account or recipients changed. Create a new request.')
-    if (this.engine.failure) throw this.engine.failure
-    this.claim(item, 'sending')
+    const action = { ...item.action, uuid: randomUUID().toUpperCase() }
+    const claimed = { message: action.uuid }
+    await this.write(() => this.claim(item, 'sending', () => claimed))
+    const settle = (state, result, open = '') => retryBusy(this.db, () => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
+      .run(state, JSON.stringify(result), item.id).changes)
     let result
     try {
       result = await this.deliver(action)
     } catch (error) {
       const state = { engine_busy: 'pending', upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
-      this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
-      throw error
+      if (await settle(state, state === 'unknown' ? claimed : null, "AND state='sending'")) throw error
+      return this.proposal(item.id)
     }
     if (result.sms === 'pending') result.sms = this.relayed(result.message)
-    this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
-      .run(result.sms === 'failed' ? 'failed' : 'accepted', JSON.stringify(result), item.id)
+    await settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
     return this.proposal(item.id)
   }
 
   async connect(state = sessionPath(), enroll) {
+    const { engine } = this
     const ready = Promise.withResolvers()
     try {
-      await this.engine.start(state, async event => {
-        if (await ready.promise) await this.receive(event)
-      }, { allowEmpty: Boolean(enroll) })
-      if (enroll) await enroll(this.engine)
-      const status = await this.engine.call('status')
-      check(status?.connected, 'not_signed_in', 'Run freebubbles setup on Linux to sign in. Check the state directory if you already signed in.')
+      await engine.start(state, async event => {
+        if (await ready.promise) await this.receive(event, engine)
+      }, { allowEmpty: Boolean(enroll), owner: Boolean(this.lock), standby: () => !enroll && this.receiverStarting() })
+      if (enroll) await enroll(engine)
+      const status = await engine.call('status')
+      if (!status?.connected) throw problem(status?.problem ?? 'not_signed_in')
       this.handles = handles.parse(status.handles)
       this.account = await this.write(() => bindAccount(this.db, this.handles))
+      if (this.stays) await engine.share(this.handles)
     } catch (error) {
       ready.resolve(false)
       throw error
     }
     ready.resolve(true)
-    await this.engine.received
-    if (this.engine.failure) throw this.engine.failure
-    if (this.engine.child) this.indexSearch().catch(() => {})
+    await engine.received
+    if (engine.failure) throw engine.failure
+    engine.ready = true
+    if (engine.child) this.indexSearch(engine).catch(() => {})
   }
 
-  async indexSearch() {
-    while (!this.engine.failure && searchBacklog(this.db)) {
+  receiverStarting() {
+    if (!lockHeld(receiverLock)) return false
+    const row = this.db.prepare('SELECT problem FROM receiver').get()
+    if (row?.problem) {
+      const { code, message } = JSON.parse(row.problem)
+      throw new Problem(code, message)
+    }
+    return true
+  }
+
+  online() {
+    if (this.engine.ready && !this.engine.failure) return
+    return this.connecting ??= this.reconnect().finally(() => { this.connecting = undefined })
+  }
+
+  async reconnect() {
+    if (this.engine.failure) {
+      await this.engine.exited()
+      this.engine = new Engine()
+    }
+    try {
+      await this.connect()
+      await this.report()
+    } catch (cause) {
+      const error = cause instanceof Problem ? cause : problem('engine_error')
+      this.engine.close(error)
+      await this.report(error)
+      throw error
+    }
+  }
+
+  async report(error) {
+    if (!this.lock) return
+    const problem = error ? JSON.stringify({ code: error.code, message: error.message }) : null
+    await retryBusy(this.db, () => this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(problem)).catch(() => {})
+  }
+
+  // Reconnects until the process ends. Of several processes, the one with the lock runs the engine and the others use it.
+  async stayOnline({ owner = false, onOwner, onProblem = () => {} } = {}) {
+    this.stays = true
+    for (let delay = 1000; !this.ended; delay = Math.min(delay * 2, 30000)) {
+      try {
+        if (owner) this.lock ??= processLock(receiverLock)
+        if (this.lock) await repairAdapter()
+        await this.online()
+        if (this.lock) {
+          onOwner?.()
+          onOwner = undefined
+        }
+        delay = 500
+        await this.watch(this.engine)
+      } catch (error) {
+        onProblem(error)
+      }
+      if (!this.ended) await sleep(delay, undefined, { ref: owner })
+    }
+  }
+
+  async watch(engine) {
+    while (!engine.failure) {
+      await Promise.race([engine.closed.promise, sleep(checkEveryMs, undefined, { ref: false })])
+      if (engine.failure || !engine.child) continue
+      await engine.share(this.handles)
+      await engine.call('status').catch(() => {})
+    }
+  }
+
+  async end() {
+    this.ended = true
+    await Promise.race([this.engine.yield(), sleep(15000, undefined, { ref: false })])
+  }
+
+  async indexSearch(engine) {
+    while (!engine.failure && searchBacklog(this.db)) {
       const start = performance.now()
       await this.write(() => indexSearchChunk(this.db))
       await sleep(performance.now() - start)
     }
   }
 
-  write(change) {
+  write(change, engine = this.engine) {
     return retryBusy(this.db, () => {
-      if (this.engine.failure) throw this.engine.failure
+      if (engine.failure) throw engine.failure
       return change()
     })
   }
 
-  async receive(event) {
-    if (await this.write(() => this.record(event))) this.engine.notifyChange()
-    if (event.ack) this.engine.ack(event.ack)
+  async receive(event, engine = this.engine) {
+    let changed
+    while (changed === undefined) {
+      try {
+        changed = await this.write(() => this.record(event), engine)
+      } catch (error) {
+        if (!cannotStore(error)) throw error
+        engine.blocked = true
+        await sleep(2000, undefined, { ref: false })
+      }
+    }
+    engine.blocked = false
+    if (changed) engine.notifyChange()
+    if (event.ack) engine.ack(event.ack)
+  }
+
+  // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
+  arriveAgain(id) {
+    const row = this.db.prepare(`SELECT * FROM messages m WHERE id=? AND NOT (${this.arrived})`).get(id)
+    if (!row) return false
+    row.seq = this.latest() + 1
+    row.content = JSON.stringify({ ...JSON.parse(row.content), imported: undefined })
+    this.db.prepare('DELETE FROM messages WHERE id=?').run(id)
+    this.db.prepare(`INSERT INTO messages (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row))
+    return true
   }
 
   record(input) {
+    if (input.event === 'send_confirm') return transaction(this.db, () => recordConfirm(this.db, input))
     const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, ...data } = frame.parse(input)
     const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
       id, sender, time, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return transaction(this.db, () => {
       if (!table) return apply(this.db, event)
-      if (this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)) return false
+      if (this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)) return table === 'messages' && this.arriveAgain(id)
       const chat = resolveChat(this.db, { members, title, conversation, isGroup })
       const result = apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
@@ -732,9 +832,15 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
+  async checked() {
+    if (!this.engine.child) await this.engine.call('status')
+    return this.status()
+  }
+
   status() {
     if (this.engine.failure) throw this.engine.failure
     return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles,
+      ...(this.engine.problem && { problem: problem(this.engine.problem).message }),
       ...(this.engine.skipped && { skipped_events: this.engine.skipped }) }
   }
 
@@ -776,7 +882,8 @@ export class OpenBubbles extends Reviewed {
 
   async syncHistory({ since, attachments = false } = {}) {
     const workerData = { path: this.db.location(), since, attachments: attachments && directory('openbubbles/attachments') }
-    await this.write(() => claimImport(this.db))
+    const lock = processLock('import.lock')
+    check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })
     try {
       for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
@@ -799,7 +906,7 @@ export class OpenBubbles extends Reviewed {
       if (error instanceof Problem) throw error
     } finally {
       await worker.terminate()
-      await retryBusy(this.db, () => this.db.prepare('DELETE FROM import_owner WHERE pid=?').run(process.pid))
+      lock.close()
     }
     throw new Problem('history_failed', 'Could not import history. Check the free disk space, then run freebubbles history import again.')
   }
@@ -940,7 +1047,7 @@ export class OpenBubbles extends Reviewed {
     if (kind in handlers) return handlers[kind].call(this, action)
     const reply_to = kind === 'reply' ? action.target : action.reply_to
     const request = {
-      kind: 'message', ...(service !== 'imessage' && { service }),
+      kind: 'message', uuid: action.uuid, ...(service !== 'imessage' && { service }),
       ...(reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) })
     }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
@@ -975,7 +1082,7 @@ export class OpenBubbles extends Reviewed {
   async react(action) {
     const { text } = this.db.prepare('SELECT text FROM messages WHERE chat=? AND id=?').get(action.chat, action.target)
     const result = await this.push(action, {
-      kind: 'react', target: action.target, part: action.part ?? 0, enable: !action.remove, text: text ?? '',
+      kind: 'react', uuid: action.uuid, target: action.target, part: action.part ?? 0, enable: !action.remove, text: text ?? '',
       reaction: action.reaction === 'love' ? 'heart' : action.reaction, emoji: action.emoji
     })
     return this.confirmed(action, result)
