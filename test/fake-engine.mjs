@@ -5,6 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
+if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
+const relays = () => handles.filter(handle => handle.startsWith('tel:') && process.env.FAKE_FAILURE !== 'no_sms_phone' && handle !== process.env.FAKE_MISSING)
 const emit = frame => console.log(JSON.stringify(frame))
 const message = {
   event: 'message', id: 'first', sender: 'mailto:friend@example.invalid',
@@ -135,6 +137,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.FAKE_KEYCHAIN === 'failed') emit({ id, error: 'keychain_failed', reason: 'exception:IOException' })
     else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
       reason: process.env.FAKE_KEYCHAIN_REASON } })
+  } else if (method === 'sms-status') {
+    emit({ id, result: { numbers: relays().filter(number => !request.number || number === request.number) } })
   } else if (method === 'clique-bottles') {
     const devices = process.env.FAKE_EMPTY ? [] : [
       { index: 0, name: 'Test\u001b[31m iPhone', model: 'iPhone', digits: 6 },
@@ -174,7 +178,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     emit({ id, result: { released: request.uploads.filter(token => uploads.delete(token)).length } })
   } else if (method === 'download') {
     const { source, path, limit } = request
-    if (process.env.FAKE_FAILURE === 'download_failed') {
+    if (process.env.FAKE_FAILURE === 'download_failed' || (source?.mmcs && source.mmcs[0].object === process.env.FAKE_MISSING)) {
       emit({ id, error: 'download_failed' })
       continue
     }
@@ -200,7 +204,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const valid = Array.isArray(participants) && participants.length && participants.every(handle => /^(tel|mailto):/.test(handle)) && (
       kind === 'message' ? (service === 'imessage' || sms) && Array.isArray(sent) && sent.length && sent.every(known) &&
         sent.some(part => part.type === 'attachment' || part.text?.trim()) &&
-        (!sms || (participants.every(handle => handle.startsWith('tel:')) && sent.every(part => part.type === 'text') &&
+        (!sms || (participants.every(handle => handle.startsWith('tel:')) && sent.every(part => part.type !== 'mention') &&
+          sender?.startsWith('tel:') &&
           !group_name && !group_id && !reply_to)) :
       kind === 'react' ? typeof request.target === 'string' && request.target &&
         ['heart', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'].includes(request.reaction) &&
@@ -210,6 +215,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       kind === 'typing' && typeof request.typing === 'boolean')
     if (!valid) {
       emit({ id, error: 'invalid_request' })
+      continue
+    }
+    if (sms && !relays().includes(sender)) {
+      emit({ id, error: 'no_sms_phone' })
       continue
     }
     if (kind === 'read' || kind === 'typing') {

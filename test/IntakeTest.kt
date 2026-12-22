@@ -78,6 +78,12 @@ fun main() {
         """{"event":"icon_change","removed":true,"group_version":4}""")
     assertFrame(PushChatMessage.Typing(false, TypingApp("invalid.example.app", byteArrayOf(99))),
         """{"event":"typing","typing":false,"app":"invalid.example.app"}""")
+    assertFrame(PushChatMessage.EnableSmsActivation(true), """{"event":"enable_sms_activation","enabled":true}""")
+    check(receipt.copy(message = PushChatMessage.EnableSmsActivation(true), verificationFailed = true)
+        .intakeFrame(listOf(ME))?.get("verification_failed") == true)
+    assertFrame(PushChatMessage.SmsConfirmSent(false), """{"event":"sms_confirm_sent","ok":false}""")
+    check(receipt.copy(message = PushChatMessage.SmsConfirmSent(true), verificationFailed = true)
+        .intakeFrame(listOf(ME))?.get("verification_failed") == true)
     assertFrame(PushChatMessage.Delivered, """{"event":"delivered"}""")
     assertFrame(PushChatMessage.Read, """{"event":"read"}""")
     assertFrame(PushChatMessage.MessageReadOnDevice, """{"event":"message_read_on_device"}""")
@@ -152,8 +158,11 @@ fun main() {
         check(runCatching { pushMessage(invalid, sender = sender) }.exceptionOrNull() is IllegalArgumentException)
     }
     rejectsSms({}, sender = null)
-    check(runCatching { pushMessage(JSONObject(withFile.toString()).put("service", "sms").put("participants", listOf(PHONE)),
-        sender = ME) { uploaded } }.exceptionOrNull() is IllegalArgumentException)
+    for (numbers in listOf(listOf(PHONE), listOf(PHONE, "tel:+15550100002"))) {
+        val mms = JSONObject(withFile.toString()).put("service", "sms").put("participants", numbers)
+        val photo = (pushMessage(mms, pushParticipants(mms), PHONE) { uploaded } as PushChatMessage.Message).v1
+        check(photo.service is MessageType.Sms && (photo.parts[0].part as MessagePart.Attachment).v1.aType is AttachmentType.Mmcs)
+    }
     rejectsSms({ put("participants", listOf(PEER)) })
     rejectsSms({ put("participants", listOf(PHONE, PEER)) })
     rejectsSms({ put("effect", "raw-effect") })

@@ -41,13 +41,13 @@ export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
     title: 'Check iMessage status',
-    description: `Check the connection, whether you may send (access is read, ask or send), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
+    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? onboarding(state) : { next: state.connected ? undefined : setupFirst }
       if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ connected: false }) }
       const { connected = false, handles, skipped_events } = provider.status()
       const keychain = await provider.keychain?.()
-      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, skipped_events, ...keychain,
+      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, skipped_events, ...keychain, ...await provider.sms?.(),
         ...(provider.mode !== 'demo' && left({ connected, history: keychain?.history, db: provider.db })) }
     }
   },
@@ -129,7 +129,7 @@ export const tools = [
     description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
     schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A name that fits several people or chats sends nothing and returns them. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
       reply_to: id.optional().describe('ID of the message this answers, in the same chat'), files: files.optional(),
-      sms: z.boolean().optional().describe('Send as SMS through the iPhone of the owner instead of iMessage. Text only'),
+      sms: z.boolean().optional().describe('Send as SMS or MMS through the iPhone of the owner instead of iMessage, for someone without iMessage. Default: how the last message of the chat came. No reply_to'),
       title: id.optional().describe('Group name, to pick one of several groups with the same people or name a new one'), request_id: retry },
     remote: { description: 'Send text from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.', without: { files: true } },
     call: (context, input) => act(context, 'send', input)
@@ -138,7 +138,7 @@ export const tools = [
     command: 'react', args: ['message', 'reaction'], name: 'react', write: true, engine: true,
     title: 'React to a message',
     hints: { destructiveHint: true },
-    description: `Add or remove a tapback or emoji reaction on one message. The other person sees it, and it replaces an earlier reaction from the owner. Works in one-to-one chats only.`,
+    description: `Add or remove a tapback or emoji reaction on one message. Everyone in the chat sees it, and it replaces an earlier reaction from the owner. Works in one-to-one and group iMessage chats, not SMS.`,
     schema: { message, reaction: z.string().refine(value => reactions.includes(value) || emoji.test(value))
       .describe(`${reactions.join(', ')}, or one emoji`), remove: z.boolean().optional().describe('Take the reaction off instead'), request_id: retry },
     call: (context, input) => act(context, 'react', input)
@@ -147,7 +147,7 @@ export const tools = [
     command: 'mark-read', args: ['chat'], name: 'mark_read', write: true, engine: true,
     title: 'Mark a chat read',
     hints: { destructiveHint: true, idempotentHint: true },
-    description: `Mark a chat read and send a read receipt, which the other person can see and you cannot take back. Use it only when they should know. To just read messages, use read_chat. Works in one-to-one chats only.`,
+    description: `Mark a chat read on all devices of the owner. In a one-to-one iMessage chat it also sends a read receipt, which the other person can see and you cannot take back. Groups and SMS have no read receipts. To just read messages, use read_chat.`,
     schema: { chat },
     call: (context, input) => act(context, 'mark-read', input)
   },
@@ -155,7 +155,7 @@ export const tools = [
     command: 'typing', args: ['chat'], name: 'set_typing', write: true, engine: true,
     title: 'Show or hide typing',
     hints: { destructiveHint: false, idempotentHint: true },
-    description: `Show the other person that a reply is being typed, or stop showing it. Use it before a reply that takes a while. Works in one-to-one chats only.`,
+    description: `Show the people in an iMessage chat that a reply is being typed, or stop showing it. Use it before a reply that takes a while. SMS does not have it.`,
     schema: { chat, stop: z.boolean().optional().describe('Stop showing it') },
     call: (context, input) => act(context, 'typing', input)
   },
@@ -172,7 +172,7 @@ export const tools = [
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
     title: 'Save an attachment',
     hints: { destructiveHint: false, openWorldHint: false },
-    description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. It never replaces an existing file.`,
+    description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
     schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
       out: z.string().min(1).max(1024).optional().describe('Path for the new file. Default: a free name in the downloads folder') },
     call: ({ provider }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input })

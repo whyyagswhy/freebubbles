@@ -21,7 +21,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
         is PushChatMessage.Edit -> mapOf("event" to "edit", "target" to body.v1.tuuid,
             "part" to body.v1.editPart.jsonNumber(), "parts" to body.v1.newParts.map { it.partJson() })
         is PushChatMessage.EnableMessagesIniCloud -> mapOf("event" to "enable_messages_ini_cloud", "enabled" to body.v1)
-        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1)
+        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Error -> mapOf("event" to "error", "target" to body.v1.forUuid,
             "status" to body.v1.status.jsonNumber(), "reason" to body.v1.statusStr)
         is PushChatMessage.IconChange -> mapOf("event" to "icon_change", "removed" to (body.v1.file == null),
@@ -45,7 +46,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
                 is SetTranscriptBackgroundMessage.Set -> false
             })
         is PushChatMessage.ShareProfile -> mapOf("event" to "share_profile")
-        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1)
+        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Typing -> mapOf("event" to "typing", "typing" to body.v1, "app" to body.v2?.bundleId)
         PushChatMessage.Unschedule -> mapOf("event" to "unschedule")
         is PushChatMessage.Unsend -> mapOf("event" to "unsend", "target" to body.v1.tuuid,
@@ -211,7 +213,7 @@ internal fun pushMessage(
             val service = when (request.service()) {
                 "imessage" -> MessageType.IMessage
                 "sms" -> {
-                    require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() })
+                    require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() || it.part is MessagePart.Attachment })
                     require(effect == null && replyGuid == null && subject == null)
                     MessageType.Sms(false, requireNotNull(sender), null)
                 }

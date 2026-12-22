@@ -142,7 +142,8 @@ export const payloads = {
   unsend: z.object({ part: index }),
   rename_message: z.object({ name: string.nullish() }),
   change_participants: z.object({ participants: z.array(identifier), group_version: index }),
-  sms_confirm_sent: z.object({ ok: z.boolean() })
+  sms_confirm_sent: z.object({ ok: z.boolean(), verification_failed: z.boolean().nullish() }),
+  enable_sms_activation: z.object({ enabled: z.boolean(), verification_failed: z.boolean().nullish() })
 }
 
 export const messageTime = `coalesce(strftime('%Y%m%d%H%M%S',time),'') ||
@@ -273,6 +274,7 @@ export function openDatabase(mode) {
       id INTEGER PRIMARY KEY CHECK (id=1), command TEXT, cwd TEXT, path TEXT, cursor INTEGER,
       last_run TEXT, last_error TEXT
     );
+    CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
   `)
   migrateMessages(db)

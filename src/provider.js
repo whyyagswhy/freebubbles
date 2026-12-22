@@ -2,12 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, check, directory, effects, frame, handles, indexSearchChunk, memberGroup, messageTime, openDatabase, payloads, Problem, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, place, saveLimit, sendLimit, typeOf } from './attachments.js'
-import { configured, Engine, keychainFields, sessionPath } from './engine.js'
+import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
+import { configured, Engine, keychainFields, problem, sessionPath, smsFields } from './engine.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -287,6 +287,11 @@ class Reviewed extends Archive {
       'unknown_message', 'Use a message ID from this chat.')
   }
 
+  serviceOf(chat, target) {
+    return this.db.prepare(`SELECT service FROM messages WHERE chat=? AND reaction IS NULL ${target ? 'AND id=?' : ''}
+      ${newestFirst} LIMIT 1`).get(...[chat, target].filter(Boolean))?.service
+  }
+
   proposal(id) {
     const row = this.db.prepare('SELECT * FROM proposals WHERE id=?').get(id)
     check(row, 'unknown_request', 'No matching request in this mode.')
@@ -316,7 +321,7 @@ class Reviewed extends Archive {
 
   recent(input) {
     const row = this.db.prepare(`SELECT id FROM proposals WHERE json_extract(action,'$.input')=? AND state<>'failed'
-      AND expires > iif(state IN ('sending','unknown'),?,?) ORDER BY expires DESC LIMIT 1`).get(input, Date.now() - 86400000, Date.now())
+      AND expires > iif(state IN ('sending','unknown') OR json_extract(result,'$.sms')='pending',?,?) ORDER BY expires DESC LIMIT 1`).get(input, Date.now() - 86400000, Date.now())
     return row && this.proposal(row.id)
   }
 
@@ -457,7 +462,20 @@ const partText = parts => {
 }
 const publicParts = parts => parts.map(({ source, ...part }) => part)
 const partFiles = parts => parts.filter(part => part.type === 'attachment')
-  .map(({ name, mime, size, idx }) => ({ name, mime, size, part: idx }))
+  .map(({ name, mime, size, idx, live_photo }) => ({ name, mime, size, part: idx, live_photo }))
+
+function receivedParts(received, service) {
+  const parts = []
+  for (const [idx, part] of received.entries()) {
+    const previous = parts.at(-1)
+    if (service === 'sms' && part.mime?.toLowerCase() === 'application/smil') continue
+    if (part.iris && previous?.type === 'attachment' && !previous.iris && !previous.live_photo) {
+      const { name, size, source } = part
+      Object.assign(previous, { live_photo: true, source: { ...previous.source, video: { name, size, source } } })
+    } else parts.push({ ...part, idx: part.idx ?? idx })
+  }
+  return parts
+}
 
 function storeAttachments(db, message, parts) {
   const attachments = parts.filter(part => part.type === 'attachment')
@@ -477,12 +495,13 @@ function insertMessage(db, { id, sender, time }, chat, body) {
 function recordMessage(db, event, chat) {
   if (event.legacy) return insertMessage(db, event, chat, { ...payloads.legacy.parse(event.data), content: {} })
   const { reply_to, service, parts: received, effect, ...details } = payloads.message.parse(event.data)
-  const parts = received.map((part, idx) => ({ ...part, idx: part.idx ?? idx }))
+  const parts = receivedParts(received, service)
   const content = Object.fromEntries(Object.entries({
     parts: publicParts(parts), effect: effects.get(effect) ?? effect, ...details
   }).filter(([, value]) => value != null))
   insertMessage(db, event, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
   storeAttachments(db, event.id, parts)
+  if (details.sms?.from_handle && !details.verification_failed) noteForwarding(db, true, event.time)
 }
 
 function recordReaction(db, event, chat) {
@@ -558,15 +577,29 @@ function receipt(field) {
     WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
 }
 
+function noteForwarding(db, enabled, time) {
+  const known = db.prepare('SELECT time FROM sms_forwarding WHERE id=1').get()
+  if (known && Date.parse(known.time) > Date.parse(time)) return
+  db.prepare('INSERT OR REPLACE INTO sms_forwarding VALUES (1,?,?)').run(Number(enabled), time)
+}
+
+function recordSmsActivation(db, event) {
+  const { enabled, verification_failed } = payloads.enable_sms_activation.parse(event.data)
+  if (event.sender === 'me' && !verification_failed) noteForwarding(db, enabled, event.time)
+  return { enabled, ...(verification_failed && { verification_failed }) }
+}
+
 function recordSmsConfirm(db, event) {
-  const { ok } = payloads.sms_confirm_sent.parse(event.data)
-  const [sent, ambiguous] = event.target ? [{ id: event.target }] : db.prepare(`SELECT id FROM messages
-    WHERE sender='me' AND service='sms' AND json_type(content,'$.sms') IS NOT NULL AND json_extract(content,'$.sms.sent') IS NULL
-      AND abs(julianday(time) - julianday(?)) <= 10 / 1440.0 LIMIT 2`).all(event.time)
-  if (sent && !ambiguous) {
-    db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
-      WHERE id=? AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), sent.id)
-    event.target = sent.id
+  const { ok, verification_failed } = payloads.sms_confirm_sent.parse(event.data)
+  if (verification_failed) return { ok, verification_failed }
+  if (ok) noteForwarding(db, true, event.time)
+  const message = event.target ?? event.id
+  const { changes } = db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
+    WHERE id=? AND sender='me' AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), message)
+  event.target = changes ? message : null
+  if (changes) {
+    db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
+      WHERE state='accepted' AND json_extract(result,'$.message')=?`).run(ok ? 'accepted' : 'failed', ok ? 'sent' : 'failed', message)
   }
   return { ok }
 }
@@ -582,7 +615,8 @@ const intake = {
   mark_unread: [(db, { id }) => Boolean(db.prepare('UPDATE messages SET read=NULL WHERE id=? AND read IS NOT NULL').run(id).changes)],
   rename_message: [recordRename, 'events'],
   change_participants: [recordParticipants, 'events'],
-  sms_confirm_sent: [recordSmsConfirm, 'events']
+  sms_confirm_sent: [recordSmsConfirm, 'events'],
+  enable_sms_activation: [recordSmsActivation, 'events']
 }
 const generic = [(db, event) => event.data, 'events']
 
@@ -621,10 +655,11 @@ export class OpenBubbles extends Reviewed {
     try {
       result = await this.deliver(action)
     } catch (error) {
-      const state = { engine_busy: 'pending', upload_failed: 'failed' }[error.code] ?? 'unknown'
+      const state = { engine_busy: 'pending', upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
       this.db.prepare('UPDATE proposals SET state=? WHERE id=?').run(state, item.id)
       throw error
     }
+    if (result.sms === 'pending') result.sms = this.relayed(result.message)
     this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
       .run(result.sms === 'failed' ? 'failed' : 'accepted', JSON.stringify(result), item.id)
     return this.proposal(item.id)
@@ -700,6 +735,22 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
+  relayed(message) {
+    const row = this.db.prepare("SELECT json_extract(content,'$.sms.sent') sent FROM messages WHERE id=?").get(message)
+    return { 1: 'sent', 0: 'failed' }[row?.sent] ?? 'pending'
+  }
+
+  async sms() {
+    try {
+      const { numbers } = await this.engine.call('sms-status')
+      if (!numbers.length) return smsFields('no_phone')
+      return smsFields(this.db.prepare('SELECT 1 FROM sms_forwarding WHERE enabled=1').get() ? 'on' : 'off')
+    } catch (error) {
+      if (this.engine.failure || !(error instanceof Problem)) throw error
+      return smsFields('unknown')
+    }
+  }
+
   async syncContacts() {
     const result = await this.engine.call('contacts-sync')
     const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
@@ -743,7 +794,7 @@ export class OpenBubbles extends Reviewed {
     throw new Problem('history_failed', 'Could not import history. Check the local store and try setup --history again.')
   }
 
-  prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', ...rest }) {
+  prepare({ kind, chat, address, members, title, target, reply_to, files, service = 'imessage', sender: chosen, ...rest }) {
     check(['direct', 'send', 'groupsend', 'reply', 'tapback', 'read', 'typing'].includes(kind), 'unsupported_action',
       'Live mode supports texts, files, replies, tapbacks, read receipts and typing only.')
     const quoted = kind === 'reply' ? target : reply_to
@@ -754,25 +805,45 @@ export class OpenBubbles extends Reviewed {
     const peers = destination.members
     const group = isGroup(kind, destination)
     check(peers.length && peers.every(peer => /^(tel:|mailto:)/.test(peer)), 'unsupported_action', 'Choose a chat with phone or email recipients.')
-    if (group) {
-      check(['send', 'reply', 'groupsend'].includes(kind), 'unsupported_action', 'Tapbacks, read receipts and typing work only in one-to-one chats.')
+    if (kind === 'tapback') check(this.serviceOf(chat, target) !== 'sms', 'unsupported_action', 'SMS has no reactions. Send a short text instead.')
+    if (kind === 'typing') check(this.serviceOf(chat) !== 'sms', 'unsupported_action', 'SMS does not show typing.')
+    if (group && kind !== 'read') {
       const guid = kind !== 'groupsend' && groupGuid.test(destination.id.slice(6))
       check(service === 'sms' ? !guid && !title && peers.length >= 2 : kind === 'groupsend' || guid, 'unsupported_action',
         service === 'sms' ? 'SMS groups have no name and cannot reuse an iMessage group. Send to its members instead.'
           : 'This group has no known group ID. Send to its members or use sms.')
       check(new Set(peers).size === peers.length && !peers.some(peer => this.handles.includes(peer)) &&
         (kind !== 'groupsend' || peers.length >= 2), 'unsupported_action', 'Choose at least two distinct recipients other than your own addresses.')
-    } else {
+    } else if (!group) {
       check(peers.length === 1 && (kind === 'direct' || peers[0] === chat), 'unsupported_action', 'Choose a one-to-one or group chat.')
     }
     check(service !== 'sms' || peers.every(peer => peer.startsWith('tel:')), 'unsupported_action', 'SMS needs phone numbers.')
-    check(service !== 'sms' || (!files && !quoted), 'unsupported_action', 'SMS sends plain text only, without files or replies.')
+    check(service !== 'sms' || !quoted, 'unsupported_action', 'SMS has no replies. Send the text without reply_to.')
     for (const message of [reply_to, target]) {
       if (message) this.requireMessage(chat, message)
     }
-    const sender = !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
+    const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
     const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
     return { account: this.account, sender, destination, ...resolved }
+  }
+
+  get numbers() { return this.handles.filter(handle => handle.startsWith('tel:')) }
+
+  smsNumber(chat, chosen) {
+    const number = [chosen, this.chatNumber(chat)].find(item => this.numbers.includes(item)) ?? this.numbers[0]
+    check(number, 'no_sms_phone', smsFields('no_phone').sms_next)
+    return number
+  }
+
+  chatNumber(chat) {
+    return chat && this.db.prepare(`SELECT json_extract(content,'$.sms.using_number') number FROM messages
+      WHERE chat=? AND service='sms' ${newestFirst} LIMIT 1`).get(chat)?.number
+  }
+
+  async smsSender(chat) {
+    if (this.numbers.length < 2 || this.numbers.includes(this.chatNumber(chat))) return
+    const { numbers } = await this.engine.call('sms-status')
+    return numbers[0]
   }
 
   latestReceived(chat) {
@@ -782,8 +853,13 @@ export class OpenBubbles extends Reviewed {
     return row.id
   }
 
-  async push({ destination, sender }, request) {
-    const result = await this.engine.call('push', { ...request, participants: destination.members, sender })
+  async push({ kind, destination, sender, service = 'imessage' }, request) {
+    const own = kind === 'read' && request.participants
+    const group = !own && service === 'imessage' && isGroup(kind, destination) ? {
+      ...(destination.title && destination.title !== destination.members.join(', ') && { group_name: destination.title }),
+      ...(destination.id && { group_id: destination.id.slice('group:'.length) })
+    } : {}
+    const result = await this.engine.call('push', { ...request, ...group, participants: own || destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
     return result
   }
@@ -797,23 +873,38 @@ export class OpenBubbles extends Reviewed {
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
     checkAttachment(row, limit)
     return inWorkFolder(async temp => {
-      const source = JSON.parse(row.source)
+      const { video, ...source } = JSON.parse(row.source)
       const result = source.cloud ? await this.engine.call('history-download', { files: { [source.cloud]: temp } })
         : await this.engine.call('download', { source, path: temp, limit: limit.size })
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
-      return use(temp, { name: row.name, mime: row.mime, size: info.size })
+      return use(temp, { name: row.name, mime: row.mime, size: info.size }, video)
     })
   }
 
   async saveAttachment({ out, ...ref }) {
     const chosen = out && destination(out)
-    return this.withAttachment(ref, { size: saveLimit }, (temp, file) => {
+    return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
       const path = chosen ?? destination(freeName(file.name))
       place(temp, path)
-      return { ...file, path }
+      return { ...file, path, jpeg: await jpegBeside(file, path, `${temp}.jpg`), ...(video && await this.saveVideo(video, path, `${temp}.mov`)) }
     })
+  }
+
+  async saveVideo({ name, source }, path, temp) {
+    try {
+      await this.engine.call('download', { source, path: temp, limit: saveLimit })
+      return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov') }
+    } catch (error) {
+      if (this.engine.failure || !(error instanceof Problem)) throw error
+      return { problem: 'The photo is saved, but its video could not be downloaded.' }
+    }
+  }
+
+  async requirePhone(number) {
+    const { numbers } = await this.engine.call('sms-status', { number })
+    if (!numbers.includes(number)) throw problem('no_sms_phone')
   }
 
   async upload(files, work, parts) {
@@ -834,7 +925,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async deliver(action) {
-    const { kind, destination, service = 'imessage' } = action
+    const { kind, service = 'imessage' } = action
     const handlers = { tapback: this.react, read: this.markRead, typing: this.type }
     if (kind in handlers) return handlers[kind].call(this, action)
     const reply_to = kind === 'reply' ? action.target : action.reply_to
@@ -842,14 +933,10 @@ export class OpenBubbles extends Reviewed {
       kind: 'message', ...(service !== 'imessage' && { service }),
       ...(reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) })
     }
-    if (isGroup(kind, destination) && service === 'imessage') {
-      const named = destination.title && destination.title !== destination.members.join(', ')
-      if (named) request.group_name = destination.title
-      if (destination.id) request.group_id = destination.id.slice('group:'.length)
-    }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     const parts = []
     try {
+      if (service === 'sms' && action.files) await this.requirePhone(action.sender)
       await this.upload(action.files ?? [], work, parts)
       if (action.text) parts.push({ type: 'text', idx: parts.length, text: action.text })
       const result = await this.push(action, { ...request, parts })
@@ -885,7 +972,9 @@ export class OpenBubbles extends Reviewed {
   }
 
   async markRead(action) {
-    const result = await this.push(action, { kind: 'read', target: action.target })
+    const ownDevicesOnly = isGroup(action.kind, action.destination) ||
+      [undefined, action.target].some(message => this.serviceOf(action.chat, message) === 'sms')
+    const result = await this.push(action, { kind: 'read', target: action.target, ...(ownDevicesOnly && { participants: [action.sender] }) })
     check(result.sent === true, 'unconfirmed', 'The read receipt was not confirmed.')
     const marked = await this.write(() => this.db.prepare(`UPDATE messages SET read=? WHERE chat=? AND sender<>'me' AND reaction IS NULL
       AND read IS NULL AND (${messageTime},seq) <= (SELECT ${messageTime},seq FROM messages WHERE chat=? AND id=?)`)
