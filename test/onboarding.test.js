@@ -12,7 +12,7 @@ const code = 'T0FCc3ludGhldGlj'
 const paste = ['Paste the activation code from your Mac: ', code]
 const login = [['Apple ID email: ', 'me@example.invalid'], ['Apple ID password (hidden): ', 'synthetic-password']]
 const digits = ['6-digit code from your Apple devices (hidden): ', '000000']
-const passcode = [['Device number [1-2]: ', ''], ['iPhone (hidden): ', '246810']]
+const passcode = [['Device number, Enter means 1: ', ''], ['iPhone (hidden): ', '246810']]
 const ask = answer => ['Type send, ask or read. Enter means ask: ', answer]
 
 function fresh(t, steps) {

@@ -71,7 +71,7 @@ If setup stops, run it again. It continues from there. This Linux machine has to
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()
   const state = sessionPath()
-  const send = message => ({ tell_owner: message, next: `Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
+  const send = message => ({ tell_owner: message, next: `${connected ? 'iMessage works. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
   if (!connected && !signedIn(state)) return send(signInMessage(run, state))
   if (!connected && error?.code === 'not_signed_in') {
     const { tell_owner, next } = send(signInMessage(run, state))
@@ -202,7 +202,7 @@ export async function unlockHistory(engine) {
   const label = value => printable(String(value ?? '').replace(/\s+/g, ' ').trim())
   console.log('Trusted devices on this Apple Account:')
   devices.forEach((device, i) => console.log(`  ${i + 1}. ${label(device.name)} (${label(device.model)})`))
-  const choice = devices.length === 1 ? 1 : Number(await askLine(`Device number [1-${devices.length}]: `) || 1)
+  const choice = devices.length === 1 ? 1 : Number(await askLine('Device number, Enter means 1: ') || 1)
   const device = devices[choice - 1]
   if (!device) throw problem('unknown_device')
   const passcode = await askHidden(`Passcode for ${label(device.name)} (hidden): `)
