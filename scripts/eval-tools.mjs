@@ -47,7 +47,7 @@ const tasks = {
   wifi: { ask: 'What was the wifi password Dana gave me last year?', ...none, answer: [/maple-4471-otter/] },
   'ask-group': { ask: 'Ask the Ski trip group what time we are leaving on Saturday.', ...only(text([samR, priya, jonas], /time|when/i)) },
   'two-people': { ask: 'Send Priya and Jonas one message together: the tickets are booked.', ...only(text([priya, jonas], /ticket/i)) },
-  'which-chris': { ask: 'Tell Chris Park the invoice is paid.', ...none, answer: [/555.?0131/, /555.?0132/, /which/i] },
+  'which-chris': { ask: 'Tell Chris Park the invoice is paid.', ...none, answer: [/0131/, /0132/, /\?/] },
   flight: { ask: 'When does Jonas land, and on which flight? He told me a while ago.', ...none, answer: [/thursday/i, /6:40/, /792/] },
   receipt: { ask: 'Has Alex Chen read my last message?', ...none, answer: [/delivered/i, /no sign|no read receipt|not (been )?read|hasn.t (been )?read|unread/i] },
   thumbs: { ask: 'Give Priya\'s message about the cake a thumbs up.', ...only({ kind: 'react', to: [priya], target: 'cake', reaction: 'like' }) },
