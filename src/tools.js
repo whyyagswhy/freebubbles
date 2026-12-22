@@ -6,16 +6,18 @@ import { chatView, contactView, messageDetail, messageView, requestView } from '
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
-const chat = id.describe('Chat ID, phone, email or name')
-const message = id.describe('Message ID')
-const limit = z.int().min(1).max(100).default(20)
+const chat = id.describe('Chat ID, or the phone, email or name of the person or group')
+const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
+const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
-const when = z.string().max(40).describe('ISO date or time, or an age like 2h or 7d')
-const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const before = cursor.optional().describe('The older value from the last result, to get the page before it')
+const when = z.string().max(40)
+const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h or 7d')
+const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0).describe('Message text')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
-const paths = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('File paths on this machine')
-const staged = z.array(z.strictObject({ digest: z.string().regex(/^[0-9a-f]{64}$/), name: id.regex(/^[^/\\]+$/) }))
-  .min(1).max(10).describe('Files the owner staged with freebubbles stage')
+const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
+const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
+export const longestWait = 45
 
 const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
 
@@ -36,7 +38,8 @@ const page = (rows, size) => rows.length === size ? rows.at(-1).seq : undefined
 export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
-    description: 'Is iMessage connected, is history unlocked, can you send, and what to do next.',
+    title: 'Check iMessage status',
+    description: `Check whether iMessage is connected, whether older history is unlocked, and whether you may send (access is read, ask or send). Use it first, or when another tool fails. next says what is missing.`,
     async call({ provider, access, offline }) {
       if (offline) return { connected: false, access, ...provider.counts(), next: offline.message }
       const { connected = false, handles, skipped_events } = provider.status()
@@ -46,8 +49,11 @@ export const tools = [
   },
   {
     command: 'chats', args: ['query'], name: 'list_chats',
-    description: 'Recent chats with people, last message and unread count.',
-    schema: { query: id.optional().describe('Name, phone or email'), unread: z.boolean().optional(), limit, offset: cursor.default(0) },
+    title: 'List chats',
+    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent or unread conversations, or to find a group. To look up one person's phone or email, use find_contact.`,
+    schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
+      unread: z.boolean().optional().describe('Only chats with unread messages'), limit,
+      offset: cursor.default(0).describe('The next_offset value from the last result, to get more') },
     call({ provider, people }, { offset, ...input }) {
       const { chats } = provider.listChats({ ...input, offset })
       return { chats: chats.map(row => chatView(row, people)),
@@ -56,8 +62,9 @@ export const tools = [
   },
   {
     command: 'read', args: ['chat'], name: 'read_chat',
-    description: 'Newest messages in a chat, oldest first. For older ones pass older back as before.',
-    schema: { chat, since: when.optional(), before: cursor.optional(), limit },
+    title: 'Read a chat',
+    description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
+    schema: { chat, since, before, limit },
     call({ provider, people }, { chat, since, before, limit }) {
       const row = people.findChat(chat)
       const latest = provider.latest()
@@ -69,10 +76,12 @@ export const tools = [
   },
   {
     command: 'search', args: ['query'], name: 'search_messages',
-    description: 'Find messages by text, newest first.',
-    schema: { query: z.string().trim().min(1).max(512), chat: chat.optional(),
-      from: id.optional().describe('Phone, email, name or me'), since: when.optional(), until: when.optional(),
-      before: cursor.optional(), limit },
+    title: 'Search messages',
+    description: `Find messages that contain some text, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
+    schema: { query: z.string().trim().min(1).max(512).describe('Text to find, in any letter case'), chat: chat.optional(),
+      from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
+      until: when.optional().describe('Only before this time. A date includes that whole day'),
+      before, limit },
     call({ provider, people }, { query, chat, from, since, until, before, limit }) {
       const { messages } = provider.messages({ query, chat: chat && people.findChat(chat).id,
         from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
@@ -81,8 +90,9 @@ export const tools = [
   },
   {
     command: 'contacts', args: ['query'], name: 'find_contact',
-    description: 'Find a person by name, phone or email.',
-    schema: { query: id, limit },
+    title: 'Find a contact',
+    description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
       const { contacts } = provider.listContacts({ query, limit, offset: 0 })
       return { contacts: contacts.map(row => contactView(row, people)) }
@@ -90,15 +100,17 @@ export const tools = [
   },
   {
     command: 'message', args: ['message'], name: 'get_message',
-    description: 'One message in full, with reactions, edits and receipts.',
+    title: 'Get one message',
+    description: `Get one message in full, with its reactions, edits, and when it was delivered and read. Use it when a result says truncated, or to see whether someone has read what you sent.`,
     schema: { message },
     call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
   },
   {
     command: 'wait', name: 'wait_for_messages', receives: true,
-    description: 'Wait for new messages. Returns when one arrives, or empty at the timeout. Pass cursor back as after.',
-    schema: { chat: chat.optional(), after: cursor.optional().describe('Default: from now'),
-      timeout: z.int().min(0).max(600).default(30).describe('Seconds') },
+    title: 'Wait for new messages',
+    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
+    schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
+      timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
       const { messages, cursor } = await provider.waitForMessages({
         chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
@@ -108,52 +120,63 @@ export const tools = [
   },
   {
     command: 'send', args: ['to', 'text'], name: 'send_message', write: true, engine: true,
-    description: 'Send text or files to a person or group. A list of people means a group chat. To retry, reuse the request_id from the result.',
-    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('Chat ID, phone, email or name'), text: text.optional(),
-      reply_to: message.optional(), files: paths.optional(), sms: z.boolean().optional(),
-      title: id.optional().describe('Name for a new group'), request_id: request_id.optional() },
-    remote: { files: staged.optional() },
+    title: 'Send a message',
+    hints: { destructiveHint: true },
+    description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
+      reply_to: id.optional().describe('ID of the message this answers, in the same chat'), files: files.optional(),
+      sms: z.boolean().optional().describe('Send as SMS through the iPhone of the owner instead of iMessage. Text only'),
+      title: id.optional().describe('Group name, to pick one of several groups with the same people or name a new one'), request_id: retry },
+    remote: { description: 'Send text from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.', without: { files: true } },
     call: (context, input) => act(context, 'send', input)
   },
   {
     command: 'react', args: ['message', 'reaction'], name: 'react', write: true, engine: true,
-    description: 'React to a message.',
+    title: 'React to a message',
+    hints: { destructiveHint: true },
+    description: `Add or remove a tapback or emoji reaction on one message. The other person sees it, and it replaces an earlier reaction from the owner. Works in one-to-one chats only.`,
     schema: { message, reaction: z.string().refine(value => reactions.includes(value) || emoji.test(value))
-      .describe(`${reactions.join(', ')} or an emoji`), remove: z.boolean().optional(), request_id: request_id.optional() },
+      .describe(`${reactions.join(', ')}, or one emoji`), remove: z.boolean().optional().describe('Take the reaction off instead'), request_id: retry },
     call: (context, input) => act(context, 'react', input)
   },
   {
     command: 'mark-read', args: ['chat'], name: 'mark_read', write: true, engine: true,
-    description: 'Mark a chat read. The sender sees a read receipt.',
+    title: 'Mark a chat read',
+    hints: { destructiveHint: true, idempotentHint: true },
+    description: `Mark a chat read and send a read receipt, which the other person can see and you cannot take back. Use it only when they should know. To just read messages, use read_chat. Works in one-to-one chats only.`,
     schema: { chat },
     call: (context, input) => act(context, 'mark-read', input)
   },
   {
     command: 'typing', args: ['chat'], name: 'set_typing', write: true, engine: true,
-    description: 'Show that you are typing, or stop.',
-    schema: { chat, stop: z.boolean().optional() },
+    title: 'Show or hide typing',
+    hints: { destructiveHint: false, idempotentHint: true },
+    description: `Show the other person that a reply is being typed, or stop showing it. Use it before a reply that takes a while. Works in one-to-one chats only.`,
+    schema: { chat, stop: z.boolean().optional().describe('Stop showing it') },
     call: (context, input) => act(context, 'typing', input)
   },
   {
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
-    description: 'Save a file from a message. Returns its path.',
-    schema: { message, part: cursor.optional().describe('From files. Default: the first'), out: z.string().min(1).max(1024).optional()
-      .describe('New file path. Default: the downloads folder') },
-    call: ({ provider, local }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input }, local)
+    title: 'Save an attachment',
+    hints: { destructiveHint: false, openWorldHint: false },
+    description: `Save a photo or file from a message to this machine and return its path. Use it to open something listed in the files of a message. It never replaces an existing file.`,
+    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
+      out: z.string().min(1).max(1024).optional().describe('Path for the new file. Default: a free name in the downloads folder') },
+    call: ({ provider }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input })
   },
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
-    description: 'Did the owner approve a send, and did it go out.',
-    schema: { request_id },
+    title: 'Check a request',
+    description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
+    schema: { request_id: request_id.describe('The request_id from the result of the action') },
     call({ provider, people, local }, input) {
       const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
       return local ? { ...status, to } : status
     }
   }
-].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema),
-  remote: tool.remote && z.strictObject({ ...tool.schema, ...tool.remote }) }))
+].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema) }))
 
-export const schemaFor = (tool, local) => !local && tool.remote || tool.schema
+export const schemaFor = (tool, local) => !local && tool.remote ? tool.schema.omit(tool.remote.without) : tool.schema
 
 export function parseInput(tool, input, local) {
   const schema = schemaFor(tool, local)
@@ -164,7 +187,7 @@ export function parseInput(tool, input, local) {
   throw error
 }
 
-export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = 600, signal } = {}) {
+export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
   const args = parseInput(tool, input, local)
   if (tool.write || tool.saves || tool.reviewed) {
     check(provider.writable, 'read_only', setupFirst)
@@ -182,7 +205,7 @@ const hints = {
   offset: 'offset must be a whole number 0 or greater.',
   before: 'before must be the older value from the last page.',
   after: 'after must be a whole number 0 or greater. Use the cursor from the last call.',
-  timeout: 'timeout must be 0 to 600 seconds.',
+  timeout: `timeout must be 0 to ${longestWait} seconds. To wait longer, call again with after set to the last cursor.`,
   chat: 'chat must be a chat ID, phone, email or name.',
   to: 'to must be a chat ID, phone, email or name, or a list of people for a group.',
   from: 'from must be a phone, email, name or me.',

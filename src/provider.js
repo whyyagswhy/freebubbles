@@ -768,12 +768,12 @@ export class OpenBubbles extends Reviewed {
     return this.db.prepare('SELECT min(part) part FROM attachments WHERE message=?').get(message).part
   }
 
-  async saveAttachment({ chat, target, part = this.firstPart(target), out }, local = false) {
+  async saveAttachment({ chat, target, part = this.firstPart(target), out }) {
     const row = this.db.prepare(`SELECT a.name, a.mime, a.size, a.source FROM attachments a
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
     check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
     check(row.size <= saveLimit, 'too_large', 'The attachment is larger than 100 MiB.')
-    const { target: path, shown } = destination(out ?? freeName(row.name), local)
+    const path = destination(out ?? freeName(row.name))
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     try {
       const temp = join(work, 'file')
@@ -784,7 +784,7 @@ export class OpenBubbles extends Reviewed {
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= saveLimit,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
       place(temp, path)
-      return { name: row.name, mime: row.mime, size: info.size, path: shown }
+      return { name: row.name, mime: row.mime, size: info.size, path }
     } finally {
       rmSync(work, { recursive: true, force: true })
     }

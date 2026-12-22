@@ -58,12 +58,16 @@ async function running(t, live) {
 test('stdio serves the whole tool set to both protocol versions, small and self-explanatory', { timeout: 20000 }, async t => {
   isolate(t)
   for (const mode of ['legacy', { pin: '2026-07-28' }]) {
-    const { client } = await stdio(t, ['--mode', 'demo'], mode)
+    const { client, call } = await stdio(t, ['--mode', 'demo'], mode)
+    assert.equal(client.getNegotiatedProtocolVersion(), mode === 'legacy' ? '2025-11-25' : mode.pin)
+    assert.equal((await call('read_chat', { chat: 'picnic' })).messages.length, 2)
+    assert.equal((await call('send_message', { to: 'picnic', text: `From ${mode.pin}` })).state, 'needs_approval')
+    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
     const { tools } = await client.listTools()
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'save_attachment', 'get_request'])
-    assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 6500)
-    assert.ok(tools.every(tool => tool.description && tool.inputSchema.additionalProperties === false))
+    assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
+    assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
   }
 })
@@ -354,7 +358,8 @@ test('remote clients keep asking when local agents may send', { timeout: 20000 }
   const asked = (await call('send_message', { to: '+1 555 010 0001', text: 'x' })).result
   assert.equal(asked.state, 'needs_approval')
   const send = (await client.listTools()).tools.find(tool => tool.name === 'send_message')
-  assert.deepEqual(Object.keys(send.inputSchema.properties.files.items.properties), ['digest', 'name'])
+  assert.equal(send.inputSchema.properties.files, undefined)
+  assert.doesNotMatch(send.description, /files/)
   assert.equal((await call('send_message', { to: 'Ann Lee', files: [join(home, 'map.txt')] })).result.error.code, 'invalid_input')
   assert.equal(pushes().length, 0)
 })

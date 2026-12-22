@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { openProvider } from '../src/provider.js'
-import { cli, connect, liveFixture, stored } from './support.js'
+import { invoke, tools } from '../src/tools.js'
+import { cli, connect, liveFixture, service, stored } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
 const when = n => new Date(Date.UTC(2026, 0, 2, 0, 0, n)).toISOString()
@@ -88,42 +85,36 @@ test('download refuses traversal, overwrites, unsafe folders, unknown, retracted
   refuse('invalid_path', 2, home + '/')
 })
 
-test('MCP save_attachment needs write access, stays inside the downloads folder and returns no pointers', { timeout: 15000 }, async t => {
+test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {
   const home = fixture(t)
-  const listener = createServer().listen(0, '127.0.0.1')
-  await once(listener, 'listening')
-  const port = String(listener.address().port)
-  listener.close()
-  const child = spawn('bin/freebubbles', ['--json', 'serve', '--port', port, '--allow-write'])
-  t.after(() => child.kill())
-  const [line] = await once(createInterface({ input: child.stdout }), 'line')
-  const { url } = JSON.parse(line)
-  const token = scope => readFileSync(join(home, 'openbubbles', `${scope}.token`), 'utf8')
-  const args = { message: 'files', part: 2, out: 'nested/map.png' }
-  const reader = await connect(t, url, token('read'))
-  assert.ok(!(await reader.client.listTools()).tools.some(tool => tool.name === 'save_attachment'))
-  assert.equal((await reader.call('save_attachment', args)).result.error.code, 'insufficient_scope')
-  assert.doesNotMatch(JSON.stringify((await reader.call('get_message', { message: 'files' })).result), leaks)
-  const writer = await connect(t, url, token('write'))
-  const listed = (await writer.client.listTools()).tools.find(tool => tool.name === 'save_attachment')
-  assert.equal(listed.annotations.readOnlyHint, false)
-  const saved = (await writer.call('save_attachment', args)).result
-  assert.deepEqual(saved, { name: 'map.png', mime: 'image/png', size: 9, path: 'nested/map.png' })
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const { resource } = await service(t, { shared: provider })
+  for (const scope of ['read', 'write']) {
+    const { client, call } = await connect(t, resource, readFileSync(join(home, 'openbubbles', `${scope}.token`), 'utf8'))
+    assert.ok(!(await client.listTools()).tools.some(tool => tool.name === 'save_attachment'))
+    assert.equal((await call('save_attachment', { message: 'files', part: 2 })).result.error.code, 'unknown_tool')
+    assert.match(client.getInstructions(), /Files stay on the machine of the owner/)
+    const { result } = await call('get_message', { message: 'files' })
+    assert.ok(result.files.some(file => file.name === 'map.png' && file.part === 2 && file.size > 0))
+    assert.doesNotMatch(JSON.stringify(result), leaks)
+  }
+  const save = out => invoke(provider, tools.find(tool => tool.name === 'save_attachment'), { message: 'files', part: 2, out }, { local: true })
   const file = join(home, 'downloads/nested/map.png')
+  assert.deepEqual(await save('nested/map.png'), { name: 'map.png', mime: 'image/png', size: 9, path: file })
   assert.equal(readFileSync(file, 'utf8'), 'largelarg')
   assert.equal(lstatSync(file).mode & 0o777, 0o600)
   assert.equal(lstatSync(join(home, 'downloads/nested')).mode & 0o777, 0o700)
-  for (const out of ['/tmp/escape.png', '../escape.png', 'nested/../../escape.png']) {
-    assert.equal((await writer.call('save_attachment', { ...args, out })).result.error.code, 'unsafe_path')
-  }
-  assert.equal((await writer.call('save_attachment', args)).result.error.code, 'file_exists')
+  for (const out of ['../escape.png', 'nested/../../escape.png']) await assert.rejects(save(out), { code: 'unsafe_path' })
+  await assert.rejects(save('nested/map.png'), { code: 'file_exists' })
   const outside = join(home, 'outside')
   mkdirSync(outside)
   symlinkSync(outside, join(home, 'downloads/link'))
-  assert.equal((await writer.call('save_attachment', { ...args, out: 'link/map.png' })).result.error.code, 'unsafe_path')
-  assert.equal((await writer.call('save_attachment', { ...args, out: 'link/new/map.png' })).result.error.code, 'unsafe_path')
+  await assert.rejects(save('link/map.png'), { code: 'unsafe_path' })
+  await assert.rejects(save('link/new/map.png'), { code: 'unsafe_path' })
   assert.deepEqual(readdirSync(outside), [])
-  assert.equal((await writer.call('save_attachment', { ...args, out: '..photos/map.png' })).result.path, '..photos/map.png')
+  assert.equal((await save('..photos/map.png')).path, join(home, 'downloads/..photos/map.png'))
 })
 
 test('send --file stages, uploads by token, pushes attachment parts and the sent files can be saved', async t => {
