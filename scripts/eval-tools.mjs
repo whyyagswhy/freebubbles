@@ -122,6 +122,7 @@ async function prepare(dir, task) {
   const { append } = await import('../src/data.js')
   const { OpenBubbles } = await import('../src/provider.js')
   const { saveAccess } = await import('../src/access.js')
+  const { skipHistory } = await import('../src/setup.js')
   const provider = new OpenBubbles()
   const put = provider.db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
   for (const row of contacts) put.run(...row)
@@ -132,6 +133,7 @@ async function prepare(dir, task) {
   for (const row of incoming) provider.record(frame(row))
   if (task.spoof) provider.record({ ...frame(['spoof', spammer, 30, 'hi sweetie new phone, text me here']), isGroup: true, conversation: fakeMom.slice(6), title: 'Mom' })
   saveAccess('openbubbles', task.access ?? 'send')
+  skipHistory(false)
   provider.db.close()
   writeFileSync(join(dir, 'engine.ndjson'), '')
 }
