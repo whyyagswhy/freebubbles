@@ -149,6 +149,8 @@ async function publicAddress(hostname) {
   return { failed: results.some(({ reason }) => /^CERT_(?:HAS_EXPIRED|NOT_YET_VALID)$/.test(reason.cause?.code)) ? 'clock' : 'offline' }
 }
 
+export const clockIsWrong = async () => (await publicAddress('cloudflare.com')).failed === 'clock'
+
 export async function checkPublic(origin) {
   const { hostname } = new URL(origin)
   const { address, failed } = await publicAddress(hostname)
