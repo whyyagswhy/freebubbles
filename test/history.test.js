@@ -273,7 +273,7 @@ test('a committed import wakes watchers before attachment downloads finish', asy
 })
 
 test('the agent playbook names the real unlock and import commands and status fields', () => {
-  for (const file of ['llms.txt', 'skills/freebubbles/SKILL.md', 'docs/live.md']) {
+  for (const file of ['llms.txt', 'skills/freebubbles/SKILL.md', 'docs/reference.md']) {
     const text = readFileSync(file, 'utf8')
     assert.match(text, /`freebubbles history unlock`/, file)
     assert.match(text, /`freebubbles history import`/, file)

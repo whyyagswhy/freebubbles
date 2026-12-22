@@ -18,8 +18,6 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 - [npm: freebubbles@0.5.1](https://www.npmjs.com/package/freebubbles/v/0.5.1) tarball SHA-256: `cfe814b3907345bc6ceb5368a7e12e881c4012b8ae990162aca5d1688a18b8e2`
 - [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/fcdd34d7714631a83cbe191a559530dc23de78e8/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
-Starting with 0.5.1, run `freebubbles --version` to check the installed version.
-
 ### [v0.5.0](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.5.0)
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/e4ff32d4082f9620b71992e2bfd30553d700668d): `e4ff32d`
@@ -27,13 +25,11 @@ Starting with 0.5.1, run `freebubbles --version` to check the installed version.
 - [npm: freebubbles@0.5.0](https://www.npmjs.com/package/freebubbles/v/0.5.0) tarball SHA-256: `68ad0b48b02046ab4834d5179d6c2145609fccb0dd9f6a8125ec37caa5b4fa15`
 - [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/b6fab4d2df12718a109bff98082570e89dc34593/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
-Version 0.5.0 supports `freebubbles --help` but not `--version`. Check the installed `package.json`, `npm list -g freebubbles --depth=0`, or `brew list --versions freebubbles`.
-
 ## Check the release
 
 1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Keep private-only instructions out of the public docs.
 2. Check the npm name and version with `npm view freebubbles versions`. A 404 does not reserve the name. When you bump the version, update `package.json`, `package-lock.json`, and `npm-shrinkwrap.json` together so both lockfiles remain identical. Keep the formula and install guide pinned to the latest published archive until the new release is uploaded.
-3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials. Verify that `npm test` (including any docs tests) runs cleanly inside an unpacked `freebubbles-VERSION.tar.gz` source archive as well as a git checkout.
+3. In a clean checkout, run the following commands. Inspect both archives. Check the CLI, engine JAR, Mac reader, docs artwork, and community guides. Do not ship local state or credentials. Verify that `npm test` runs cleanly inside an unpacked `freebubbles-VERSION.tar.gz` source archive as well as a git checkout.
 
 ```sh
 npm ci --ignore-scripts
@@ -57,7 +53,7 @@ cmp engine/daemon.jar "$build/daemon.jar"
 ## Publish the approved commit
 
 1. Make the repository public. Confirm that `curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh -o install.sh` works without GitHub credentials in a temporary directory. Inspect the script before running `bash install.sh`.
-2. Tag the tested commit `vVERSION`. Create a GitHub release for that tag and attach the exact `freebubbles-VERSION.tar.gz` from `scripts/package.py`. Add its SHA-256 and release links at the top of Published releases. Update `docs/live.md` and `Formula/freebubbles.rb` together, then rerun the packaging tests. Do not substitute GitHub's automatic source archive.
+2. Tag the tested commit `vVERSION`. Create a GitHub release for that tag and attach the exact `freebubbles-VERSION.tar.gz` from `scripts/package.py`. Add its SHA-256 and release links at the top of Published releases. Update `docs/install.md` and `Formula/freebubbles.rb` together, then rerun the packaging tests. Do not substitute GitHub's automatic source archive.
 3. Confirm `npm whoami` and the target registry. Publish the inspected npm archive with `npm publish ./freebubbles-VERSION.tgz --access public`. Verify a fresh `npm install -g --ignore-scripts freebubbles@VERSION` and `freebubbles --help`.
 4. Create the `whyyagswhy/homebrew-tap` repository once. Copy `Formula/freebubbles.rb` there. Set the URL and SHA-256 to the **uploaded** release archive, even if the version did not change during testing. Test `brew install --formula whyyagswhy/tap/freebubbles` and `brew test whyyagswhy/tap/freebubbles` before announcing the tap.
 
