@@ -46,10 +46,11 @@ export const tools = [
     async call({ provider, access, offline, local }) {
       const left = state => local ? nextStep(state) : { next: state.connected ? undefined : setupFirst }
       if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
-      const { connected = false, handles, skipped_events } = provider.status()
+      const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
+      const fault = provider.engine?.problem
       const keychain = await provider.keychain?.()
-      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, skipped_events, ...keychain, ...await provider.sms?.(),
-        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && left({ connected, ...keychain, provider })) }
+      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
+        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(fault === 'signed_out' ? { error: { code: fault } } : { connected, ...keychain, provider })) }
     }
   },
   {

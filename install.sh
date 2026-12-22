@@ -161,7 +161,7 @@ lock() {
   local held=$cli/.lock pid
   mkdir -p -- "$cli/releases"
   pid=$(readlink -- "$held" 2>/dev/null || true)
-  if [[ $pid =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+  if [[ $pid =~ ^[0-9]+$ ]] && { ! kill -0 "$pid" 2>/dev/null || [[ -n $(find "$held" -mmin +60 2>/dev/null) ]]; }; then
     rm -f -- "$held"
   fi
   if [[ -d $held ]] || ! ln -s -- "$$" "$held" 2>/dev/null; then

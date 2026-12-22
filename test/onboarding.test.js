@@ -181,14 +181,15 @@ test('the launcher prefers the private Node', t => {
   assert.match(run(), /^freebubbles /)
 })
 
-test('setup starts the background service, restarts it on a second run and turns on linger', linux, t => {
-  const home = fresh(t, ['done'])
+test('setup starts the background service, restarts it on a second run, stops it for a new sign-in and turns on linger', linux, t => {
+  const home = fresh(t, ['done', 'done'])
   writeFileSync(join(home, 'loginctl'), '#!/bin/sh\necho no\n', { mode: 0o700 })
   writeFileSync(join(home, 'sudo'), '#!/bin/sh\necho "$*" >> "$HOME/sudo.calls"\n', { mode: 0o700 })
   writeFileSync(join(home, 'systemctl'), `#!/bin/sh
 case "$*" in
   *"enable --now"*) touch "$HOME/started" ;;
   *restart*) echo restart >> "$HOME/restarts" ;;
+  *stop*) rm "$HOME/started" ;;
   *ActiveState*) [ -e "$HOME/started" ] && echo active || echo inactive ;;
 esac
 `, { mode: 0o700 })
@@ -203,4 +204,13 @@ esac
   assert.equal(cli('setup').connected, true)
   assert.equal(readFileSync(join(home, 'restarts'), 'utf8'), 'restart\n')
   assert.equal(readFileSync(join(home, 'sudo.calls'), 'utf8').split('\n').length, 2)
+  rmSync(join(home, '.freebubbles/state/account.plist'))
+  const again = drive(home, login, 'setup')
+  assert.equal(again.status, 0, again.stdout)
+  assert.equal(readFileSync(join(home, 'restarts'), 'utf8'), 'restart\n', 'the service was off during the sign-in and started after it')
+  assert.equal(existsSync(join(home, 'started')), true)
+  rmSync(join(home, '.freebubbles/state/account.plist'))
+  rmSync(join(home, '.freebubbles/state/activation-code'), { force: true })
+  assert.notEqual(drive(home, [[paste[0], '']], 'setup').status, 0)
+  assert.equal(existsSync(join(home, 'started')), true, 'an owner who gives up leaves the service as it was')
 })

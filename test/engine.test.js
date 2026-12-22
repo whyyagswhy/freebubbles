@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { processLock } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { Engine } from '../src/engine.js'
 import { cli, connect, liveFixture as fixture, stored } from './support.js'
@@ -353,7 +354,7 @@ test('interactive send reviews the exact request before sending once', t => {
 test('wait --follow shares one engine with a concurrent sender', { timeout: 10000 }, async t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
-  const child = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'])
+  const child = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'], { stdio: ['ignore','pipe','inherit'] })
   t.after(() => child.kill())
   const rows = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   assert.equal(JSON.parse((await rows.next()).value).cursor, 1)
@@ -370,11 +371,12 @@ test('wait --follow shares one engine with a concurrent sender', { timeout: 1000
   assert.equal((await rows.next()).done, true)
 })
 
-test('a following peer reads committed rows and exits when the receiver stops', { timeout: 10000 }, async t => {
+test('a following peer reads committed rows and stays when the receiver stops', { timeout: 10000 }, async t => {
   fixture(t)
   assert.equal(cli('setup').connected, true)
   const owner = openProvider('live')
   t.after(() => { owner.engine.close(); owner.db.close() })
+  owner.lock = processLock('receiver.lock')
   await owner.connect()
   await owner.engine.share(owner.handles)
   const observer = createConnection(owner.engine.socket)
@@ -382,7 +384,7 @@ test('a following peer reads committed rows and exits when the receiver stops', 
   const frames = createInterface({ input: observer })[Symbol.asyncIterator]()
   observer.write('{"id":1,"method":"status"}\n')
   assert.equal(JSON.parse((await frames.next()).value).result.notifications, true)
-  const peer = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'])
+  const peer = spawn('bin/freebubbles', ['--json', 'wait', '--follow', '--after', '0'], { stdio: ['ignore','pipe','inherit'] })
   t.after(() => peer.kill())
   const rows = createInterface({ input: peer.stdout })[Symbol.asyncIterator]()
   assert.equal(JSON.parse((await rows.next()).value).cursor, 1)
@@ -401,7 +403,11 @@ test('a following peer reads committed rows and exits when the receiver stops', 
   assert.equal((await importer.syncHistory()).imported_messages, 2)
   assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
   owner.engine.close()
-  assert.equal(JSON.parse((await rows.next()).value).error.code, 'engine_closed')
+  const next = openProvider('live')
+  t.after(() => next.db.close())
+  next.record({ id: 'after-stop', sender: chat, members: [chat], time: new Date().toISOString(), text: 'still here' })
+  assert.deepEqual(JSON.parse((await rows.next()).value).messages.map(m => m.text), ['still here'])
+  assert.equal(peer.exitCode, null)
 })
 
 test('live MCP reads the shared local store and cannot approve proposals', { timeout: 15000 }, async t => {
