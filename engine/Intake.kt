@@ -21,7 +21,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
         is PushChatMessage.Edit -> mapOf("event" to "edit", "target" to body.v1.tuuid,
             "part" to body.v1.editPart.jsonNumber(), "parts" to body.v1.newParts.map { it.partJson() })
         is PushChatMessage.EnableMessagesIniCloud -> mapOf("event" to "enable_messages_ini_cloud", "enabled" to body.v1)
-        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1)
+        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Error -> mapOf("event" to "error", "target" to body.v1.forUuid,
             "status" to body.v1.status.jsonNumber(), "reason" to body.v1.statusStr)
         is PushChatMessage.IconChange -> mapOf("event" to "icon_change", "removed" to (body.v1.file == null),
@@ -211,7 +212,7 @@ internal fun pushMessage(
             val service = when (request.service()) {
                 "imessage" -> MessageType.IMessage
                 "sms" -> {
-                    require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() })
+                    require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() || it.part is MessagePart.Attachment })
                     require(effect == null && replyGuid == null && subject == null)
                     MessageType.Sms(false, requireNotNull(sender), null)
                 }

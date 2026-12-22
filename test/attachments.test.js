@@ -231,3 +231,34 @@ test('demo sends accept staged files and keep the 4 MiB limit', t => {
   assert.equal(cli('--mode', 'offline', 'send', 'x', '--file', file).error.code, 'read_only')
   chmodSync(home, 0o700)
 })
+
+test('a Live Photo is one file that saves its photo, a JPEG and its video side by side', t => {
+  const home = liveFixture(t)
+  process.env.FAKE_EVENTS = join(home, 'events.json')
+  const file = (name, mime, body, data) => ({ type: 'attachment', idx: 0, name, mime, uti: 'public.data', size: body.length,
+    source: { inline: Buffer.from(body).toString('base64') }, ...data })
+  const event = (id, n, parts, data) => ({ event: 'message', id, sender: friend, members: [friend], isGroup: false, service: 'imessage', time: when(n), parts, ...data })
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([
+    event('live', 1, [file('IMG_1.HEIC', 'image/heic', 'photo'), file('IMG_1.MOV', 'video/quicktime', 'movie', { iris: true }),
+      { type: 'text', idx: 1, text: 'Look' }]),
+    event('lost', 2, [file('IMG_2.HEIC', 'image/heic', 'photo'), file('IMG_2.MOV', 'video/quicktime', 'x'.repeat(8), { iris: true,
+      source: { mmcs: [{ ...picture.source.mmcs[0], object: 'gone-video' }] } })]),
+    event('mms', 3, [file('smil.xml', 'application/smil', 'layout', { idx: null }), file('cat.jpg', 'image/jpeg', 'cat', { idx: null })], { service: 'sms' })
+  ]))
+  assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
+  assert.deepEqual(cli('message', 'live').files, [{ part: 0, name: 'IMG_1.HEIC', mime: 'image/heic', size: 5, live_photo: true }])
+  const folder = join(realpathSync(home), 'downloads')
+  assert.deepEqual({ ...cli('download', 'live'), mode: undefined }, { mode: undefined, name: 'IMG_1.HEIC', mime: 'image/heic', size: 5,
+    path: join(folder, 'IMG_1.HEIC'), jpeg: join(folder, 'IMG_1.jpg'), video: join(folder, 'IMG_1.MOV') })
+  assert.deepEqual(['IMG_1.HEIC', 'IMG_1.jpg', 'IMG_1.MOV'].map(name => readFileSync(join(folder, name), 'utf8')), ['photo', 'jpeg of photo', 'movie'])
+  assert.equal(lstatSync(join(folder, 'IMG_1.jpg')).mode & 0o777, 0o600)
+  assert.equal(cli('download', 'live').jpeg, join(folder, 'IMG_1-2.jpg'))
+  process.env.FAKE_MISSING = 'gone-video'
+  const half = cli('download', 'lost')
+  assert.deepEqual([half.path, half.video], [join(folder, 'IMG_2.HEIC'), undefined])
+  assert.match(half.problem, /video could not be downloaded/)
+  process.env.FAKE_FAILURE = 'heic'
+  const plain = cli('download', 'live', '--out', join(home, 'plain.heic'))
+  assert.deepEqual([plain.path, plain.jpeg, existsSync(plain.video)], [join(realpathSync(home), 'plain.heic'), undefined, true])
+  assert.deepEqual(cli('message', 'mms').files, [{ part: 1, name: 'cat.jpg', mime: 'image/jpeg', size: 3 }])
+})

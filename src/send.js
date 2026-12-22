@@ -55,6 +55,7 @@ const drafts = {
       const { digest, name } = provider.keep(file)
       return { digest, name }
     })
+    sms ??= Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms'
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
       { ...target, text, files, reply_to, ...(sms && { service: 'sms' }) }]
   },

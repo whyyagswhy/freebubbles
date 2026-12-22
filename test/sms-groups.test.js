@@ -6,6 +6,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { formatOutput } from '../src/output.js'
 import { openProvider } from '../src/provider.js'
 import { cli, connect, isolate, liveFixture, stored, storedEvents } from './support.js'
 
@@ -13,6 +14,7 @@ const me = 'mailto:me@example.invalid'
 const friend = 'mailto:friend@example.invalid'
 const neighbor = 'tel:+15550100001'
 const guest = 'tel:+15550100002'
+const phone = 'tel:+15550100009'
 const gid = '0a1b2c3d-0000-4000-8000-000000000001'
 const text = body => ({ type: 'text', idx: 0, text: body })
 const at = n => new Date(Date.UTC(2026, 0, 2, 0, 0, n)).toISOString()
@@ -27,6 +29,7 @@ const acks = () => requests().filter(request => request.method === 'ack')
 
 async function live(t, frames = [], sms) {
   const home = liveFixture(t)
+  process.env.FAKE_PHONE = phone
   process.env.FAKE_EVENTS = join(home, 'events.json')
   process.env.FAKE_JOURNAL = join(home, 'journal.json')
   process.env.FAKE_REQUESTS = join(home, 'requests.ndjson')
@@ -55,12 +58,12 @@ test('an SMS to one number is relayed to the iPhone and the true outcome is reco
   assert.equal(accepted.state, 'accepted')
   assert.deepEqual(accepted.result, { message: accepted.result.message, chat: neighbor, confirmed: true, sms: 'sent' })
   assert.deepEqual(pushes(), [{
-    method: 'push', kind: 'message', participants: [neighbor], sender: me, parts: [text('Plain SMS')], service: 'sms'
+    method: 'push', kind: 'message', participants: [neighbor], sender: phone, parts: [text('Plain SMS')], service: 'sms'
   }])
   const row = detail(neighbor, accepted.result.message)
   assert.equal(row.service, 'sms')
   assert.equal(row.sender, 'me')
-  assert.deepEqual(row.sms, { is_phone: false, using_number: me, sent: true })
+  assert.deepEqual(row.sms, { is_phone: false, using_number: phone, sent: true })
   assert.deepEqual(row.events.map(({ kind, data }) => [kind, data]), [['sms_confirm_sent', { ok: true }]])
   const shown = cli('message', accepted.result.message)
   assert.deepEqual([shown.chat, shown.from, shown.service], [neighbor, 'me', 'sms'])
@@ -185,7 +188,7 @@ test('prepare refuses sends that cannot be delivered as requested', async t => {
   assert.equal(pushes().length, 0)
 })
 
-test('an iMessage group takes files and replies, and SMS and one-to-one actions are refused before approval', async t => {
+test('an iMessage group takes files and replies, and SMS replies are refused before approval', async t => {
   const provider = await live(t, [
     history('named', 1, { conversation: gid, title: 'Team' }),
     { ...history('plain', 2), members: [neighbor], sender: neighbor, isGroup: false }
@@ -207,12 +210,84 @@ test('an iMessage group takes files and replies, and SMS and one-to-one actions 
   assert.deepEqual(detail(created.result.chat, created.result.message).files.map(file => file.name), ['map.png'])
   const refuse = (kind, params) => assert.throws(
     () => provider.propose(kind, { request_id: `refuse-${Math.random().toString(36).slice(2)}`, ...params }), { code: 'unsupported_action' })
-  refuse('tapback', { chat, target: 'named', reaction: 'love' })
-  refuse('read', { chat })
-  refuse('typing', { chat })
-  refuse('send', { chat: neighbor, text: 'x', files, service: 'sms' })
   refuse('send', { chat: neighbor, text: 'x', reply_to: 'plain', service: 'sms' })
   assert.equal(pushes().length, 3)
+})
+
+const texted = (id, n, data) => history(id, n, { service: 'sms', conversation: undefined, sender: neighbor, members: [neighbor],
+  isGroup: false, sms: { is_phone: false, using_number: phone, from_handle: neighbor }, ...data })
+
+test('photos go out as MMS to one number and to a group of numbers', async t => {
+  const provider = await live(t)
+  const path = join(process.env.HOME, 'map.png')
+  writeFileSync(path, 'image')
+  const { digest, name } = provider.stage(path)
+  const files = [{ digest, name }]
+  const one = await send(provider, 'direct', { address: neighbor, text: 'Here', files, service: 'sms' })
+  assert.deepEqual([one.state, one.result.sms], ['accepted', 'sent'])
+  const many = await send(provider, 'groupsend', { members: [neighbor, guest], files, service: 'sms' })
+  assert.deepEqual([many.state, many.result.sms], ['accepted', 'sent'])
+  assert.deepEqual(pushes().map(({ service, sender, participants, parts }) => [service, sender, participants, parts.map(part => part.type)]), [
+    ['sms', phone, [neighbor], ['attachment', 'text']], ['sms', phone, [neighbor, guest], ['attachment']]])
+  const row = detail(many.result.chat, many.result.message)
+  assert.deepEqual([row.service, row.files.map(file => file.name)], ['sms', ['map.png']])
+})
+
+test('SMS uses the number the chat came in on, answers a text as SMS, and never uses an email address', async t => {
+  const provider = await live(t, [texted('hello', 1)])
+  provider.handles = [me, 'tel:+15550100008', phone]
+  assert.equal(provider.propose('direct', { address: guest, text: 'x', service: 'sms', request_id: 'first-number' }).action.sender, 'tel:+15550100008')
+  assert.equal(provider.propose('send', { chat: neighbor, text: 'x', service: 'sms', request_id: 'same-number' }).action.sender, phone)
+  assert.equal(provider.proposal(cli('send', neighbor, 'Reply').request_id).action.service, 'sms')
+  assert.equal(provider.proposal(cli('send', guest, 'New').request_id).action.service, undefined)
+  provider.handles = [me]
+  assert.throws(() => provider.propose('direct', { address: guest, text: 'x', service: 'sms', request_id: 'no-number' }), { code: 'no_sms_phone' })
+})
+
+test('SMS chats refuse reactions and typing, and marking them read sends no receipt', async t => {
+  const provider = await live(t, [texted('hello', 1)])
+  const propose = (kind, params) => () => provider.propose(kind, { request_id: `refuse-${kind}`, chat: neighbor, ...params })
+  assert.throws(propose('tapback', { target: 'hello', reaction: 'love' }), { code: 'unsupported_action' })
+  assert.throws(propose('typing'), { code: 'unsupported_action' })
+  assert.equal((await send(provider, 'read', { chat: neighbor })).result.marked, 1)
+  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'read', participants: [me], sender: me, target: 'hello' })
+})
+
+test('a send without an iPhone to relay it fails as not sent', async t => {
+  const provider = await live(t)
+  const item = provider.propose('direct', { address: neighbor, text: 'x', service: 'sms', request_id: 'no-iphone' })
+  provider.engine.call = async () => { throw Object.assign(new Error('none'), { code: 'no_sms_phone' }) }
+  await assert.rejects(provider.decide(item, true), { code: 'no_sms_phone' })
+  assert.equal(provider.proposal('no-iphone').state, 'failed')
+})
+
+test('status says whether SMS forwarding is on and gives the iPhone steps when it is not', async t => {
+  const activation = (id, n, enabled, data) => ({ event: 'enable_sms_activation', id, enabled, sender: 'me', members: [me], time: at(n), ...data })
+  const provider = await live(t)
+  assert.equal((await provider.sms()).sms, 'off')
+  assert.match((await provider.sms()).sms_next, /Settings > Apps > Messages > Text Message Forwarding/)
+  await provider.receive(activation('stranger', 1, true, { sender: friend, members: [friend] }))
+  await provider.receive(activation('forged', 2, true, { verification_failed: true }))
+  assert.equal((await provider.sms()).sms, 'off')
+  await provider.receive(activation('on', 5, true))
+  assert.deepEqual(await provider.sms(), { sms: 'on', sms_next: undefined })
+  await provider.receive(activation('late', 4, false))
+  assert.equal((await provider.sms()).sms, 'on')
+  await provider.receive(activation('off', 6, false))
+  assert.equal((await provider.sms()).sms, 'off')
+  await provider.receive(texted('proof', 7))
+  assert.equal((await provider.sms()).sms, 'on')
+  provider.engine.close()
+  const shown = cli('status')
+  assert.deepEqual([shown.sms, shown.sms_next], ['on', undefined])
+})
+
+test('status and setup give the steps for an iPhone that shares no number', t => {
+  liveFixture(t)
+  const result = setup()
+  assert.equal(result.sms, 'no_phone')
+  assert.match(cli('status').sms_next, /Send & Receive/)
+  assert.match(formatOutput('status', cli('status')), /^SMS: no_phone\. Optional\./m)
 })
 
 test('CLI help lists the new flags and demo mode refuses SMS', t => {
@@ -227,6 +302,7 @@ test('CLI help lists the new flags and demo mode refuses SMS', t => {
 
 test('MCP and CLI propose SMS and group sends for owner approval only', { timeout: 20000 }, async t => {
   const home = liveFixture(t)
+  process.env.FAKE_PHONE = phone
   assert.ok(setup().connected)
   const provider = openProvider('live')
   t.after(() => provider.db.close())

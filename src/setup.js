@@ -252,7 +252,7 @@ export async function setup(v, { json, track }) {
   }
   const locked = v.history && keychain !== undefined && keychain.keychain !== 'joined'
   const imported = v.history && !locked ? await provider.syncHistory() : {}
-  const result = { ...provider.status(), ...await provider.keychain(), ...keychain, imported_contacts, ...imported,
+  const result = { ...provider.status(), ...await provider.keychain(), ...keychain, ...await provider.sms(), imported_contacts, ...imported,
     access: readAccess(live), change_access: `${self()} access send|ask|read`, linux_user: userInfo().username }
   if (interactive) {
     await release(provider)
