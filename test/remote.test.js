@@ -190,6 +190,7 @@ test('a trial stopped while its address is being checked leaves nothing public',
   process.env.FAKE_TAILSCALE = 'slow'
   for (const signal of ['SIGINT', 'SIGINT twice', 'SIGKILL']) {
     const child = spawn('bin/freebubbles', ['--json', 'remote', 'on', '--foreground', '--port', port], { stdio: 'ignore' })
+    t.after(() => child.kill('SIGKILL'))
     const exit = once(child, 'exit')
     for (const deadline = Date.now() + 10000; !serving().AllowFunnel && Date.now() < deadline;) await sleep(50)
     assert.ok(serving().AllowFunnel)
