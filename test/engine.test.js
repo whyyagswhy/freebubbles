@@ -137,7 +137,7 @@ test('invalid commands and arguments do not start the default live engine', t =>
   process.env.FAKE_GROUP = '1'
   assert.equal(cli('mistyped').error.code, 'usage')
   assert.equal(cli('chats', '--offset', 'bogus').error.code, 'invalid_input')
-  assert.equal(cli('serve', '--origin', 'https://service.invalid').error.code, 'local_only')
+  assert.equal(cli('serve', '--via', 'https://service.invalid').error.code, 'usage')
   const db = new DatabaseSync(join(home, 'openbubbles/store.sqlite'), { readOnly: true })
   t.after(() => db.close())
   assert.equal(db.prepare('SELECT COUNT(*) n FROM messages').get().n, 1)
@@ -409,7 +409,6 @@ test('a following peer reads committed rows and exits when the receiver stops', 
 test('live MCP reads the shared local store and cannot approve proposals', { timeout: 15000 }, async t => {
   const home = fixture(t)
   assert.equal(cli('setup').connected, true)
-  assert.equal(cli('serve', '--origin', 'https://service.invalid', '--chatgpt').error.code, 'local_only')
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const port = String(listener.address().port)

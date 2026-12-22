@@ -13,8 +13,10 @@
         "@modelcontextprotocol/node": "2.1.2",
         "@modelcontextprotocol/server": "2.5.0",
         "express": "5.3.0",
+        "libheif-js": "1.23.7",
         "oidc-provider": "9.16.1",
         "smol-toml": "1.9.1",
+        "wasm-vips": "0.0.20",
         "yaml": "2.9.1",
         "zod": "4.6.7"
       },
@@ -826,6 +828,15 @@
         "node": ">= 0.6"
       }
     },
+    "node_modules/libheif-js": {
+      "version": "1.23.7",
+      "resolved": "https://registry.npmjs.org/libheif-js/-/libheif-js-1.23.7.tgz",
+      "integrity": "sha512-jX25Uc3WYfIG3w3FJAMOIsW+H1mbnjcTA9S0E+a272o4WKQNgUBXMhWpPFijvwzHU2D0nKVuNx0zJY4qYk0dwg==",
+      "license": "LGPL-3.0",
+      "engines": {
+        "node": ">=8.0.0"
+      }
+    },
     "node_modules/math-intrinsics": {
       "version": "1.1.0",
       "resolved": "https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz",
@@ -1325,6 +1336,15 @@
       "license": "MIT",
       "engines": {
         "node": ">= 0.8"
+      }
+    },
+    "node_modules/wasm-vips": {
+      "version": "0.0.20",
+      "resolved": "https://registry.npmjs.org/wasm-vips/-/wasm-vips-0.0.20.tgz",
+      "integrity": "sha512-d0fjl5JmMcVvSB6viiBalcNbcdiXnfImxUlCobMOqevcAWtoLo4l+KI27JKbR0Exd60HF+9wBBNTlC9AImHvfg==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=17.0.0"
       }
     },
     "node_modules/which": {
