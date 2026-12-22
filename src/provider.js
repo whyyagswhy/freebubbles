@@ -359,6 +359,15 @@ export class Simulator extends Reviewed {
     return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.claim(item, 'denied')
   }
 
+  async withAttachment({ target, part = 0 }, limit, use) {
+    const file = this.message(this.locate(target)).files?.[part]
+    checkAttachment(file, limit)
+    return inWorkFolder(temp => {
+      writeFileSync(temp, this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(file.digest).bytes, { mode: 0o600 })
+      return use(temp, file)
+    })
+  }
+
   simulate(action) {
     const id = randomUUID()
     if (['read', 'typing'].includes(action.kind)) return { chat: action.chat }
@@ -375,6 +384,21 @@ export class Simulator extends Reviewed {
     }
     append(this.db, { chats: [], messages: [message] })
     return { message: id, chat }
+  }
+}
+
+function checkAttachment(row, { size, photo }) {
+  check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
+  check(!photo || (row.mime ?? typeOf(row.name).mime)?.startsWith('image/'), 'not_a_photo', `${row.name} is not a photo.`)
+  check(row.size <= size, 'too_large', `The attachment is larger than ${size / 1024 ** 2} MiB.`)
+}
+
+async function inWorkFolder(use) {
+  const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
+  try {
+    return await use(join(work, 'file'))
+  } finally {
+    rmSync(work, { recursive: true, force: true })
   }
 }
 
@@ -768,26 +792,28 @@ export class OpenBubbles extends Reviewed {
     return this.db.prepare('SELECT min(part) part FROM attachments WHERE message=?').get(message).part
   }
 
-  async saveAttachment({ chat, target, part = this.firstPart(target), out }) {
+  async withAttachment({ chat, target, part = this.firstPart(target) }, limit, use) {
     const row = this.db.prepare(`SELECT a.name, a.mime, a.size, a.source FROM attachments a
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
-    check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
-    check(row.size <= saveLimit, 'too_large', 'The attachment is larger than 100 MiB.')
-    const path = destination(out ?? freeName(row.name))
-    const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
-    try {
-      const temp = join(work, 'file')
+    checkAttachment(row, limit)
+    return inWorkFolder(async temp => {
       const source = JSON.parse(row.source)
       const result = source.cloud ? await this.engine.call('history-download', { files: { [source.cloud]: temp } })
-        : await this.engine.call('download', { source, path: temp, limit: saveLimit })
+        : await this.engine.call('download', { source, path: temp, limit: limit.size })
       const info = lstatSync(temp, { throwIfNoEntry: false })
-      check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= saveLimit,
+      check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
+      return use(temp, { name: row.name, mime: row.mime, size: info.size })
+    })
+  }
+
+  async saveAttachment({ out, ...ref }) {
+    const chosen = out && destination(out)
+    return this.withAttachment(ref, { size: saveLimit }, (temp, file) => {
+      const path = chosen ?? destination(freeName(file.name))
       place(temp, path)
-      return { name: row.name, mime: row.mime, size: info.size, path }
-    } finally {
-      rmSync(work, { recursive: true, force: true })
-    }
+      return { ...file, path }
+    })
   }
 
   async upload(files, work, parts) {

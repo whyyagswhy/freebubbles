@@ -30,7 +30,7 @@ const real = path => existsSync(path) ? realpathSync(path) : path
 
 export function guardPrivate(path) {
   const target = real(path)
-  const roots = [...['offline', 'demo', 'openbubbles'].map(dataPath), join(homedir(), '.freebubbles'), sessionPath()].map(real)
+  const roots = [...['offline', 'demo', 'openbubbles', 'cloudflare'].map(dataPath), join(homedir(), '.freebubbles'), sessionPath()].map(real)
   check(inside(real(dataPath('openbubbles/attachments')), target) || !roots.some(root => root === target || inside(root, target)),
     'private_file', 'That path belongs to freebubbles itself. Choose another file.')
   const folder = dirname(target)
