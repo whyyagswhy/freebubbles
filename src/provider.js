@@ -611,6 +611,7 @@ function recordSmsConfirm(db, event) {
   if (verification_failed) return { ok, verification_failed }
   if (ok) noteForwarding(db, true, event.time)
   const message = event.target ?? event.id
+  recordConfirm(db, { uuid: message, ok: true })
   const { changes } = db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
     WHERE id=? AND sender='me' AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), message)
   event.target = changes ? message : null
@@ -891,8 +892,9 @@ export class OpenBubbles extends Reviewed {
     }
   }
 
-  // Earlier versions stored contact numbers without their country code. Shorter ones are service numbers and have none.
+  // Earlier versions stored contact numbers without their country code.
   async repairContacts() {
+    if (this.db.prepare('PRAGMA user_version').get().user_version) return
     if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
   }
 
@@ -905,6 +907,7 @@ export class OpenBubbles extends Reviewed {
         INSERT OR IGNORE INTO contacts SELECT sender, sender FROM messages WHERE sender <> 'me'`)
       const put = this.db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
       for (const { handle, name } of contacts) put.run(handle, name)
+      this.db.exec('PRAGMA user_version=1')
       return contacts.length
     })
   }
@@ -950,7 +953,7 @@ export class OpenBubbles extends Reviewed {
       : this.chat(chat)
     const peers = destination.members
     const group = isGroup(kind, destination)
-    check(!['direct', 'groupsend'].includes(kind) || !peers.some(peer => /^tel:[^+]/.test(peer)), 'no_country_code',
+    check(!['direct', 'groupsend'].includes(kind) || !peers.some(peer => /^tel:\d{7}/.test(peer)), 'no_country_code',
       'This contact is saved without a country code, so the number may be wrong. Ask the owner for the full number, like +14165550123, and send to that.')
     check(peers.length && peers.every(peer => /^(tel:|mailto:)/.test(peer)), 'unsupported_action', 'Choose a chat with phone or email recipients.')
     if (kind === 'tapback') check(this.serviceOf(chat, target) !== 'sms', 'unsupported_action', 'SMS has no reactions. Send a short text instead.')
