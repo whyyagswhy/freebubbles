@@ -147,6 +147,8 @@ fun main() {
     val home = phoneRegion(listOf(ME, "tel:+14165550199"))
     check(home == "CA" && phoneRegion(listOf(ME)) == null)
     check(listOf("(416) 555-0123", "1 416 555 0123", "+1 416-555-0123", "011 1 416 555 0123").all { phoneHandle(it, home) == "tel:+14165550123" })
+    check(phoneRegion(listOf("tel:+447400123456", "tel:+14165550199")) == null)
+    check(phoneRegion(listOf("tel:+14165550199", "tel:+12079460958")) == "CA")
     check(phoneHandle("0171 1234567", phoneRegion(listOf("tel:+491711234567"))) == "tel:+491711234567")
     check(phoneHandle("+49 171 1234567", home) == "tel:+491711234567")
     check(phoneHandle("(416) 555-0123", null) == "tel:4165550123")
