@@ -155,11 +155,14 @@ export class People {
     throw new Problem('not_found', 'No contact has that name. Try find_contact, or use a phone number or email.')
   }
 
+  groups(members, title) {
+    return this.chats.filter(chat => this.isGroup(chat) && chat.members.toSorted().join() === members.join() &&
+      (!title || chat.title === title)).toSorted((a, b) => (this.last(b.id) ?? '').localeCompare(this.last(a.id) ?? ''))
+  }
+
   group(members, { title, sms }) {
     const guid = /^group:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
-    const same = this.chats.filter(chat => this.isGroup(chat) && chat.members.toSorted().join() === members.join() &&
-      (!title || chat.title === title) && (!chat.id.startsWith('group:') || guid.test(chat.id) === !sms))
-    return same.toSorted((a, b) => (this.last(b.id) ?? '').localeCompare(this.last(a.id) ?? ''))[0]
+    return this.groups(members, title).find(chat => !chat.id.startsWith('group:') || guid.test(chat.id) === !sms)
   }
 
   member(value) {

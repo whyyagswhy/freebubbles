@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { formatOutput } from '../src/output.js'
+import { People } from '../src/people.js'
 import { openProvider } from '../src/provider.js'
+import { act } from '../src/send.js'
 import { cli, connect, isolate, liveFixture, stored, storedEvents } from './support.js'
 
 const me = 'mailto:me@example.invalid'
@@ -86,29 +88,40 @@ test('a relay confirmation that arrives late attaches to the recent unconfirmed 
   assert.equal(accepted.result.sms, 'pending')
   const { message } = accepted.result
   assert.equal(detail(neighbor, message).sms.sent, undefined)
+  const shown = cli('request', accepted.id)
+  assert.deepEqual([shown.state, shown.sms], ['unconfirmed', 'pending'])
   const late = (id, ok, time) => ({ event: 'sms_confirm_sent', id, ok, sender: me, members: [me], time })
-  await provider.receive(late('late-1', true, '2026-01-01T00:00:30Z'))
+  await provider.receive(late(message, true, '2026-01-01T00:00:30Z'))
   const row = detail(neighbor, message)
   assert.equal(row.sms.sent, true)
-  assert.deepEqual(row.events.map(event => event.id), ['late-1'])
+  assert.deepEqual(row.events.map(event => event.id), [message])
+  assert.equal(cli('request', accepted.id).state, 'sent')
   await provider.receive(late('late-2', false, '2026-03-01T00:00:00Z'))
   assert.equal(detail(neighbor, message).sms.sent, true)
   assert.deepEqual(storedEvents().map(event => [event.id, event.kind, event.target]),
-    [['late-1', 'sms_confirm_sent', message], ['late-2', 'sms_confirm_sent', null]])
+    [[message, 'sms_confirm_sent', message], ['late-2', 'sms_confirm_sent', null]])
 })
 
 test('a late relay confirmation skips imported texts and never guesses between two pending ones', async t => {
   const provider = await live(t, [], 'pending')
-  const late = (id, time) => ({ event: 'sms_confirm_sent', id, ok: true, sender: me, members: [me], time })
+  const late = (id, time, data) => ({ event: 'sms_confirm_sent', id, ok: true, sender: me, members: [me], time, ...data })
   const first = (await send(provider, 'direct', { address: neighbor, text: 'One', service: 'sms' })).result.message
   provider.db.prepare("INSERT INTO messages (id,chat,sender,time,service,text) VALUES ('imported',?,'me','2026-01-01T00:00:10Z','sms','Old')").run(neighbor)
-  await provider.receive(late('late-one', '2026-01-01T00:00:30Z'))
+  await provider.receive(late('unknown', '2026-01-01T00:00:30Z'))
+  assert.equal(detail(neighbor, first).sms.sent, undefined)
+  await provider.receive(late(first, '2026-01-01T00:00:30Z'))
   assert.equal(detail(neighbor, first).sms.sent, true)
   const pending = []
   for (const text of ['Two', 'Three']) pending.push((await send(provider, 'direct', { address: neighbor, text, service: 'sms' })).result.message)
   await provider.receive(late('late-two', '2026-01-01T00:00:40Z'))
   for (const id of pending) assert.equal(detail(neighbor, id).sms.sent, undefined)
   assert.equal(storedEvents().at(-1).target, null)
+  await provider.receive(late(pending[1], '2026-01-01T00:00:45Z', { ok: false, verification_failed: true }))
+  assert.equal(detail(neighbor, pending[1]).sms.sent, undefined)
+  await provider.receive(late(pending[0], '2026-01-01T00:00:50Z', { ok: false }))
+  assert.deepEqual(pending.map(id => detail(neighbor, id).sms.sent), [false, undefined])
+  const states = provider.db.prepare("SELECT state FROM proposals WHERE json_extract(result,'$.message')=?")
+  assert.deepEqual(pending.map(id => states.get(id).state), ['failed', 'accepted'])
 })
 
 test('a new iMessage group sends its name and lets the engine create the group ID', async t => {
@@ -251,6 +264,49 @@ test('SMS chats refuse reactions and typing, and marking them read sends no rece
   assert.throws(propose('typing'), { code: 'unsupported_action' })
   assert.equal((await send(provider, 'read', { chat: neighbor })).result.marked, 1)
   assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'read', participants: [me], sender: me, target: 'hello' })
+  await provider.receive(texted('blue', 2, { service: 'imessage', sms: undefined }))
+  await send(provider, 'direct', { address: neighbor, text: 'Green', service: 'sms' })
+  provider.db.prepare("UPDATE messages SET time=? WHERE sender='me'").run(at(3))
+  await send(provider, 'read', { chat: neighbor })
+  assert.deepEqual([pushes().at(-1).target, pushes().at(-1).participants], ['blue', [me]])
+})
+
+test('a list of numbers finds their SMS group and answers as SMS unless told otherwise', async t => {
+  const members = [neighbor, guest]
+  const provider = await live(t, [
+    history('blue', 1, { conversation: gid, sender: neighbor, members }),
+    history('green', 2, { service: 'sms', conversation: undefined, sender: neighbor, members })
+  ])
+  const propose = (...args) => provider.proposal(cli('send', members.join(), ...args).request_id).action
+  const { chat } = provider.locate('green')
+  const texts = propose('Same group')
+  assert.deepEqual([texts.kind, texts.chat, texts.service], ['send', chat, 'sms'])
+  await provider.receive(history('newer', 3, { conversation: gid, sender: neighbor, members }))
+  const blue = propose('Now blue')
+  assert.deepEqual([blue.kind, blue.chat, blue.service], ['send', `group:${gid}`, undefined])
+  assert.equal(propose('Green again', '--sms').chat, chat)
+})
+
+test('a new SMS goes from the number whose iPhone can send it, and MMS uploads nothing without one', async t => {
+  process.env.FAKE_MISSING = phone
+  t.after(() => { delete process.env.FAKE_MISSING })
+  const second = 'tel:+15550100008'
+  const home = liveFixture(t)
+  Object.assign(process.env, { FAKE_PHONE: `${phone},${second}`, FAKE_REQUESTS: join(home, 'requests.ndjson') })
+  assert.ok(setup().connected)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const people = new People(provider.db, provider.handles)
+  const path = join(home, 'map.png')
+  writeFileSync(path, 'image')
+  const sent = await act({ provider, people, level: () => 'send' }, 'send', { to: neighbor, text: 'Hi', files: [path], sms: true })
+  assert.deepEqual([sent.state, pushes().at(-1).sender], ['sent', second])
+  const { digest, name } = provider.stage(path)
+  const uploads = () => requests().filter(request => request.method === 'upload').length
+  const before = uploads()
+  await assert.rejects(send(provider, 'direct', { address: guest, files: [{ digest, name }], service: 'sms' }), { code: 'no_sms_phone' })
+  assert.equal(uploads(), before)
 })
 
 test('a send without an iPhone to relay it fails as not sent', async t => {
@@ -277,6 +333,10 @@ test('status says whether SMS forwarding is on and gives the iPhone steps when i
   assert.equal((await provider.sms()).sms, 'off')
   await provider.receive(texted('proof', 7))
   assert.equal((await provider.sms()).sms, 'on')
+  const call = provider.engine.call
+  provider.engine.call = async () => ({ numbers: [] })
+  assert.equal((await provider.sms()).sms, 'no_phone')
+  provider.engine.call = call
   provider.engine.close()
   const shown = cli('status')
   assert.deepEqual([shown.sms, shown.sms_next], ['on', undefined])

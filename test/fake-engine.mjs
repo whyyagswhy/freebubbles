@@ -5,7 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
-if (process.env.FAKE_PHONE) handles.push(process.env.FAKE_PHONE)
+if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
+const relays = () => handles.filter(handle => handle.startsWith('tel:') && process.env.FAKE_FAILURE !== 'no_sms_phone' && handle !== process.env.FAKE_MISSING)
 const emit = frame => console.log(JSON.stringify(frame))
 const message = {
   event: 'message', id: 'first', sender: 'mailto:friend@example.invalid',
@@ -144,7 +145,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined',
       reason: process.env.FAKE_KEYCHAIN_REASON } })
   } else if (method === 'sms-status') {
-    emit({ id, result: { phone: handles.length > 1 && process.env.FAKE_FAILURE !== 'no_sms_phone' } })
+    emit({ id, result: { numbers: relays().filter(number => !request.number || number === request.number) } })
   } else if (method === 'clique-bottles') {
     const devices = process.env.FAKE_EMPTY ? [] : [
       { index: 0, name: 'Test\u001b[31m iPhone', model: 'iPhone', digits: 6 },
@@ -223,7 +224,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, error: 'invalid_request' })
       continue
     }
-    if (sms && process.env.FAKE_FAILURE === 'no_sms_phone') {
+    if (sms && !relays().includes(sender)) {
       emit({ id, error: 'no_sms_phone' })
       continue
     }

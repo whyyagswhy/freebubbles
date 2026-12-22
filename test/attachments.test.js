@@ -243,10 +243,12 @@ test('a Live Photo is one file that saves its photo, a JPEG and its video side b
       { type: 'text', idx: 1, text: 'Look' }]),
     event('lost', 2, [file('IMG_2.HEIC', 'image/heic', 'photo'), file('IMG_2.MOV', 'video/quicktime', 'x'.repeat(8), { iris: true,
       source: { mmcs: [{ ...picture.source.mmcs[0], object: 'gone-video' }] } })]),
-    event('mms', 3, [file('smil.xml', 'application/smil', 'layout', { idx: null }), file('cat.jpg', 'image/jpeg', 'cat', { idx: null })], { service: 'sms' })
+    event('mms', 3, [file('smil.xml', 'application/smil', 'layout', { idx: null }), file('cat.jpg', 'image/jpeg', 'cat', { idx: null })], { service: 'sms' }),
+    event('layout', 4, [file('deck.smil', 'application/smil', 'layout')])
   ]))
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
   assert.deepEqual(cli('message', 'live').files, [{ part: 0, name: 'IMG_1.HEIC', mime: 'image/heic', size: 5, live_photo: true }])
+  assert.deepEqual(cli('message', 'layout').files.map(({ name }) => name), ['deck.smil'])
   const folder = join(realpathSync(home), 'downloads')
   assert.deepEqual({ ...cli('download', 'live'), mode: undefined }, { mode: undefined, name: 'IMG_1.HEIC', mime: 'image/heic', size: 5,
     path: join(folder, 'IMG_1.HEIC'), jpeg: join(folder, 'IMG_1.jpg'), video: join(folder, 'IMG_1.MOV') })
