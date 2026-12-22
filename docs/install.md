@@ -1,0 +1,63 @@
+# Install by hand
+
+An agent can do this for you. See [Start](../README.md#start).
+
+## What you need
+
+- **A Mac, for one step.** A borrowed Mac is fine if its owner agrees. It must be a real Mac, not a virtual machine. It can stay off afterwards.
+- **The Linux machine that will run it.** It stays on. It needs Ubuntu, Debian or Arch, on x64 or ARM64.
+- **Your Apple ID,** with a trusted Apple device nearby for the sign-in code.
+
+## Install
+
+1. On the Linux machine, install freebubbles. The script adds its own Node.js if yours is missing or too old. Then open a new terminal:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
+   ```
+
+2. On the Mac, get the activation code. The command also copies it. Move it to the Linux machine privately, for example with a password manager:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
+   ```
+
+   If a window offers Command Line Tools, choose **Install**, wait, and run the same command again.
+
+3. On the Linux machine, run setup:
+
+   ```sh
+   freebubbles setup
+   ```
+
+   It asks for these, in order:
+
+   - May your agent send texts without asking each time? `send`: it sends freely. `ask`: you approve each text. `read`: it can only read.
+   - The code from the Mac.
+   - Your Apple ID, password and the six-digit code.
+   - The passcode that unlocks one of your Apple devices, for old messages. Press Enter to go without them.
+
+   Setup then starts the background service, imports your contacts and adds freebubbles to your agent. If it stops, run it again. It continues from there.
+
+4. Restart your agent and check the connection. `next` names the next step, if there is one:
+
+   ```sh
+   freebubbles status
+   ```
+
+## Other install methods
+
+Use one method per machine.
+
+| Method | Install | Update |
+| --- | --- | --- |
+| Script, follows `main` | The command in step 1 | `freebubbles update` |
+| npm | `npm install -g --ignore-scripts freebubbles` | `npm install -g --ignore-scripts freebubbles@latest` |
+| Homebrew | `brew install --formula whyyagswhy/tap/freebubbles` | `brew upgrade freebubbles` |
+| Release archive, currently 0.5.2 | [freebubbles-0.5.2.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.2/freebubbles-0.5.2.tar.gz) | Download the next release |
+
+The archive's SHA-256 is `b030c582adb1448e551885b24d1cbe8eec683dd9627c4ccb02da0e9d1b070b0c`. Unpack it, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
+
+npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
+
+Windows works through Ubuntu on WSL2. It is experimental, and messages stop when WSL shuts down.

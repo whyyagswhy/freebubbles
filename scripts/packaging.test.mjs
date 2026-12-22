@@ -22,7 +22,7 @@ test('Homebrew uses the digest of the published release asset', () => {
   assert.ok(formula.includes(`url "${url}"`))
   assert.ok(formula.includes(`sha256 "${digest}"`))
   assert.match(formula, /send and receive iMessages/i)
-  const live = readFileSync('docs/live.md', 'utf8')
+  const live = readFileSync('docs/install.md', 'utf8')
   assert.ok(live.includes(url) && live.includes(digest))
   assert.ok(live.includes(`currently ${version}`))
 })
@@ -51,7 +51,7 @@ test('npm and the source tarball ship the same runtime, but only source includes
 })
 
 test('removal warns against deleting custom roots and distinguishes stored messages from account state', () => {
-  const guide = readFileSync('README.md', 'utf8').split('## Sign out and remove everything')[1]
+  const guide = readFileSync('docs/reference.md', 'utf8').split('## Sign out and remove everything')[1]
   assert.doesNotMatch(guide, /delete those folders too|rm -rf/)
   assert.match(guide, /[Bb]ack up/)
   assert.match(guide, /FREEBUBBLES_HOME.*parent/)
