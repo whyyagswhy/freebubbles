@@ -30,6 +30,8 @@ function clock(t) {
 }
 const change = (db, action, name) => changeAccess(db, action, findConnection(db, name))
 
+const publicDns = /^https:\/\/(cloudflare-dns\.com|dns\.google)\//
+
 async function start(t) {
   isolate(t)
   const { fetch } = globalThis
@@ -37,6 +39,7 @@ async function start(t) {
   globalThis.fetch = async (url, init) => {
     const found = documents.find(item => item.client_id === String(url))
     if (found) return Response.json(found)
+    if (publicDns.test(url)) return Response.json({}, { headers: { date: new Date().toUTCString() } })
     assert.equal(new URL(url).hostname, '127.0.0.1', `unexpected request to ${url}`)
     return fetch(url, init)
   }
@@ -298,6 +301,9 @@ test('connections survive a restart, rotate refresh tokens and end on replay, re
   pass(120)
   assert.equal((await refresh(box, claude, later.refresh_token)).status, 400)
   assert.deepEqual(listAccess(box.provider.db), [])
+  await createKey(box.provider.db, { access: 'read' })
+  const { remaining } = box.provider.db.prepare("SELECT count(*) remaining FROM oauth_records WHERE model IN ('Grant', 'RefreshToken')").get()
+  assert.equal(remaining, 0)
 })
 
 test('an API key works as a bearer token or X-API-Key on the remote address only', { timeout: 30000 }, async t => {
@@ -455,27 +461,31 @@ test('a refresh works while the pages that describe Claude and ChatGPT cannot be
   assert.equal((await refresh(box, chatgpt, other.refresh_token)).status, 200)
 })
 
-test('a wrong clock does not end a connection', { timeout: 30000 }, async t => {
+test('a wrong clock does not end a connection, even while a new app or key is added', { timeout: 30000 }, async t => {
   const box = await start(t)
+  const { db } = box.provider
   const real = Date.now()
   const online = globalThis.fetch
+  let certificates
   globalThis.fetch = async (url, init) => {
-    if (!/^https:\/\/(cloudflare-dns\.com|dns\.google)\//.test(url)) return online(url, init)
-    if (Math.abs(Date.now() - real) > 30 * 86400000) throw new TypeError('fetch failed', { cause: { code: 'CERT_HAS_EXPIRED' } })
-    return Response.json({})
+    if (!publicDns.test(url)) return online(url, init)
+    if (Math.abs(Date.now() - real) < 86400000) return Response.json({}, { headers: { date: new Date(real).toUTCString() } })
+    throw new TypeError('fetch failed', { cause: { code: certificates ? 'CERT_HAS_EXPIRED' : 'ENOTFOUND' } })
   }
   let { refresh_token } = await signIn(box, claude)
   t.mock.timers.enable({ apis: ['Date'], now: real })
-  for (const days of [400, -2500]) {
+  for (certificates of [true, false]) for (const days of [400, -2500]) {
     t.mock.timers.setTime(real + days * 86400000)
-    assert.equal((await box.register([claude.redirect_uri])).status, 201)
+    await signIn(box, chatgpt)
+    await createKey(db, { access: 'read' })
     assert.equal((await (await refresh(box, claude, refresh_token)).json()).error, 'server_error', `${days} days`)
     t.mock.timers.setTime(real + 60000)
-    const renewed = await refresh(box, claude, refresh_token)
-    assert.equal(renewed.status, 200, `${days} days`)
-    refresh_token = (await renewed.json()).refresh_token
+    const renewed = await (await refresh(box, claude, refresh_token)).json()
+    assert.ok(renewed.refresh_token, `${days} days`)
+    assert.equal(await opens(box, renewed.access_token), true, `${days} days`)
+    refresh_token = renewed.refresh_token
   }
-  assert.deepEqual(listAccess(box.provider.db).map(item => item.name), ['claude'])
+  assert.ok(findConnection(db, 'claude'))
 })
 
 test('pressing Connect twice connects once', { timeout: 30000 }, async t => {

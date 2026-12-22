@@ -165,11 +165,20 @@ async function prepare(options, before, signal) {
   return { ...await tunnels[via].prepare({ via: options.via ?? before?.origin, host, signal }), via, port: portFor(options, before) }
 }
 
+const noService = error => error.code !== 'systemd_unavailable' ? error : new Problem(error.code,
+  'The systemd user manager did not start freebubbles. Without it, keep this open in a terminal: freebubbles remote on --foreground')
+
+function usesOtherStore(manageService) {
+  try { return manageService('status').other_store } catch (error) { throw noService(error) }
+}
+
 async function turnOnService(provider, options) {
   const { keepRunning, manageService, restartService } = await import('./maintenance.js')
   const { storage } = provider
   const before = settle(storage)
   check(!before?.trial, 'remote_busy', 'A trial is running in another terminal. Stop it first: freebubbles remote off.')
+  check(!usesOtherStore(manageService), 'other_store',
+    'The background service of this user already serves another FREEBUBBLES_HOME, so it was left alone. To use this one too, keep this open in a terminal: freebubbles remote on --foreground --port NUMBER')
   const settings = await prepare(options, before)
   const { origin, via, port } = settings
   const same = isDeepStrictEqual(before, settings)
@@ -193,8 +202,7 @@ async function turnOnService(provider, options) {
       saveSettings(storage, before)
       if (isOpen(before) && !same) tunnels[before.via].open(before)
     }
-    throw error.code !== 'systemd_unavailable' ? error : new Problem(error.code,
-      'The systemd user manager did not start freebubbles. Without it, keep this open in a terminal: freebubbles remote on --foreground')
+    throw noService(error)
   }
   if (same && via === 'cloudflare' && await checkPublic(origin) === 'http_530') {
     restartService()

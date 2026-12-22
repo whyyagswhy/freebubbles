@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt } from 'node:crypto'
 import { errors } from 'oidc-provider'
 import { check, retryBusy, transaction } from './data.js'
-import { clockIsWrong } from './tunnel.js'
+import { clockIsRight } from './tunnel.js'
 
 export const levels = ['read', 'ask', 'send']
 export const idleLife = 90 * 24 * 3600
@@ -62,7 +62,7 @@ export function providerStorage(db, origin) {
       const row = db.prepare(`SELECT expires, json_extract(payload,'$.iat') issued FROM oauth_records
         WHERE context=? AND model=? AND id=? AND json_extract(payload,'$.consumed') IS NULL`).get(origin, model, id)
       const odd = row && (row.expires <= now() || row.issued > now() + 3600)
-      if (odd && await clockIsWrong()) throw new Error('The clock of this machine is wrong.')
+      if (odd && !await clockIsRight()) throw new Error('The clock of this machine is wrong, or could not be checked.')
     }
 
     const mark = (field, id) => db.prepare(`UPDATE oauth_records SET payload=json_set(payload,'$.${field}',coalesce(json_extract(payload,'$.${field}'),?))
@@ -159,22 +159,28 @@ function insert(db, { name, type, secret, origin = null, access, expires = null 
     .run(name, type, secret, origin, access, now(), expires)
 }
 
-function forgetEnded(db) {
-  db.prepare(`DELETE FROM remote_access WHERE type='app' AND name NOT IN (SELECT r.name ${active})`).run(now())
+const expired = "FROM oauth_records WHERE expires<=? AND model IN ('Grant','RefreshToken')"
+
+async function forgetEnded(db) {
+  const clear = db.prepare(`SELECT 1 ${expired} LIMIT 1`).get(now()) && await clockIsRight()
+  await write(db, () => {
+    if (clear) db.prepare(`DELETE ${expired}`).run(now())
+    db.exec("DELETE FROM remote_access WHERE type='app' AND secret NOT IN (SELECT id FROM oauth_records WHERE model='Grant')")
+  })
 }
 
-export const saveApp = (db, { grant, origin, app, access }) => write(db, () => {
-  forgetEnded(db)
+export async function saveApp(db, { grant, origin, app, access }) {
+  await forgetEnded(db)
   const plain = app.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-|-$/g, '') || 'app'
-  insert(db, { name: freeName(db, plain), type: 'app', secret: grant, origin, access })
-})
+  await write(db, () => insert(db, { name: freeName(db, plain), type: 'app', secret: grant, origin, access }))
+}
 
-export function createKey(db, { name, access, life }) {
+export async function createKey(db, { name, access, life }) {
   initialize(db)
   const key = `fb_${randomBytes(32).toString('base64url')}`
   const expires = life && now() + life
+  await forgetEnded(db)
   return write(db, () => {
-    forgetEnded(db)
     db.prepare("DELETE FROM remote_access WHERE name=? AND type='key' AND expires<=?").run(name ?? '', now())
     check(!name || !db.prepare('SELECT 1 FROM remote_access WHERE name=?').get(name), 'name_taken',
       `${name} is already in use. Give another name, or end the old one first: freebubbles remote remove ${name}`)
