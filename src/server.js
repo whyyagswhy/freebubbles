@@ -7,7 +7,7 @@ import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import pkg from '../package.json' with { type: 'json' }
 import { check, directory } from './data.js'
-import { keyAccess } from './grants.js'
+import { findAccess, keySecret, markUsed } from './grants.js'
 import { createServer, Session } from './mcp.js'
 import { challenge, mountOAuth } from './oauth.js'
 import { listenPort } from './tunnel.js'
@@ -58,7 +58,7 @@ function rateLimit(limit) {
   let total
   let callers
   return (req, res, next) => {
-    const now = Date.now()
+    const now = performance.now()
     if (now >= reset) {
       reset = now + 60000
       total = 0
@@ -134,7 +134,7 @@ function serveMcp(app, provider, authorize, { maxWait, denied, limit = (req, res
     limit(req, res, next)
   }, transport(({ authInfo }) => createServer(session, { ...authInfo, maxWait })))
   app.use((err, req, res, next) => {
-    if (!res.headersSent) res.status(err.status === 413 ? 413 : 400).json({ error: 'request_failed' })
+    if (!res.headersSent) res.status(err.status ?? 500).json({ error: 'request_failed' })
     else res.end()
   })
   return app
@@ -157,11 +157,23 @@ export function remoteApplication(provider, { origin, via }) {
   app.use((req, res, next) => req.path === '/mcp' ? next() : signIn(req, res, next))
   app.use('/reg', register)
   const oauth = mountOAuth(app, provider, origin)
+  const { db } = provider
   return serveMcp(app, provider, async ({ key, bearer }) => {
-    const byKey = (key || bearer) && keyAccess(provider.db, key ?? bearer)
-    if (byKey) return { access: byKey }
-    const access = bearer && await oauth(bearer)
-    return access && { access, origin }
+    const byKey = findAccess(db, keySecret(key ?? bearer ?? ''))
+    const token = !byKey && bearer && await oauth(bearer)
+    const secret = token ? token.grant : keySecret(key ?? bearer ?? '')
+    const found = findAccess(db, secret)
+    if (!found) return
+    markUsed(db, found)
+    return {
+      access: () => token?.readOnly ? 'read' : findAccess(db, secret)?.access ?? 'read',
+      guard() {
+        const now = findAccess(db, secret)
+        check(now, 'access_ended', 'The owner ended this connection.')
+        check(!now.paused, 'paused', `This connection is paused. The owner turns it on again with: freebubbles remote resume ${now.name}`)
+      },
+      ...(token && { origin })
+    }
   }, {
     maxWait: 45, limit: calls,
     denied: (req, res) => refused(req, res, () =>

@@ -32,6 +32,7 @@ function formatStatus(command, result) {
     `${result.mode}${result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
     `Chats: ${result.chats}  Contacts: ${result.contacts}  Messages: ${result.messages}  Cursor: ${result.cursor}`
   ]
+  if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
   lines.push(...formatHistory(result), ...formatSms(result))
@@ -75,20 +76,31 @@ function formatClient(c) {
   return lines.join('\n')
 }
 
-const formatGrant = g => `${clean(g.id)}  ${clean(g.app)}  may ${g.access}  since ${g.created.slice(0, 10)}, last refresh ${g.last_refresh.slice(0, 10)}`
+const day = time => time.slice(0, 10)
+
+function formatConnection({ name, type, access, state, expires, last_used, only_at }) {
+  const until = !expires ? '' : state === 'expired' ? ` on ${day(expires)}` : type === 'app' ? `, ends if unused until ${day(expires)}` : `, expires ${day(expires)}`
+  return `  ${clean(name)}  (${type}, may ${access})  ${state}${until}, ${last_used ? `last used ${day(last_used)}` : 'never used'}${only_at ? `, only at ${clean(only_at)}` : ''}`
+}
 
 function formatRemote(result) {
-  const { remote, url, reachable, problem, warning, code, allows, key, access, claude, chatgpt, header_clients, connections, keys = [], next } = result
-  if (code) return [`Code: ${code}`, `Address: ${url}`, `May allow at most: ${allows}`, clean(next)].join('\n')
-  if (typeof key === 'string') return [`Key: ${key}`, ...(url ? [`Address: ${url}`] : []), ...(access ? [`May: ${access}`] : []), ...(next ? [clean(next)] : [])].join('\n')
-  return [
-    remote === 'on' ? `Remote is on${reachable ? ' and answers from the internet' : ''}: ${url}` : 'Remote is off.',
-    ...(problem ?? result.this_network ? [clean(problem ?? result.this_network)] : []), ...(warning ? [clean(warning)] : []),
-    ...(claude ? ['', `Claude: ${claude}`, '', `ChatGPT: ${chatgpt}`, '', clean(result.pairing), clean(header_clients), ...(result.cloudflare ? [clean(result.cloudflare)] : [])] : []),
-    ...(connections ? connections.map(formatGrant) : []), ...keys.map(k => `API key ${clean(k.name)}: may ${k.access}, made ${k.created.slice(0, 10)}`),
-    ...(next ? [clean(next)] : [])
-  ].join('\n')
+  const { remote, url, reachable, problem, warning, code, allows, key, name, access, state, expires, claude, chatgpt, cloudflare, connections, next } = result
+  const lines = []
+  if (remote) lines.push(remote === 'on' ? `Remote is on${reachable ? ' and answers from the internet' : ''}.` : 'Remote is off.')
+  if (key) lines.push(`Key: ${key}`, `Name: ${name}`, `May: ${access}`, ...(expires ? [`Expires: ${day(expires)}`] : []))
+  else if (state) lines.push(`${clean(name)}: ${state}`)
+  if (url) lines.push(`Address: ${url}`)
+  if (problem ?? result.this_network) lines.push(clean(problem ?? result.this_network))
+  if (code) lines.push(`Pairing code: ${code}  (one app, 10 minutes${allows === 'send' ? '' : `, may allow at most: ${allows}`})`)
+  if (warning) lines.push(clean(warning))
+  if (claude) lines.push('', `Claude: ${claude}`, '', `ChatGPT: ${chatgpt}`, '', ...(cloudflare ? [clean(cloudflare)] : []),
+    'The page that opens asks for the pairing code. For the next app, run freebubbles remote on again.')
+  if (connections) lines.push(...connections.map(formatConnection))
+  if (next) lines.push(clean(next))
+  return lines.join('\n')
 }
+
+export const inDemo = text => text.replaceAll('freebubbles remote', 'freebubbles --mode demo remote')
 
 export function formatOutput(command, result) {
   if (result.error) {
@@ -132,8 +144,6 @@ export function formatOutput(command, result) {
     case 'deny':
       return [`${clean(result.state)}${result.to ? `: ${clean(result.to)}` : ''}`, `request_id: ${clean(result.request_id)}`,
         ...(result.message ? [`message: ${clean(result.message)}`] : []), ...(result.next ? [clean(result.next)] : [])].join('\n')
-    case 'grants':
-      return result.grants.map(formatGrant).join('\n') || 'No connections.'
     case 'remote':
       return formatRemote(result)
     case 'access':
