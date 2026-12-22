@@ -73,6 +73,8 @@ function runtimeReady(dest) {
   }
 }
 
+export const engineReady = () => runtimeReady(installation()) && currentJar(join(installation(), 'daemon.jar'))
+
 export function sessionPath() {
   return configured() ? JSON.parse(readFileSync(config(), 'utf8')).state : join(homedir(), '.freebubbles', 'state')
 }
@@ -90,7 +92,7 @@ function validateState(path, { allowEmpty = false } = {}) {
   return state
 }
 
-export async function install(path, { allowEmpty = false } = {}) {
+export async function install(path, { allowEmpty = false, quiet = false } = {}) {
   const state = validateState(path, { allowEmpty })
   check(!configured() || sessionPath() === state, 'session_changed',
     'For another account, choose both a separate FREEBUBBLES_HOME and a different setup --state directory.')
@@ -101,14 +103,18 @@ export async function install(path, { allowEmpty = false } = {}) {
     check(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch), 'unsupported_platform',
       'The bundled engine requires Linux x64 or ARM64.')
     const script = fileURLToPath(new URL('../engine/build.sh', import.meta.url))
-    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', 2, 2] })
+    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', quiet ? 'ignore' : 2, quiet ? 'pipe' : 2] })
+    let log = ''
+    child.stderr?.on('data', data => { log = (log + data).slice(-2000) })
     const [code] = await once(child, 'close')
+    if (code !== 0 && log) console.error(log.trim())
     check(code === 0, 'build_failed', 'Engine installation failed. Check network access, available space, and the permissions on the engine directory. Then run freebubbles setup again.')
   }
   return state
 }
 
 export function saveSession(state) {
+  if (configured() && sessionPath() === state) return
   directory('openbubbles')
   const tmp = `${config()}.${process.pid}`
   writeFileSync(tmp, JSON.stringify({ state }), { flag: 'wx', mode: 0o600 })

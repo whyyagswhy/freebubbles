@@ -5,12 +5,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { isolate, liveFixture } from './support.js'
 
-function setup(platform, args, init = '', env = {}) {
+const setup = (platform, args, ...rest) => run(platform, ['setup', ...args], ...rest)
+
+function run(platform, args, init = '', env = {}) {
   return spawnSync(process.execPath, ['--input-type=module', '-e', `
     Object.defineProperty(process, 'platform', { value: '${platform}' })
     ${init}
     await import('./bin/freebubbles')
-  `, 'bin/freebubbles', 'setup', ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
+  `, 'bin/freebubbles', ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
 }
 
 const stubReader = `
@@ -23,19 +25,19 @@ const stubReader = `
   syncBuiltinESMExports()
 `
 
-test('Mac setup requires explicit hardware export and never offers a local sign-in', t => {
+test('Mac setup points to mac-code and never offers a local sign-in', t => {
   const home = isolate(t)
   const child = setup('darwin', ['--json'], stubReader)
   assert.equal(child.status, 0)
-  assert.match(JSON.parse(child.stdout).next, /freebubbles setup --hardware-only/)
+  assert.match(JSON.parse(child.stdout).next, /install\.sh \| bash -s -- mac-code/)
   assert.doesNotMatch(child.stderr, /isolated|normal/)
   assert.equal(existsSync(join(home, '.freebubbles')), false)
-  assert.equal(JSON.parse(setup('darwin', ['--json', '--hardware-only', '--contacts'], stubReader).stdout).error.code, 'usage')
+  assert.equal(JSON.parse(setup('darwin', ['--json', '--hardware-only']).stdout).error.code, 'usage')
 })
 
 test('Mac export isolates the Python interpreter', t => {
   isolate(t)
-  const child = setup('darwin', ['--hardware-only', '--json'], stubReader)
+  const child = run('darwin', ['mac-code', '--json'], stubReader)
   assert.equal(JSON.parse(child.stdout).error.code, 'hardware_failed')
   assert.match(child.stderr, /isolated/)
 })
@@ -57,12 +59,11 @@ function enroll(t, state, args = ['--no-history', '--no-contacts'], env = {}) {
   return setup('linux', args, init, { FAKE_ENROLL: state, ...env })
 }
 
-test('Linux setup points to the installed Mac command and retains the first events', t => {
+test('Linux setup shows the one Mac command and retains the first events', t => {
   const child = enroll(t, 'done')
   assert.equal(child.status, 0)
   assert.match(child.stdout, /"messages": 2/)
-  assert.match(child.stdout, /freebubbles setup --hardware-only/)
-  assert.doesNotMatch(child.stdout, /npx/)
+  assert.match(child.stdout, /npx -y freebubbles mac-code/)
 })
 
 test('a switch to SMS during setup explains the next step', t => {

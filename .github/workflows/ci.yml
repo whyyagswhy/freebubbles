@@ -30,6 +30,28 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+      - name: Run the Mac step without Node, never printing its output
+        if: matrix.os == 'macos-latest'
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export HOME="$RUNNER_TEMP/mac-home" TMPDIR="$RUNNER_TEMP/mac-tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          mkdir "$HOME" "$TMPDIR"
+          status=0
+          bash -s -- mac-code --branch "$REF" < install.sh > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err" || status=$?
+          test -z "$(ls -A "$HOME" "$TMPDIR" | grep -v ':$' | grep .)"
+          grep -q 'temporary Node.js' "$RUNNER_TEMP/err"
+          if [ "$status" = 0 ]; then
+            test "$(wc -l < "$RUNNER_TEMP/out" | tr -d ' ')" = 1
+            grep -qE '^T0FC[A-Za-z0-9+/=]+$' "$RUNNER_TEMP/out"
+            if grep -qFf "$RUNNER_TEMP/out" "$RUNNER_TEMP/err"; then exit 1; fi
+            echo 'A code was printed on stdout only.'
+          else
+            test ! -s "$RUNNER_TEMP/out"
+            grep -q '^hardware_failed: ' "$RUNNER_TEMP/err"
+            echo 'This virtual Mac has no usable hardware values. Everything else ran.'
+          fi
+          rm -f "$RUNNER_TEMP/out" "$RUNNER_TEMP/err"
       - name: Install the packed CLI
         if: matrix.os == 'ubuntu-latest'
         run: |

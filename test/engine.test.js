@@ -180,7 +180,7 @@ test('setup enables live CLI reads, deduplicates replay and keeps archives separ
   const home = fixture(t)
   assert.equal(cli('status').mode, 'offline')
   assert.equal(cli('setup', '--history', '--no-history').error.code, 'usage')
-  if (process.platform !== 'darwin') assert.equal(cli('setup', '--hardware-only').error.code, 'unsupported_platform')
+  if (process.platform !== 'darwin') assert.equal(cli('mac-code').error.code, 'unsupported_platform')
   process.env.FAKE_EMPTY = '1'
   assert.equal(cli('setup', '--history', '--no-contacts').connected, true)
   assert.equal(cli('setup', '--history', '--no-contacts').imported_messages, 0)
