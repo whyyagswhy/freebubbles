@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt } from 'node:crypto'
 import { errors } from 'oidc-provider'
 import { check, retryBusy, transaction } from './data.js'
+import { clockIsWrong } from './tunnel.js'
 
 export const levels = ['read', 'ask', 'send']
 export const idleLife = 90 * 24 * 3600
@@ -57,6 +58,13 @@ export function providerStorage(db, origin) {
       return row && JSON.parse(row.payload)
     }
 
+    async function checkClock(id) {
+      const row = db.prepare(`SELECT expires, json_extract(payload,'$.iat') issued FROM oauth_records
+        WHERE context=? AND model=? AND id=? AND json_extract(payload,'$.consumed') IS NULL`).get(origin, model, id)
+      const odd = row && (row.expires <= now() || row.issued > now() + 3600)
+      if (odd && await clockIsWrong()) throw new Error('The clock of this machine is wrong.')
+    }
+
     const mark = (field, id) => db.prepare(`UPDATE oauth_records SET payload=json_set(payload,'$.${field}',coalesce(json_extract(payload,'$.${field}'),?))
       WHERE context=? AND model=? AND id=? AND expires>? AND json_extract(payload,'$.consumed') IS NULL`)
       .run(now(), origin, model, id, now()).changes
@@ -64,7 +72,8 @@ export function providerStorage(db, origin) {
     return {
       upsert: (id, payload, expiresIn) => write(db, () => {
         const expires = model === 'Client' ? now() + idleLife : payload.exp ?? now() + expiresIn
-        db.prepare('DELETE FROM oauth_records WHERE expires<=?').run(now())
+        db.prepare(`DELETE FROM oauth_records WHERE expires<=? AND model<>'Grant'
+          AND (model<>'RefreshToken' OR json_extract(payload,'$.consumed') IS NOT NULL)`).run(now())
         db.prepare(`INSERT INTO oauth_records (context,model,id,payload,expires,uid,grant_id) VALUES (?,?,?,?,?,?,?)
           ON CONFLICT(context,model,id) DO UPDATE SET payload=excluded.payload,
           expires=excluded.expires,uid=excluded.uid,grant_id=excluded.grant_id`)
@@ -82,7 +91,10 @@ export function providerStorage(db, origin) {
             WHERE context=? AND model='Grant' AND id=?`).run(expires, expires, origin, payload.grantId)
         }
       }),
-      find: async id => find('id', id),
+      find: async id => {
+        if (model === 'RefreshToken') await checkClock(id)
+        return find('id', id)
+      },
       findByUid: async uid => find('uid', uid),
       consume: id => write(db, () => {
         const used = mark(model === 'RefreshToken' ? 'used' : 'consumed', id)
