@@ -265,22 +265,22 @@ async function main() {
     return print(imports.get(command)(db, rest[0]))
   }
   if (['approve', 'deny'].includes(command)) {
-    expect(rest.length ? 1 : 0)
+    expect(command === 'approve' && !rest.length ? 0 : 1)
     check(provider.writable, 'demo_required', 'Use demo or live mode for this command.')
     const items = rest.length ? [provider.proposal(rest[0])] : provider.waiting()
     check(items.every(item => item.state === 'pending'), 'not_pending', 'Request expired or already reviewed.')
     await requireOwner()
     if (!items.length) return console.log('Nothing is waiting for you.')
+    let connecting
     let left = 0
     for (const item of items) {
-      const yes = await askYes(await question(provider, item))
+      const yes = command === 'deny' ? false : await askYes(await question(provider, item))
       if (yes === undefined) {
         left++
         continue
       }
-      const accept = yes && command === 'approve'
-      if (accept) await connect()
-      await provider.decide(item, accept)
+      if (yes) await (connecting ??= connect())
+      await provider.decide(item, yes)
       print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, { local: true }))
     }
     return check(!left, 'cancelled', 'Nothing was sent. It still waits for your answer.')
