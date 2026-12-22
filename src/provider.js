@@ -1003,7 +1003,7 @@ export class OpenBubbles extends Reviewed {
   async saveAttachment({ out, ...ref }) {
     const chosen = out && destination(out)
     return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
-      const path = chosen ?? destination(freeName(file.name))
+      const path = chosen ?? destination(out ?? freeName(file.name), file.name)
       place(temp, path)
       return { ...file, path, jpeg: await jpegBeside(file, path, `${temp}.jpg`), ...(video && await this.saveVideo(video, path, `${temp}.mov`)) }
     })

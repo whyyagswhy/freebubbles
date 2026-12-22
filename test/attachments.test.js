@@ -82,7 +82,19 @@ test('download refuses traversal, overwrites, unsafe folders, unknown, retracted
   delete process.env.FAKE_FAILURE
   refuse('unsafe_path', 2, `${home}/a/../escape.png`)
   refuse('unsafe_path', 2, '../escape.png')
-  refuse('invalid_path', 2, home + '/')
+  refuse('invalid_path', 2, join(home, 'missing') + '/')
+})
+
+test('download into an existing folder keeps the name of the file and never replaces one', t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  assert.equal(save(2, folder).path, join(folder, 'map.png'))
+  assert.equal(save(2, folder + '/').path, join(folder, 'map-2.png'))
+  mkdirSync(join(home, '.hidden'))
+  assert.equal(save(2, join(home, '.hidden')).error.code, 'unsafe_path')
+  assert.equal(save(2, join(home, 'openbubbles')).error.code, 'private_file')
+  assert.deepEqual(readdirSync(folder), ['map-2.png', 'map.png'])
 })
 
 test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {
@@ -113,6 +125,8 @@ test('files never travel over HTTP, and local saves stay inside the downloads fo
   symlinkSync(outside, join(home, 'downloads/link'))
   await assert.rejects(save('link/map.png'), { code: 'unsafe_path' })
   await assert.rejects(save('link/new/map.png'), { code: 'unsafe_path' })
+  await assert.rejects(save('link'), { code: 'unsafe_path' })
+  assert.equal((await save('nested')).path, join(realpathSync(home), 'downloads/nested/map-2.png'))
   assert.deepEqual(readdirSync(outside), [])
   assert.equal((await save('..photos/map.png')).path, join(realpathSync(home), 'downloads/..photos/map.png'))
 })

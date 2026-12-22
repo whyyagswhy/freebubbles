@@ -17,6 +17,7 @@ test('commands from v0.5.2 still work', t => {
   assert.equal(demo('request', '--request-id', 'old-send-1').state, 'needs_approval')
   assert.equal(demo('reply', '--chat', 'picnic', '--target', 'm1', '--text', 'yes').state, 'needs_approval')
   assert.equal(demo('tapback', '--chat', 'picnic', '--target', 'm1', '--reaction', 'love').state, 'needs_approval')
+  assert.equal(demo('reply', '--chat', 'picnic', '--text', 'yes').error.code, 'invalid_input')
   assert.match(cli('tunnel').error.message, /freebubbles remote on/)
   assert.match(cli('nonsense').error.message, /Unknown command: nonsense/)
 })

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import test from 'node:test'
+import { saveAccess } from '../src/access.js'
 import { openProvider } from '../src/provider.js'
 import { cli, connect, isolate, owner, service, stored } from './support.js'
 
@@ -31,6 +32,10 @@ test('MCP discovery, local permissions and exact one-use approval in a different
   const writer = readFileSync(join(home, 'demo', 'write.token'), 'utf8')
   const { client, call } = await connect(t, resource, writer)
   assert.equal((await call('get_status')).result.access, 'ask')
+  saveAccess('demo', 'read')
+  assert.equal((await call('get_status')).result.access, 'read')
+  assert.equal((await call('send_message', { to: 'picnic', text: 'No' })).result.error.code, 'insufficient_scope')
+  saveAccess('demo', 'ask')
   const tools = (await client.listTools()).tools
   const names = tools.map(tool => tool.name)
   assert.equal(new Set(names).size, 13)

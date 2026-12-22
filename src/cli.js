@@ -58,7 +58,9 @@ async function question(provider, { action }) {
   const target = kind !== 'read' && (action.reply_to ?? action.target)
   const quoted = target && JSON.stringify(provider.message({ chat, target }).text ?? '')
   const name = people.title(destination)
-  const members = destination.members.map(member => destination.members.length > 1 ? people.name(member) : bare(member)).join(', ')
+  const shared = name => [...people.names.values()].filter(other => other === name).length > 1
+  const person = member => shared(people.name(member)) ? `${people.name(member)} ${bare(member)}` : people.name(member)
+  const members = destination.members.map(member => destination.members.length > 1 ? person(member) : bare(member)).join(', ')
   const who = name === members ? name : `${name} (${members})`
   const label = reaction === 'emoji' ? emoji : reaction
   const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => JSON.stringify(file.name))].join(' and ')
@@ -217,8 +219,9 @@ async function main() {
       if (command === 'status' && provider.writable) result.remote = await (await import('./remote.js')).remoteHealth(provider)
       if (result.state !== 'needs_approval' || json || !process.stdin.isTTY || !process.stdout.isTTY) return print(result)
       const item = provider.proposal(result.request_id)
-      check(await askYes(`Only the owner may answer. ${await question(provider, item)}`), 'cancelled', 'Nothing was sent.')
-      await provider.decide(item, true)
+      const yes = await askYes(`Only the owner may answer. ${await question(provider, item)}`)
+      check(yes !== undefined, 'cancelled', 'Nothing was sent. It still waits for your answer.')
+      await provider.decide(item, yes)
       return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, settings()))
     }
     process.stdout.on('error', error => {

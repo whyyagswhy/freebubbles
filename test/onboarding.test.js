@@ -213,4 +213,14 @@ esac
   rmSync(join(home, '.freebubbles/state/activation-code'), { force: true })
   assert.notEqual(drive(home, [[paste[0], '']], 'setup').status, 0)
   assert.equal(existsSync(join(home, 'started')), true, 'an owner who gives up leaves the service as it was')
+
+  const unit = join(home, 'config/systemd/user/freebubbles.service')
+  const calls = () => [readFileSync(unit, 'utf8'), readFileSync(join(home, 'restarts'), 'utf8')]
+  const before = calls()
+  process.env.FREEBUBBLES_HOME = join(home, 'second')
+  writeFileSync(join(home, 'steps'), JSON.stringify(['done']))
+  const second = drive(home, [ask(''), paste, ...login], 'setup')
+  assert.equal(second.status, 0, second.stdout)
+  assert.match(second.stdout, /receives for another store, so it was left alone/)
+  assert.deepEqual(calls(), before)
 })

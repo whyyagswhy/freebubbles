@@ -48,14 +48,23 @@ export function freeName(name, root = directory('downloads')) {
   }
 }
 
-export function destination(out) {
+const isFolder = path => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export function destination(out, name) {
   check(typeof out === 'string' && out.length > 0 && out.length <= 1024 && !out.includes('\0') && !out.includes('\\'),
     'invalid_path', 'Use a file path up to 1024 characters.')
   check(!out.split('/').includes('..'), 'unsafe_path', 'Paths cannot contain "..".')
-  check(!out.endsWith('/') && !['.', '..'].includes(basename(out)), 'invalid_path', 'Name the file to create.')
   const absolute = isAbsolute(out)
   const root = realpathSync(directory('downloads'))
   const path = absolute ? out : join(root, out)
+  if (isFolder(path)) return name && destination(`${out.replace(/\/+$/, '')}/${freeName(name, path)}`)
+  check(!out.endsWith('/') && !['.', '..'].includes(basename(out)), 'invalid_path', 'Name the file to create.')
   const parent = dirname(path)
   if (!absolute) {
     let existing = parent

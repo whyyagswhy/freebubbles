@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { homedir, release, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { check } from './data.js'
+import { check, dataPath } from './data.js'
 import { configured } from './engine.js'
 
 const kernel = release()
@@ -108,6 +108,14 @@ function receiverInvocation() {
   return systemctl('show', service, '--property=InvocationID', '--value')
 }
 
+const environmentOf = (unit, name) => {
+  const setting = unit.match(new RegExp(`^Environment=("${name}=.*")$`, 'm'))?.[1]
+  return setting && JSON.parse(setting).slice(name.length + 1).replaceAll('%%', '%')
+}
+
+const receiverStore = () => environmentOf(readFileSync(join(units, service), 'utf8'), 'FREEBUBBLES_HOME') ??
+  join(home, '.local/share/freebubbles')
+
 function installReceiver(present) {
   check(configured(), 'no_live_provider', 'Run freebubbles setup first.')
   const previous = present ? readFileSync(join(units, service), 'utf8') : null
@@ -197,6 +205,7 @@ export function manageService(action) {
   const installed = owned(service)
   return {
     installed,
+    ...(installed && receiverStore() !== resolve(dataPath('.')) && { other_store: true }),
     active: installed && receiverActive(),
     linger: lingers(),
     auto_update: owned(timer) && systemctl('show', timer, '--property=ActiveState', '--value') === 'active'
@@ -214,9 +223,7 @@ export function update(options) {
   check(managed || linux, 'unsupported_platform', 'Update the CLI with your package manager. The engine runs on Linux.')
   const restart = linux && owned(service)
   const unit = restart ? readFileSync(join(units, service), 'utf8') : undefined
-  const setting = unit?.match(/^Environment=("FREEBUBBLES_ENGINE=.*")$/m)?.[1]
-  const custom = setting ? JSON.parse(setting).slice('FREEBUBBLES_ENGINE='.length).replaceAll('%%', '%') :
-    process.env.FREEBUBBLES_ENGINE
+  const custom = (unit && environmentOf(unit, 'FREEBUBBLES_ENGINE')) || process.env.FREEBUBBLES_ENGINE
   const dest = resolve(custom || join(home, '.freebubbles/engine'))
   const engine = linux && Boolean(statSync(join(dest, 'OpenBubbles/.archive-sha256'), { throwIfNoEntry: false })?.isFile())
   const args = managed

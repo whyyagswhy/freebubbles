@@ -10,7 +10,7 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
   send TO TEXT [--reply-to ID] [--file PATH] [--sms]   "Ann, Bo" is a group
   react ID love|like|dislike|laugh|emphasize|question|EMOJI [--remove]
   mark-read CHAT | typing CHAT [--stop]
-  download ID [--out PATH]           Save a file from a message
+  download ID [--out PATH]           Save a file from a message, to a file name or folder
   request ID                         Was a send approved, did it go out
 
 Owner, in a terminal:
