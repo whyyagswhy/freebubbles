@@ -8,7 +8,7 @@ An agent on the same machine does not need this. Use `freebubbles connect` there
 freebubbles remote on
 ```
 
-This gives your Linux machine a free public HTTPS address through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel). Install Tailscale and sign in on this machine first. The command prints the address, a pairing code and the clicks for Claude and ChatGPT.
+This gives your Linux machine a free public HTTPS address through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel). Install Tailscale and sign in on this machine first. The command prints the address, a pairing code, a link for Claude and the clicks for ChatGPT.
 
 Other addresses:
 
@@ -20,8 +20,8 @@ It comes back by itself after a restart of the machine. If it would stop when yo
 
 ## Add it to Claude
 
-1. In claude.ai or the Claude app, open **Customize**, **Connectors**, **Add**, **Add custom connector**.
-2. Paste the address and choose **Continue**. Keep OAuth. Choose **Add**, then **Connect**.
+1. Open the Claude link that `freebubbles remote on` prints. The address is already filled in.
+2. Choose **Continue**, **Add**, then **Connect**.
 3. Type the pairing code and choose what Claude may do: read, ask or send.
 
 Claude Duet uses the same connector. The Free plan allows one custom connector and has no Duet. On Team and Enterprise, an owner first adds it under **Organization settings**, **Connectors**, **Add**, **Custom**, **Web**. Then each person chooses **Connect**.
