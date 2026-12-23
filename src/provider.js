@@ -464,7 +464,7 @@ function saveChat(db, { group_id, own, ...chat }, { time, echo }) {
   append(db, { chats: [chat], messages: [] })
   db.prepare(`INSERT INTO routes VALUES (?,?,?,?) ON CONFLICT(chat) DO UPDATE SET
     group_id=coalesce(min(excluded.group_id, group_id), excluded.group_id, group_id),
-    own=iif(excluded.group_id > group_id, own, coalesce(excluded.own, own)), seen=excluded.seen`).run(chat.id, group_id ?? null, own ?? null, at)
+    own=coalesce(iif(excluded.group_id > group_id, NULL, excluded.own), iif(seen IS NULL, NULL, own)), seen=excluded.seen`).run(chat.id, group_id ?? null, own ?? null, at)
 }
 
 // Whether the joins and leaves after `since` contradict this list of people. The owner counts as `me`.
@@ -1031,17 +1031,21 @@ export class OpenBubbles extends Reviewed {
     return this.db.prepare('SELECT group_id, own, seen FROM routes WHERE chat=?').get(chat)
   }
 
-  ownAddress(chat) {
-    const own = this.route(chat)?.own
-    return this.handles.includes(own) ? own : this.numbers[0] ?? this.handles[0]
+  // Without a live message the route comes from iCloud, whose last used address is often out of date.
+  liveAddress(chat) {
+    const route = this.route(chat)
+    return route?.seen ? route.own : null
   }
 
-  // The sending address, if the chat exists and uses another one or none that we know.
+  ownAddress(chat) {
+    return [this.liveAddress(chat), ...this.numbers, this.route(chat)?.own, ...this.handles].find(own => this.handles.includes(own))
+  }
+
+  // The sending address, if no live message shows that the chat uses it.
   unusualSender({ kind, destination, sender, service }) {
     const chat = chatOf(kind, destination)
-    const usual = service === 'sms' ? this.chatNumber(chat) : this.route(chat)?.own
-    const known = this.db.prepare('SELECT 1 FROM chats WHERE id=?').get(chat)
-    return known && sender !== usual && !destination.members.includes(sender) ? sender : null
+    const usual = service === 'sms' ? this.chatNumber(chat) : this.liveAddress(chat)
+    return sender !== usual && !destination.members.includes(sender) ? sender : null
   }
 
   get numbers() { return this.handles.filter(handle => handle.startsWith('tel:')) }
