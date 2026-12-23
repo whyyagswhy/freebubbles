@@ -47,7 +47,7 @@ export function saveHistory(choice) {
 // Imports old messages, and then what Apple did not deliver live, such as messages sent while this machine was off.
 export async function followHistory(provider) {
   const wait = ms => sleep(ms, undefined, { ref: false })
-  for (let pause = 60000; !provider.ended;) {
+  for (let pause = 60000, retry = pause; !provider.ended;) {
     try {
       await provider.online()
     } catch {
@@ -66,8 +66,10 @@ export async function followHistory(provider) {
     } catch (error) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
     }
-    await (synced ? Promise.race([wait(pause), engine.closed.promise]) : wait(pause))
-    pause = synced && engine.failure ? 60000 : Math.min(pause * 2, 3600000)
+    if (synced) await Promise.race([wait(pause), engine.closed.promise])
+    else await wait(retry)
+    pause = !synced || engine.failure ? 60000 : Math.min(pause * 2, 3600000)
+    retry = synced ? 60000 : Math.min(retry * 2, 3600000)
   }
 }
 

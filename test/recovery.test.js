@@ -537,10 +537,17 @@ test('an update from iCloud brings only what is new, also when it comes in piece
   assert.equal(asked(), 'history-messages 5')
   assert.deepEqual(ids(), ['old', 'photo', 'lost'])
   assert.equal(provider.db.prepare("SELECT name FROM attachments WHERE message='photo'").get().name, 'a.jpeg')
+  assert.equal(JSON.parse(provider.db.prepare("SELECT files FROM messages WHERE id='photo'").get().files)[0].name, 'a.jpeg')
 
   await provider.syncHistory()
   assert.equal(asked(), 'history-messages ', 'an import that the owner asks for reads everything')
   assert.deepEqual(ids(), ['older', 'older again', 'old', 'photo', 'lost'])
+
+  provider.db.exec('DELETE FROM attachments; DELETE FROM messages')
+  await provider.syncHistory({ since: new Date().toISOString() })
+  cloud(home, [ann, bo], [...all, inCloud('late upload', 80)])
+  await provider.syncHistory({ changes: true })
+  assert.deepEqual(ids(), [], 'the date limit holds also when nothing was newer')
 })
 
 test('after a reconnect the receiver gets the messages that never arrived live', { timeout: 40000 }, async t => {
