@@ -5,7 +5,6 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldTurn, setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -53,7 +52,7 @@ export function problem(code, reason) {
   return error
 }
 
-const unlockStep = 'Messages already on this machine can be read and searched. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import. An agent cannot type the device passcode.'
+const unlockStep = 'Messages already on this machine can be read and searched. Some from while it was offline can be missing. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import. An agent cannot type the device passcode.'
 
 export function keychainFields({ available, joined, reason, via } = {}) {
   if (joined) return { keychain: 'joined', history: 'unlocked' }
@@ -158,6 +157,17 @@ function receiverSocket() {
   check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077),
     'unsafe_directory', 'The receiver needs a private runtime directory owned by you.')
   return join(dir, name)
+}
+
+// JSON may contain U+2028 and U+2029 as they are. Node's readline would end a line there.
+export async function* linesOf(input) {
+  let rest = ''
+  for await (const chunk of input.setEncoding('utf8')) {
+    if (!chunk.includes('\n')) { rest += chunk; continue }
+    const lines = (rest + chunk).split('\n')
+    rest = lines.pop()
+    yield* lines
+  }
 }
 
 function openBacklog() {
@@ -296,7 +306,7 @@ export class Engine {
     const child = spawn(java, [
       '-Xms8m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1',
       '-XX:PerfDataSamplingInterval=5000', '-XX:+UnlockDiagnosticVMOptions', '-XX:AsyncDeflationInterval=5000',
-      '-Xlog:cds=off',
+      '-Xlog:cds=off', '-Dstdout.encoding=UTF-8',
       `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock
     ], { stdio: ['pipe', 'pipe', 'ignore'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
@@ -308,9 +318,8 @@ export class Engine {
     this.output = output
     output.on('error', () => this.close())
     input.on('error', () => this.close())
-    const lines = createInterface({ input })
     try {
-      for await (const line of lines) {
+      for await (const line of linesOf(input)) {
         if (this.failure) return
         let frame
         try {
@@ -439,9 +448,7 @@ export class Engine {
       this.peers.add(peer)
       peer.on('close', () => this.peers.delete(peer))
       peer.on('error', () => peer.destroy())
-      const lines = createInterface({ input: peer })
-      lines.on('error', () => peer.destroy())
-      lines.on('line', async line => {
+      const answer = async line => {
         let id
         try {
           const request = JSON.parse(line)
@@ -458,7 +465,9 @@ export class Engine {
         } catch (err) {
           peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error', reason: err.reason }) + '\n')
         }
-      })
+      }
+      const read = async () => { for await (const line of linesOf(peer)) answer(line) }
+      read().catch(() => peer.destroy())
     })
     this.server.listen(this.socket)
     await once(this.server, 'listening')

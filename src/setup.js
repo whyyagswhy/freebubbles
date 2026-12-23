@@ -44,16 +44,32 @@ export function saveHistory(choice) {
   writeFileSync(historyPath(), choice + '\n', { mode: 0o600 })
 }
 
-export async function importWanted(provider) {
-  for (let pause = 60000; oldMessages() === 'wanted'; pause = Math.min(pause * 2, 3600000)) {
+// Imports old messages, and then what Apple did not deliver live, such as messages sent while this machine was off.
+export async function followHistory(provider) {
+  const wait = ms => sleep(ms, undefined, { ref: false })
+  for (let pause = 60000, retry = pause; !provider.ended;) {
     try {
       await provider.online()
-      await provider.syncHistory()
-      return saveHistory('imported')
-    } catch (error) {
-      if (error.code === 'history_empty') return saveHistory('empty')
+    } catch {
+      await wait(pause = 60000)
+      continue
     }
-    await sleep(pause, undefined, { ref: false })
+    const { engine } = provider
+    const choice = oldMessages()
+    let synced = false
+    try {
+      if (['wanted', 'imported'].includes(choice)) {
+        await provider.syncHistory({ changes: choice === 'imported' })
+        synced = true
+        if (choice === 'wanted') saveHistory('imported')
+      }
+    } catch (error) {
+      if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
+    }
+    if (synced) await Promise.race([wait(pause), engine.closed.promise])
+    else await wait(retry)
+    pause = !synced || engine.failure ? 60000 : Math.min(pause * 2, 3600000)
+    retry = synced ? 60000 : Math.min(retry * 2, 3600000)
   }
 }
 
@@ -93,7 +109,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
     skipped: { history: 'skipped' },
     empty: { history: 'empty', history_next: `iCloud has no messages. Turn on Messages in iCloud on the iPhone, then run ${run} history import.` }
   }[choice] ?? { history_next: `To add older messages from iCloud, run ${run} history import.` } :
-    history === 'locked' && choice === 'skipped' ? { history: 'skipped', history_next: `To add old messages later, the owner runs ${run} history unlock.` } : {}
+    history === 'locked' && choice === 'skipped' ? { history: 'skipped', history_next: `Messages from while this machine was offline can be missing. To add them and old messages, the owner runs ${run} history unlock.` } : {}
 
   const service = receiver()
   if (!service.unavailable && !service.active) return { ...old, next: `Run ${run} setup --json. It starts the background service.` }
@@ -101,7 +117,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
     return { ...old, next: `${service.other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'}. Keep this running to receive messages: nohup ${run} wait --follow --json >/dev/null 2>&1 &` }
   }
   if (keychain === 'needs_unlock' && choice === 'wanted') {
-    return { ...old, history_next: undefined, ...send(`Old messages are still locked. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
+    return { ...old, history_next: undefined, ...send(`Old messages are still locked, and messages from while this machine is offline can be missing. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
   }
   if (service.linger === false) {
     return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, someone who may use sudo runs there:\n   sudo loginctl enable-linger ${username}`) }

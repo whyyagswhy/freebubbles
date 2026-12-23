@@ -135,5 +135,6 @@ internal suspend fun historyPage(
     }
     val more = state != 3
     if (more) check(next.isNotEmpty() && !next.contentEquals(token))
-    return mapOf("items" to items, "next" to if (more) Base64.getEncoder().encodeToString(next) else JSONObject.NULL)
+    val latest = if (next.isEmpty()) JSONObject.NULL else Base64.getEncoder().encodeToString(next)
+    return mapOf("items" to items, "next" to if (more) latest else JSONObject.NULL, "token" to latest)
 }
