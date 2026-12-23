@@ -1,8 +1,8 @@
 class Freebubbles < Formula
   desc "Send and receive iMessages on Linux after a one-time Mac step"
   homepage "https://github.com/whyyagswhy/freebubbles"
-  url "https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.2/freebubbles-0.5.2.tar.gz"
-  sha256 "b030c582adb1448e551885b24d1cbe8eec683dd9627c4ccb02da0e9d1b070b0c"
+  url "https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.0/freebubbles-0.6.0.tar.gz"
+  sha256 "b5ae71244387b085342b54f59e9294bf4c327cf0d3ee9e56db52f54b2f5c5727"
   license "MIT"
 
   depends_on "node"
