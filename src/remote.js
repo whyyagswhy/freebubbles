@@ -85,7 +85,7 @@ export function followRemote(provider) {
 const url = origin => `${origin}/mcp`
 
 const clicks = origin => ({
-  claude: `claude.ai or the Claude app: Customize > Connectors > Add > Add custom connector. Paste ${url(origin)}, then Continue. Keep OAuth. Add, then Connect. Claude Duet uses the same connector.`,
+  claude: `Open the link, choose Continue, Add, then Connect, and type the code. Claude Duet uses the same connector. https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=freebubbles&connectorUrl=${encodeURIComponent(url(origin))}`,
   chatgpt: `chatgpt.com/plugins: Add > Add custom MCP server. Name it freebubbles. Paste ${url(origin)}. Choose OAuth. Tick "I understand and want to continue", then Create as a plugin. In a new chat, type @ and pick it.`
 })
 
