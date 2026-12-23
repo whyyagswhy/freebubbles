@@ -557,3 +557,27 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   provider.engine.child.kill('SIGKILL')
   await until(() => has(provider, 'missed'))
 })
+
+test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {
+  const home = box(t)
+  const text = 'one\u2028two\u2029three\u0085four\r\nfive caf\u00e9 \u65e5\u672c \ud83c\udf89'
+  cloud(home, [ann, bo], [inCloud('from iCloud', 5, { text })])
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([{ ...frame('live'), parts: [{ type: 'text', idx: 0, text }] }]))
+  const owner = open(t)
+  await owner.connect()
+  await owner.engine.share(owner.handles)
+  const peer = open(t)
+  await peer.connect()
+  assert.equal(peer.engine.child, undefined)
+  const stored = id => owner.db.prepare('SELECT text FROM messages WHERE id=?').get(id)?.text
+  assert.equal(stored('live'), text)
+  await peer.syncHistory()
+  assert.equal(stored('from iCloud'), text)
+  for (const provider of [peer, owner]) {
+    const sent = await act({ provider, people: new People(provider.db, provider.handles), level: () => 'send' }, 'send', { to: friend, text, request_id: crypto.randomUUID() })
+    assert.equal(sent.state, 'sent')
+    assert.equal(pushes().at(-1).parts[0].text, text)
+    assert.equal(stored(sent.message ?? pushes().at(-1).uuid), text)
+  }
+  assert.equal(pushes().length, 2)
+})

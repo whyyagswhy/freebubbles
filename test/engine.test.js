@@ -6,11 +6,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { createConnection, createServer } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import test from 'node:test'
 import { processLock } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
-import { Engine } from '../src/engine.js'
+import { Engine, linesOf } from '../src/engine.js'
 import { cli, connect, liveFixture as fixture, stored } from './support.js'
 
 const chat = 'mailto:friend@example.invalid'
@@ -441,4 +441,13 @@ test('live MCP reads the shared local store and cannot approve proposals', { tim
   assert.deepEqual([actionOf('mcp-direct').kind, actionOf('mcp-direct').destination.members], ['direct', ['mailto:new@example.invalid']])
   assert.equal((await writer.call('approve')).result.error.code, 'unknown_tool')
   assert.equal(cli('status').messages, 1)
+})
+
+test('a line ends only at a newline, wherever the chunks are cut', async () => {
+  const lines = ['{"text":"a\u2028b\u2029c \ud83c\udf89 \u00e9"}', '', '{"id":1}']
+  const bytes = Buffer.from(lines.join('\n') + '\n')
+  for (const size of [1, 3, bytes.length]) {
+    const chunks = Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => bytes.subarray(i * size, (i + 1) * size))
+    assert.deepEqual(await Array.fromAsync(linesOf(Readable.from(chunks, { objectMode: false }))), lines)
+  }
 })

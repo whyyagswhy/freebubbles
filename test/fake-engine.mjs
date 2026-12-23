@@ -2,12 +2,21 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
 if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
 const relays = () => handles.filter(handle => handle.startsWith('tel:') && process.env.FAKE_FAILURE !== 'no_sms_phone' && handle !== process.env.FAKE_MISSING)
-const emit = frame => console.log(JSON.stringify(frame))
+// Without this option, and without a UTF-8 locale, Java writes a question mark for every other character.
+const utf8 = process.argv.includes('-Dstdout.encoding=UTF-8')
+const emit = frame => console.log(utf8 ? JSON.stringify(frame) : JSON.stringify(frame).replace(/[^\0-\x7f]/gu, '?'))
+async function* requestLines() {
+  let rest = ''
+  for await (const chunk of process.stdin.setEncoding('utf8')) {
+    const lines = (rest + chunk).split('\n')
+    rest = lines.pop()
+    yield* lines
+  }
+}
 const message = {
   event: 'message', id: 'first', sender: 'mailto:friend@example.invalid',
   members: ['mailto:friend@example.invalid'], service: 'imessage', isGroup: false,
@@ -58,7 +67,7 @@ const uploads = new Map()
 let joined = false
 
 const icloud = () => JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8'))
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of requestLines()) {
   const { id, ...request } = JSON.parse(line)
   const { method, event, token } = request
   if (FAKE_REQUESTS) appendFileSync(FAKE_REQUESTS, JSON.stringify(request) + '\n')
