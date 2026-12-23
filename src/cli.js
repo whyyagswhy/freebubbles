@@ -142,8 +142,8 @@ async function main() {
       return messages.map(message => messageView(message, people))
     }
     const running = runOnMessage(provider, { view, stop }).catch(() => {})
-    const { importWanted } = await import('./setup.js')
-    provider.repairContacts().catch(() => {}).then(() => importWanted(provider)).catch(() => {})
+    const { followHistory } = await import('./setup.js')
+    provider.repairContacts().catch(() => {}).then(() => followHistory(provider)).catch(() => {})
     return running
   }
   if (command === 'on-message') {

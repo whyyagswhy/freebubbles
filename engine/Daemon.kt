@@ -34,20 +34,32 @@ private object NoProgress : AttachmentProgressCallback {
     override fun onProgress(transferred: ULong, total: ULong) {}
 }
 
-private class Acknowledger(private val pipeline: EventPipeline) {
-    private val executor = Executors.newSingleThreadExecutor {
-        Thread(it, "pipeline-ack").apply { isDaemon = true }
+// Apple keeps a message for us, and sends only the oldest ones again, until we confirm that we have it.
+// So a confirmation goes out as soon as Node has stored the message, and never before that.
+internal class Acknowledger(private val journaled: (String) -> Unit) {
+    private val journal = worker("pipeline-ack")
+    private val apple = worker("apple-confirm")
+    private val receipts = ConcurrentHashMap<String, suspend () -> Unit>()
+
+    private fun worker(name: String) = Executors.newSingleThreadExecutor {
+        Thread(it, name).apply { isDaemon = true }
     }
+
+    fun expect(id: String, confirm: suspend () -> Unit) { receipts[id] = confirm }
 
     fun ack(id: String) {
         try {
-            executor.execute { try { pipeline.ack(id) } catch (_: Exception) {} }
+            journal.execute { try { journaled(id) } catch (_: Exception) {} }
+            val confirm = receipts.remove(id) ?: return
+            apple.execute { try { runBlocking { withTimeoutOrNull(20_000) { confirm() } } } catch (_: Exception) {} }
         } catch (_: RejectedExecutionException) {}
     }
 
     fun close() {
-        executor.shutdown()
-        executor.awaitTermination(5, TimeUnit.SECONDS)
+        journal.shutdown()
+        apple.shutdown()
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        for (worker in listOf(journal, apple)) worker.awaitTermination(end - System.nanoTime(), TimeUnit.NANOSECONDS)
     }
 }
 
@@ -86,6 +98,9 @@ private class Session(
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
             is PushEvent.Message -> {
+                event.v1.certifiedContext?.let { receipt ->
+                    acknowledger.expect(id) { certifyDelivery(handle, receipt, false) }
+                }
                 try {
                     val answer = event.v1.message is PushChatMessage.SmsConfirmSent && !event.v1.verificationFailed
                     val relay = if (answer) relays[event.v1.id] else null
@@ -398,7 +413,7 @@ private suspend fun serve(state: String) {
     doFirstTimeInit(state)
     setupSoftwareKeystore(state)
     val pipeline = EventPipeline(File(state, "journal").path)
-    val acknowledger = Acknowledger(pipeline)
+    val acknowledger = Acknowledger(pipeline::ack)
     var session: Session? = null
     var enrollment: Enrollment? = null
     val restored = try { restoreSession(state, pipeline) } catch (_: Throwable) { null }

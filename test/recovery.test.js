@@ -11,6 +11,7 @@ import { setOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
+import { followHistory, saveHistory } from '../src/setup.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -449,9 +450,9 @@ const inTeam = (id, minutes, members, data = {}) => ({ ...frame(id), sender: ann
   title: 'Team', time: minutesAgo(minutes), ack: `ack-${id}`, ...data })
 const inCloud = (id, minutes, data = {}) => ({ kind: 'message', id, chat: 'team-key', sender: ann, time: minutesAgo(minutes), text: id, ...data })
 
-function cloud(home, members, messages) {
+function cloud(home, members, messages, files = []) {
   process.env.FAKE_ICLOUD = join(home, 'icloud.json')
-  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: team, keys: ['team-key'], members, title: 'Team' }], messages }))
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: team, keys: ['team-key'], members, title: 'Team' }], messages, files }))
 }
 
 test('a group send goes to the people of the newest live message, and stops when only iCloud says who they are', { timeout: 40000 }, async t => {
@@ -506,4 +507,53 @@ test('dates that an earlier version stored in 1970 are repaired, and an import b
   assert.equal(new People(provider.db).last(friend), times().time)
   await provider.syncHistory()
   assert.equal(times().time, '2026-12-21T21:41:07.250Z')
+})
+
+test('an update from iCloud brings only what is new, also when it comes in pieces or fails first', { timeout: 40000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_LOG = join(home, 'requests')
+  const asked = () => lines(process.env.FAKE_LOG).filter(line => line.startsWith('history-messages')).at(-1)
+  const ids = () => provider.db.prepare('SELECT id FROM messages ORDER BY time').all().map(({ id }) => id)
+  const old = inCloud('old', 90)
+  cloud(home, [ann, bo], [inCloud('older', 100), old])
+  const provider = open(t)
+  await provider.connect()
+  provider.db.exec('DELETE FROM messages')
+  await provider.syncHistory({ since: old.time })
+  assert.deepEqual(ids(), ['old'])
+
+  const photo = inCloud('photo', 50, { files: [{ id: 'at_0_photo', part: 0 }] })
+  const all = [inCloud('older', 100), old, photo, inCloud('lost', 40, { chat: 'new-key' }), inCloud('older again', 100)]
+  cloud(home, [ann, bo])
+  await assert.rejects(provider.syncHistory({ changes: true }), { code: 'history_failed' })
+  cloud(home, [ann, bo], all)
+  await provider.syncHistory({ changes: true })
+  assert.equal(asked(), 'history-messages 2', 'a failed update does not start over')
+  assert.deepEqual(ids(), ['old', 'photo'], 'what the owner left out stays out')
+
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ messages: all, files: [{ record: 'record-1', id: 'at_0_photo', name: 'a.jpeg' }],
+    chats: [{ id: team, keys: ['team-key'], members: [ann, bo], title: 'Team' }, { id: 'group:new', keys: ['new-key'], members: [ann, cy], title: 'New' }] }))
+  await provider.syncHistory({ changes: true })
+  assert.equal(asked(), 'history-messages 5')
+  assert.deepEqual(ids(), ['old', 'photo', 'lost'])
+  assert.equal(provider.db.prepare("SELECT name FROM attachments WHERE message='photo'").get().name, 'a.jpeg')
+
+  await provider.syncHistory()
+  assert.equal(asked(), 'history-messages ', 'an import that the owner asks for reads everything')
+  assert.deepEqual(ids(), ['older', 'older again', 'old', 'photo', 'lost'])
+})
+
+test('after a reconnect the receiver gets the messages that never arrived live', { timeout: 40000 }, async t => {
+  const home = box(t)
+  cloud(home, [ann, bo], [inCloud('old', 90)])
+  const provider = open(t)
+  saveHistory('imported')
+  provider.stayOnline({ owner: true })
+  followHistory(provider)
+  await until(() => has(provider, 'old'))
+  cloud(home, [ann, bo], [inCloud('old', 90), inCloud('missed', 5)])
+  await sleep(500)
+  assert.equal(has(provider, 'missed'), undefined)
+  provider.engine.child.kill('SIGKILL')
+  await until(() => has(provider, 'missed'))
 })

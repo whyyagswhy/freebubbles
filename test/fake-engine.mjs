@@ -57,6 +57,7 @@ function startupFrames() {
 const uploads = new Map()
 let joined = false
 
+const icloud = () => JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8'))
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, ...request } = JSON.parse(line)
   const { method, event, token } = request
@@ -111,14 +112,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.FAKE_FAILURE === 'history_locked') {
       emit({ id, error: 'history_locked' })
     } else {
-      const items = process.env.FAKE_ICLOUD ? JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8')).chats : process.env.FAKE_EMPTY ? [] : [
+      const items = process.env.FAKE_ICLOUD ? icloud().chats : process.env.FAKE_EMPTY ? [] : [
         { id: message.sender, keys: ['direct'], members: message.members },
         { id: 'group:team', keys: ['team', 'chat42'], members: [...message.members, 'mailto:other@example.invalid'] }
       ]
       emit({ id, result: { items, next: null } })
     }
   } else if (method === 'history-messages' && process.env.FAKE_ICLOUD) {
-    emit({ id, result: { items: JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8')).messages, next: null } })
+    const { messages } = icloud()
+    if (!messages) emit({ id, error: 'history_failed' })
+    else emit({ id, result: { items: messages.slice(Number(token ?? 0)), next: null, token: String(messages.length) } })
   } else if (method === 'history-messages' && process.env.FAKE_FULL) {
     const base = { chat: 'chat42', sender: message.sender, time: '2025-02-01T00:00:00Z', service: 'imessage' }
     emit({ id, result: { items: [
@@ -130,7 +133,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       { ...base, kind: 'unknown', id: 'ignored' }
     ], next: null } })
   } else if (method === 'history-attachments') {
-    const items = !process.env.FAKE_FULL ? [] : [
+    const items = process.env.FAKE_ICLOUD ? icloud().files ?? [] : !process.env.FAKE_FULL ? [] : [
       { record: 'record-1', id: 'at_0_photo', name: 'IMG_1.jpeg', mime: 'image/jpeg', uti: 'public.jpeg', size: 5 },
       { record: 'record-2', id: 'at_1_photo', name: 'clip.mov', mime: 'video/quicktime', size: 9 }
     ]

@@ -260,4 +260,21 @@ fun main() {
     }
     check(runCatching { pushMessage(JSONObject("""{"kind":"read","target":"T","participants":["nobody"]}""")) }
         .exceptionOrNull() is IllegalArgumentException)
+    confirmsStoredMessages()
+}
+
+// Apple hears of a message once, after it is stored, and a short command finishes that before it ends.
+private fun confirmsStoredMessages() {
+    val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val acknowledger = Acknowledger { log += "stored $it" }
+    for (id in listOf("a", "fails", "b", "not stored")) acknowledger.expect(id) {
+        kotlinx.coroutines.delay(100)
+        if (id == "fails") error("Apple did not answer")
+        log += "confirmed $id"
+    }
+    for (id in listOf("a", "a", "fails", "b", "no receipt")) acknowledger.ack(id)
+    acknowledger.close()
+    acknowledger.ack("not stored")
+    check(log.filter { it.startsWith("confirmed") } == listOf("confirmed a", "confirmed b")) { log }
+    check(log.indexOf("stored a") < log.indexOf("confirmed a") && "stored no receipt" in log && "stored not stored" !in log) { log }
 }
