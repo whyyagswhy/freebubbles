@@ -111,12 +111,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.FAKE_FAILURE === 'history_locked') {
       emit({ id, error: 'history_locked' })
     } else {
-      const items = process.env.FAKE_EMPTY ? [] : [
+      const items = process.env.FAKE_ICLOUD ? JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8')).chats : process.env.FAKE_EMPTY ? [] : [
         { id: message.sender, keys: ['direct'], members: message.members },
         { id: 'group:team', keys: ['team', 'chat42'], members: [...message.members, 'mailto:other@example.invalid'] }
       ]
       emit({ id, result: { items, next: null } })
     }
+  } else if (method === 'history-messages' && process.env.FAKE_ICLOUD) {
+    emit({ id, result: { items: JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8')).messages, next: null } })
   } else if (method === 'history-messages' && process.env.FAKE_FULL) {
     const base = { chat: 'chat42', sender: message.sender, time: '2025-02-01T00:00:00Z', service: 'imessage' }
     emit({ id, result: { items: [

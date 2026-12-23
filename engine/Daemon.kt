@@ -212,7 +212,7 @@ private class Session(
         val conversation = pushConversation(request, participants, handles, sender)
         val instance = newMsg(conversation, sender, message).copy(
             id = pushId(request, message),
-            sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = phone?.let { listOf(it) })
+            sentTimestamp = System.currentTimeMillis().toULong(), target = phone?.let { listOf(it) })
         if (!message.awaitsConfirmation()) {
             sendMessage(handle, instance)
             emit("id" to id, "result" to mapOf("message" to instance.id, "sent" to true))

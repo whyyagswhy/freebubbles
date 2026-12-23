@@ -40,7 +40,7 @@ A chat whose last message was SMS is answered as SMS. So is a list of numbers th
 
 - Name the people to start a group or to reach the one you already have: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. `--title` names a new group.
 - Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices.
-- A group from imported history cannot be sent to until a new message arrives in it.
+- A send to a group goes to the people named in its newest live message. If only imported history says who is in a group, or an import shows that someone may have joined or left since, the send stops with `members_unknown` until the next message arrives in that group.
 
 ## Archives
 
