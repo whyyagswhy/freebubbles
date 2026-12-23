@@ -41,7 +41,7 @@ function prepareStore(db) {
 
 const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
 const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
-const fetchesChanges = db => Boolean(db.prepare("SELECT 1 FROM import_state WHERE phase='changes'").get())
+const lastImport = db => db.prepare("SELECT token since FROM import_state WHERE phase='changes'").get()
 
 async function request(method, params) {
   parentPort.postMessage({ method, ...params })
@@ -141,6 +141,8 @@ function publish(db, since) {
     WHERE kind IN ('message','reaction') ORDER BY time, id`).run().changes
   db.exec(`UPDATE messages AS m SET time=h.time FROM temp.history h
     WHERE h.id=m.id AND m.time LIKE '%:%:__Z' AND unixepoch(m.time)%1000=0 AND abs(unixepoch(h.time)-unixepoch(m.time)) <= 1000`)
+  db.exec(`UPDATE messages AS m SET files=${files} FROM temp.history h WHERE h.id=m.id AND m.content IS NULL
+    AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
@@ -154,20 +156,22 @@ function publish(db, since) {
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
   db.exec(`DROP TABLE temp.history;
     UPDATE import_state SET done=0, stalled=0;
-    INSERT OR IGNORE INTO import_state (phase) VALUES ('changes')`)
+    DELETE FROM import_state WHERE phase='changes'`)
+  db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
   return {
     imported_chats, imported_messages: messages,
     ...(events && { imported_events: events }), ...(attachments && { imported_attachments: attachments })
   }
 }
 
-// After a full import, the tokens stay, so that the next request with `changes` brings only what is new in iCloud.
+// After a full import, the tokens and the date limit stay, so that the next request with `changes` brings only what is new in iCloud.
 async function importHistory(db, { since, attachments, changes }) {
   await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
-    const continues = fetchesChanges(db)
-    const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(continues ? 6 : 1)
-    if (stalled || (continues && !changes)) discard(db)
+    const last = lastImport(db)
+    const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
+    if (last && changes) since = last.since ?? undefined
+    if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
   const chat = db.prepare('INSERT OR REPLACE INTO import_chats VALUES (?,?,?)')
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
