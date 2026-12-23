@@ -10,7 +10,8 @@ import { check, handles, memberGroup, retryBusy, transaction } from './data.js'
 const text = z.string().min(1)
 const part = z.int().nonnegative()
 const cloudChat = z.object({
-  id: text, keys: handles, members: handles, title: z.string().nullish(), service: z.string().nullish()
+  id: text, keys: handles, members: handles, title: z.string().nullish(), service: z.string().nullish(),
+  group_id: z.string().nullish(), own: z.string().nullish()
 })
 const common = {
   id: text, chat: text, sender: text, time: z.iso.datetime(), service: z.string().nullish(),
@@ -30,13 +31,17 @@ const cloudFile = z.object({
 
 function prepareStore(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS import_state (phase TEXT PRIMARY KEY, token TEXT, done INTEGER, stalled INTEGER);
-    CREATE TABLE IF NOT EXISTS import_chats (id TEXT PRIMARY KEY, title TEXT, members TEXT);
+    CREATE TABLE IF NOT EXISTS import_chats (id TEXT PRIMARY KEY, title TEXT, members TEXT, group_id TEXT, own TEXT);
     CREATE TABLE IF NOT EXISTS import_keys (key TEXT PRIMARY KEY, chat TEXT);
     CREATE TABLE IF NOT EXISTS import_items (id TEXT PRIMARY KEY, chat TEXT, direct TEXT, kind TEXT, sender TEXT,
       time TEXT, service TEXT, text TEXT, reply_to TEXT, reaction TEXT, files TEXT, event TEXT, target TEXT, data TEXT);
     CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER)`)
-  const columns = db.prepare("SELECT name FROM pragma_table_info('attachments')").all().map(c => c.name)
-  for (const name of ['path', 'state']) if (!columns.includes(name)) db.exec(`ALTER TABLE attachments ADD COLUMN ${name} TEXT`)
+  const missing = (table, ...names) => {
+    const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(c => c.name)
+    return names.filter(name => !columns.includes(name)).map(name => db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`))
+  }
+  missing('attachments', 'path', 'state')
+  if (missing('import_chats', 'group_id', 'own').length) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
 const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
@@ -107,17 +112,44 @@ function reconcileGroups(db) {
   }
 }
 
+// Live messages say best who is in a group and which own address a chat uses. iCloud fills in the rest,
+// and what is newer there. If the two name other people and no join or leave says why, the group ID goes, which stops sends.
+function routeFromCloud(db, missed) {
+  const cloud = db.prepare(`SELECT i.id chat, i.title, i.members, i.group_id, i.own, c.members known, c.title shown
+    FROM import_chats i JOIN chats c ON c.id=i.id WHERE i.id=?`)
+  const rename = db.prepare('UPDATE chats SET members=?, title=? WHERE id=?')
+  const use = ({ chat, title, members, known, shown }) => {
+    const names = list => JSON.parse(list).join(', ')
+    if (members !== known) rename.run(members, title || (shown === names(known) ? names(members) : shown), chat)
+  }
+  for (const { chat, changed } of missed) {
+    const row = cloud.get(chat)
+    if (!row) continue
+    db.prepare('UPDATE routes SET own=coalesce(?, own) WHERE chat=?').run(row.own, chat)
+    if (row.members === row.known) continue
+    if (changed) use(row)
+    else db.prepare('UPDATE routes SET group_id=NULL WHERE chat=?').run(chat)
+  }
+  db.exec(`INSERT INTO routes SELECT id, group_id, own, NULL FROM import_chats WHERE true ON CONFLICT(chat) DO UPDATE SET
+    own=iif(seen IS NULL OR excluded.group_id < group_id, coalesce(excluded.own, own), coalesce(own, excluded.own)),
+    group_id=iif(seen IS NULL, excluded.group_id, coalesce(min(group_id, excluded.group_id), group_id))`)
+  for (const { chat } of db.prepare("SELECT chat FROM routes WHERE seen IS NULL AND chat LIKE 'group:%'").all()) {
+    const row = cloud.get(chat)
+    if (row) use(row)
+  }
+}
+
 function publish(db, since) {
   db.exec(`DROP TABLE IF EXISTS temp.history;
     CREATE TEMP TABLE history AS SELECT i.*, coalesce(k.chat, i.direct) resolved FROM import_items i
       LEFT JOIN import_keys k ON k.key=i.chat WHERE coalesce(k.chat, i.direct) IS NOT NULL;
     UPDATE temp.history SET chat=resolved`)
-  if (since) db.prepare('DELETE FROM temp.history WHERE julianday(time) < julianday(?)').run(since)
+  if (since) db.prepare(`DELETE FROM temp.history WHERE julianday(time) < julianday(?)
+    AND coalesce(event,'') NOT IN ('change_participants','group_action')`).run(since)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
-  // A message or change that never arrived live may have come with other people than the ones we know.
-  db.exec(`DELETE FROM live_groups AS g WHERE EXISTS (SELECT 1 FROM temp.history h WHERE h.chat=g.chat AND h.time > g.seen
-    AND NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)
-    AND (h.event='change_participants' OR (SELECT i.members FROM import_chats i WHERE i.id=g.chat) IS NOT (SELECT c.members FROM chats c WHERE c.id=g.chat)))`)
+  const missed = db.prepare(`SELECT r.chat, max(coalesce(h.event,'')='change_participants' OR coalesce(h.event,'')='group_action') changed
+    FROM routes r JOIN temp.history h ON h.chat=r.chat AND h.time > r.seen
+    WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id) GROUP BY r.chat`).all()
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
   let imported_chats = 0
   const chats = [
@@ -145,6 +177,7 @@ function publish(db, since) {
     AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
+  routeFromCloud(db, missed)
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
     SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
       json_object('cloud', f.record, 'guid', f.id), 'remote'
@@ -173,10 +206,12 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
-  const chat = db.prepare('INSERT OR REPLACE INTO import_chats VALUES (?,?,?)')
+  const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+    title=excluded.title, members=excluded.members, group_id=excluded.group_id, own=coalesce(excluded.own, own)
+    WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
-  await stage(db, 'history-chats', cloudChat, ({ id, keys, members, title }) => {
-    chat.run(id, title ?? null, JSON.stringify(members))
+  await stage(db, 'history-chats', cloudChat, ({ id, keys, members, title, service, group_id, own }) => {
+    chat.run(id, title ?? null, JSON.stringify(members), group_id ?? null, service === 'sms' ? null : own ?? null)
     for (const name of keys) key.run(name, id)
   })
   const item = db.prepare('INSERT OR IGNORE INTO import_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')

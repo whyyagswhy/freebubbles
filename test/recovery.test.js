@@ -409,7 +409,7 @@ test('a new group that was going out when the engine died is in the history afte
     assert.equal(state, 'accepted')
     assert.deepEqual(provider.chat(result.chat).members, members)
     assert.equal(provider.message(provider.locate(result.message)).text, 'all')
-    assert.equal(pushes()[0].group_id, service ? undefined : result.chat.slice('group:'.length))
+    assert.equal(pushes()[0].group_id, service ? undefined : result.chat.slice('group:'.length).toUpperCase())
   }
 })
 
@@ -450,46 +450,165 @@ const inTeam = (id, minutes, members, data = {}) => ({ ...frame(id), sender: ann
   title: 'Team', time: minutesAgo(minutes), ack: `ack-${id}`, ...data })
 const inCloud = (id, minutes, data = {}) => ({ kind: 'message', id, chat: 'team-key', sender: ann, time: minutesAgo(minutes), text: id, ...data })
 
-function cloud(home, members, messages, files = []) {
+function cloud(home, members, messages, files = [], chat = {}) {
   process.env.FAKE_ICLOUD = join(home, 'icloud.json')
-  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: team, keys: ['team-key'], members, title: 'Team' }], messages, files }))
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: team, keys: ['team-key'], members, title: 'Team', group_id: guid, ...chat }], messages, files }))
 }
 
-test('a group send goes to the people of the newest live message, and stops when only iCloud says who they are', { timeout: 40000 }, async t => {
+test('a group send goes to the people of the newest live message or of iCloud, and stops when joins and leaves do not fit', { timeout: 40000 }, async t => {
   const home = box(t)
-  cloud(home, [ann, bo, cy], [inCloud('both', 50)])
+  const change = (id, minutes, data) => inCloud(id, minutes, { kind: 'event', event: 'change_participants', data })
+  cloud(home, [ann, bo, cy], [inCloud('both', 50), change('joined', 70, { added: [cy] }), change('gone', 65, { removed: [di] })])
   const provider = open(t)
   await provider.connect()
   const context = () => ({ provider, people: new People(provider.db, provider.handles), level: () => 'send' })
   const members = () => provider.chat(team).members
+  const sent = async people => {
+    const count = pushes().length
+    assert.equal((await act(context(), 'react', { chat: team, message: 'both', reaction: count % 2 ? 'love' : 'laugh' })).state, 'sent')
+    await act(context(), 'typing', { chat: team })
+    assert.equal((await act(context(), 'send', { to: team, text: `hi ${count}` })).state, 'sent')
+    assert.equal(pushes().length, count + 3)
+    for (const push of pushes().slice(count)) assert.deepEqual([push.participants, push.group_id, push.group_name], [people, guid, 'Team'])
+  }
   const refused = async () => {
-    for (const [command, args] of [['send', { to: team, text: `refused ${pushes().length}` }], ['react', { chat: team, message: 'both', reaction: 'laugh' }], ['typing', { chat: team }]]) {
+    for (const [command, args] of [['send', { to: team, text: `refused ${pushes().length}` }], ['react', { chat: team, message: 'both', reaction: 'dislike' }], ['typing', { chat: team }]]) {
       await assert.rejects(act(context(), command, args), { code: 'members_unknown' }, command)
     }
   }
   await provider.syncHistory()
-  await refused()
+  await sent([ann, bo, cy])
 
-  provider.record(inTeam('both', 50, [ann, bo, cy, di]))
+  const left = inCloud('left', 45, { kind: 'event', event: 'group_action', sender: bo, data: {} })
+  cloud(home, [ann, bo, cy], [inCloud('both', 50), left])
+  await provider.syncHistory()
+  await refused()
+  cloud(home, [ann, cy], [inCloud('both', 50), left])
+  await provider.syncHistory()
+  await sent([ann, cy])
+
+  provider.record(inTeam('both', 40, [ann, bo, cy, di]))
   assert.deepEqual(members(), [ann, bo, cy, di])
   provider.record(inTeam('older', 60, [ann, bo]))
   assert.deepEqual(members(), [ann, bo, cy, di], 'an older message changes nothing')
-  assert.equal((await act(context(), 'react', { chat: team, message: 'both', reaction: 'love' })).state, 'sent')
-  await act(context(), 'typing', { chat: team })
-  assert.equal((await act(context(), 'send', { to: team, text: 'hi' })).state, 'sent')
-  for (const push of pushes()) assert.deepEqual([push.participants, push.group_id, push.group_name], [[ann, bo, cy, di], guid, 'Team'])
-
+  await sent([ann, bo, cy, di])
   await provider.syncHistory()
   assert.deepEqual(members(), [ann, bo, cy, di], 'an import that brings nothing new changes nothing')
-  assert.equal((await act(context(), 'send', { to: team, text: 'again' })).state, 'sent')
-  cloud(home, [ann, bo, cy], [inCloud('missed', 1, { time: new Date(Date.now() + 1000).toISOString() })])
+  await sent([ann, bo, cy, di])
+
+  cloud(home, [ann, bo, cy], [change('removed', 30, { removed: [di] })])
+  await provider.syncHistory()
+  await sent([ann, bo, cy])
+  cloud(home, [ann, bo], [inCloud('missed', 20)])
   await provider.syncHistory()
   await refused()
 
-  provider.record(inTeam('left', -1, [ann, bo, cy, di], { event: 'change_participants', parts: undefined, participants: [ann, cy, di, me], group_version: 2 }))
+  provider.record(inTeam('changed', 10, [ann, bo, cy, di], { event: 'change_participants', parts: undefined, participants: [ann, cy, di, me], group_version: 2 }))
   assert.deepEqual(members(), [ann, cy, di])
-  assert.equal((await act(context(), 'send', { to: team, text: 'three' })).state, 'sent')
-  assert.deepEqual(pushes().at(-1).participants, [ann, cy, di])
+  await sent([ann, cy, di])
+})
+
+test('everything goes out from the own address that the chat uses, and a new chat uses a phone number', { timeout: 40000 }, async t => {
+  const home = box(t)
+  const [first, number] = ['tel:+15550100008', 'tel:+15550100009']
+  process.env.FAKE_PHONE = `${first},${number}`
+  cloud(home, [ann, bo], [inCloud('in team', 50), inCloud('in cloud', 50, { chat: cy, direct: cy, sender: cy })], [], { own: number })
+  const store = JSON.parse(readFileSync(process.env.FAKE_ICLOUD))
+  store.chats.push({ id: cy, keys: [cy], members: [cy], own: number })
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify(store))
+  const provider = open(t)
+  await provider.connect()
+  assert.deepEqual(provider.handles, [me, first, number])
+  const context = () => ({ provider, people: new People(provider.db, provider.handles), level: () => 'send' })
+  const senders = async (chat, message, own) => {
+    const count = pushes().length
+    for (const [command, args] of [['send', { to: chat, text: `hi ${count}` }], ['send', { to: chat, text: `re ${count}`, reply_to: message }],
+      ['react', { chat, message, reaction: 'love' }], ['react', { chat, message, reaction: 'love', remove: true }], ['typing', { chat }], ['mark-read', { chat }]]) {
+      await act(context(), command, args)
+    }
+    assert.deepEqual(pushes().slice(count).map(push => push.sender), Array(6).fill(own))
+  }
+  await provider.syncHistory()
+  await senders(team, 'in team', number)
+  await senders(cy, 'in cloud', number)
+  assert.deepEqual(new Set(pushes().filter(push => push.participants.length > 1).map(push => push.group_id)), new Set([guid]))
+
+  provider.record({ ...frame('to the number'), own: number, time: minutesAgo(3) })
+  await senders(friend, 'to the number', number)
+  provider.record({ ...frame('to the email'), own: me, time: minutesAgo(2) })
+  await senders(friend, 'to the email', me)
+  provider.record({ ...frame('late'), own: number, time: minutesAgo(4) })
+  await act(context(), 'typing', { chat: friend })
+  assert.equal(pushes().at(-1).sender, me, 'an older message changes nothing')
+  provider.record({ ...frame('to an address that is gone'), own: 'mailto:gone@example.invalid' })
+  await senders(friend, 'to an address that is gone', first)
+
+  await act(context(), 'send', { to: di, text: 'new' })
+  await act(context(), 'send', { to: `${ann},${di}`, text: 'new group' })
+  assert.deepEqual(pushes().slice(-2).map(push => push.sender), [first, first])
+  assert.match(pushes().at(-1).group_id, /^[0-9A-F-]{36}$/)
+})
+
+test('a copy of a group under its ID in lower case does not take over the original', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const number = process.env.FAKE_PHONE = 'tel:+15550100009'
+  const original = { id: team, keys: ['team-key'], members: [ann, bo], title: 'Team', group_id: guid, own: number }
+  const copy = { ...original, keys: ['copy-key'], group_id: guid.toLowerCase(), own: me }
+  for (const chats of [[original, copy], [copy, original]]) {
+    process.env.FAKE_ICLOUD = join(home, 'icloud.json')
+    writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats, messages: [inCloud('both', 50)], files: [] }))
+    const provider = open(t)
+    await provider.connect()
+    const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+    const check = async () => {
+      await act(context, 'typing', { chat: team })
+      assert.deepEqual([pushes().at(-1).group_id, pushes().at(-1).sender], [guid, number])
+    }
+    await provider.syncHistory()
+    await check()
+    provider.record({ ...inTeam(crypto.randomUUID(), 4, [ann, bo]), conversation: guid.toLowerCase(), own: me })
+    await check()
+    provider.db.exec('DELETE FROM routes')
+    provider.record({ ...inTeam(crypto.randomUUID(), 3, [ann, bo]), conversation: guid.toLowerCase(), own: me })
+    await provider.syncHistory()
+    await check()
+    provider.engine.close()
+    await provider.engine.exited()
+    provider.db.exec('DELETE FROM routes; DELETE FROM messages; DELETE FROM chats')
+  }
+})
+
+test('after an update the next catch-up reads the iCloud chats again for the own address and the exact group ID', { timeout: 30000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100008,tel:+15550100009'
+  process.env.FAKE_LOG = join(home, 'requests')
+  cloud(home, [ann, bo], [inCloud('both', 50)], [], { own: 'tel:+15550100009' })
+  const provider = open(t)
+  await provider.connect()
+  await provider.syncHistory()
+  provider.db.exec('DELETE FROM routes; ALTER TABLE import_chats DROP COLUMN group_id; ALTER TABLE import_chats DROP COLUMN own')
+  await provider.syncHistory({ changes: true })
+  assert.match(lines(process.env.FAKE_LOG).at(-2), /^history-messages 1/, 'messages are not read again')
+  await act({ provider, people: new People(provider.db, provider.handles), level: () => 'send' }, 'send', { to: team, text: 'hi' })
+  assert.deepEqual([pushes().at(-1).group_id, pushes().at(-1).sender], [guid, 'tel:+15550100009'])
+})
+
+test('the approval names the sending address only when the chat does not use it', { timeout: 30000 }, async t => {
+  box(t)
+  const number = process.env.FAKE_PHONE = 'tel:+15550100009'
+  const provider = open(t)
+  await provider.connect()
+  provider.record({ ...frame('usual'), own: number })
+  const asked = (kind, params) => {
+    const { id } = provider.propose(kind, { request_id: crypto.randomUUID(), text: 'hi', ...params })
+    const { status, stdout } = spawnSync('python3', ['test/terminal.py', 'approve', id, 'n', '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
+    assert.equal(status, 0, stdout)
+    return stdout
+  }
+  provider.record({ ...inTeam('old', 5, [ann, bo]), own: undefined })
+  assert.match(asked('send', { chat: friend }), /Send "hi" to \S+@\S+\? \[y\/N\]/)
+  assert.match(asked('direct', { address: ann }), /Send "hi" to \S+\? \[y\/N\]/)
+  assert.match(asked('send', { chat: team }), /Send "hi" to Team \(.+\), from \+15550100009\? \[y\/N\]/)
 })
 
 test('dates that an earlier version stored in 1970 are repaired, and an import brings the exact time', { timeout: 20000 }, async t => {

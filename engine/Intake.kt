@@ -11,11 +11,13 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
     val participants = conversation?.participants.orEmpty()
     val peers = (participants + sender).distinct().filterNot { it in handles }.sorted()
     val members = peers.ifEmpty { listOf(participants.firstOrNull() ?: sender) }
+    val own = sender.takeIf { it in handles } ?: certifiedContext?.target?.takeIf { it in handles }
+        ?: participants.firstOrNull { it in handles }
     val time = Instant.ofEpochMilli(sentTimestamp.toLong())
     val envelope = mapOf(
         "id" to id, "members" to members, "sender" to if (sender in handles) "me" else sender,
         "time" to time.toString(), "title" to conversation?.cvName,
-        "isGroup" to (conversation?.isGroupChat() == true), "conversation" to conversation?.senderGuid)
+        "isGroup" to (conversation?.isGroupChat() == true), "conversation" to conversation?.senderGuid, "own" to own)
     return envelope + when (val body = message) {
         is PushChatMessage.ChangeParticipants -> mapOf("event" to "change_participants",
             "participants" to body.v1.newParticipants, "group_version" to body.v1.groupVersion.jsonNumber())
@@ -203,7 +205,7 @@ internal fun phoneHandle(number: String, region: String?): String? {
     return digits.takeIf { it.isNotEmpty() }?.let { "tel:$it" }
 }
 
-private val groupId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+internal val groupIdShape = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 private fun JSONObject.service(): String = stringOrNull("service") ?: "imessage"
 
@@ -273,17 +275,17 @@ internal fun PushChatMessage.awaitsConfirmation(): Boolean = this is PushChatMes
 
 internal fun pushId(request: JSONObject, message: PushChatMessage): String =
     if (message is PushChatMessage.Read) requireNotNull(request.stringOrNull("target"))
-    else request.stringOrNull("uuid")?.uppercase()?.takeIf { groupId.matches(it.lowercase()) } ?: UUID.randomUUID().toString().uppercase()
+    else request.stringOrNull("uuid")?.uppercase()?.takeIf { groupIdShape.matches(it.lowercase()) } ?: UUID.randomUUID().toString().uppercase()
 
 internal fun pushConversation(request: JSONObject, participants: List<String>, handles: List<String>, sender: String): ConversationData {
     val name = request.stringOrNull("group_name")?.trim()?.takeIf { it.isNotEmpty() }
     val id = request.stringOrNull("group_id")
-    require(id == null || groupId.matches(id.lowercase()))
+    require(id == null || groupIdShape.matches(id.lowercase()))
     if (participants.size == 1 && name == null && id == null) return ConversationData(participants, null, null, null)
     require(participants.distinct().size == participants.size && participants.none { it in handles })
     if (request.service() == "sms") {
         require(name == null && id == null)
         return ConversationData(participants + sender, null, null, null)
     }
-    return ConversationData(participants + sender, name, id ?: UUID.randomUUID().toString(), null)
+    return ConversationData(participants + sender, name, id ?: UUID.randomUUID().toString().uppercase(), null)
 }
