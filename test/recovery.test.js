@@ -508,13 +508,13 @@ test('a group send goes to the people of the newest live message or of iCloud, a
   await sent([ann, cy, di])
 })
 
-test('everything goes out from the own address that the chat uses, and a new chat uses a phone number', { timeout: 40000 }, async t => {
+test('everything goes out from the own address of the newest live message, otherwise from a phone number, whatever iCloud says', { timeout: 40000 }, async t => {
   const home = box(t)
   const [first, number] = ['tel:+15550100008', 'tel:+15550100009']
   process.env.FAKE_PHONE = `${first},${number}`
-  cloud(home, [ann, bo], [inCloud('in team', 50), inCloud('in cloud', 50, { chat: cy, direct: cy, sender: cy })], [], { own: number })
+  cloud(home, [ann, bo], [inCloud('in team', 50), inCloud('in cloud', 50, { chat: cy, direct: cy, sender: cy })], [], { own: me })
   const store = JSON.parse(readFileSync(process.env.FAKE_ICLOUD))
-  store.chats.push({ id: cy, keys: [cy], members: [cy], own: number })
+  store.chats.push({ id: cy, keys: [cy], members: [cy], own: me })
   writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify(store))
   const provider = open(t)
   await provider.connect()
@@ -529,8 +529,14 @@ test('everything goes out from the own address that the chat uses, and a new cha
     assert.deepEqual(pushes().slice(count).map(push => push.sender), Array(6).fill(own))
   }
   await provider.syncHistory()
-  await senders(team, 'in team', number)
-  await senders(cy, 'in cloud', number)
+  await senders(team, 'in team', first)
+  await senders(cy, 'in cloud', first)
+  provider.record({ ...frame('an SMS'), sender: cy, members: [cy], service: 'sms', sms: { is_phone: false, using_number: number }, own: number, time: minutesAgo(5) })
+  await act(context(), 'react', { chat: cy, message: 'in cloud', reaction: 'laugh' })
+  assert.equal(pushes().at(-1).sender, first, 'an SMS does not make the address from iCloud a live one')
+  provider.record({ ...inTeam('live in team', 5, [ann, bo]), own: number })
+  await provider.syncHistory()
+  await senders(team, 'live in team', number)
   assert.deepEqual(new Set(pushes().filter(push => push.participants.length > 1).map(push => push.group_id)), new Set([guid]))
 
   provider.record({ ...frame('to the number'), own: number, time: minutesAgo(3) })
@@ -580,9 +586,9 @@ test('a copy of a group under its ID in lower case does not take over the origin
 
 test('after an update the next catch-up reads the iCloud chats again for the own address and the exact group ID', { timeout: 30000 }, async t => {
   const home = box(t)
-  process.env.FAKE_PHONE = 'tel:+15550100008,tel:+15550100009'
+  const second = process.env.FAKE_PHONE = 'mailto:second@example.invalid'
   process.env.FAKE_LOG = join(home, 'requests')
-  cloud(home, [ann, bo], [inCloud('both', 50)], [], { own: 'tel:+15550100009' })
+  cloud(home, [ann, bo], [inCloud('both', 50)], [], { own: second })
   const provider = open(t)
   await provider.connect()
   await provider.syncHistory()
@@ -590,10 +596,10 @@ test('after an update the next catch-up reads the iCloud chats again for the own
   await provider.syncHistory({ changes: true })
   assert.match(lines(process.env.FAKE_LOG).at(-2), /^history-messages 1/, 'messages are not read again')
   await act({ provider, people: new People(provider.db, provider.handles), level: () => 'send' }, 'send', { to: team, text: 'hi' })
-  assert.deepEqual([pushes().at(-1).group_id, pushes().at(-1).sender], [guid, 'tel:+15550100009'])
+  assert.deepEqual([pushes().at(-1).group_id, pushes().at(-1).sender], [guid, second], 'an account without a phone number uses the address from iCloud')
 })
 
-test('the approval names the sending address only when the chat does not use it', { timeout: 30000 }, async t => {
+test('the approval names the sending address when it does not come from a live message', { timeout: 30000 }, async t => {
   box(t)
   const number = process.env.FAKE_PHONE = 'tel:+15550100009'
   const provider = open(t)
@@ -607,7 +613,12 @@ test('the approval names the sending address only when the chat does not use it'
   }
   provider.record({ ...inTeam('old', 5, [ann, bo]), own: undefined })
   assert.match(asked('send', { chat: friend }), /Send "hi" to \S+@\S+\? \[y\/N\]/)
-  assert.match(asked('direct', { address: ann }), /Send "hi" to \S+\? \[y\/N\]/)
+  assert.match(asked('direct', { address: ann }), /Send "hi" to \S+, from \+15550100009\? \[y\/N\]/)
+  append(provider.db, { chats: [{ id: cy, title: cy, members: [cy] }], messages: [] })
+  for (const own of [me, number]) {
+    provider.db.prepare('INSERT OR REPLACE INTO routes VALUES (?,NULL,?,NULL)').run(cy, own)
+    assert.match(asked('send', { chat: cy }), /Send "hi" to \S+, from \+15550100009\? \[y\/N\]/)
+  }
   assert.match(asked('send', { chat: team }), /Send "hi" to Team \(.+\), from \+15550100009\? \[y\/N\]/)
 })
 

@@ -112,8 +112,9 @@ function reconcileGroups(db) {
   }
 }
 
-// Live messages say best who is in a group and which own address a chat uses. iCloud fills in the rest,
-// and what is newer there. If the two name other people and no join or leave says why, the group ID goes, which stops sends.
+// Live messages say best who is in a group. iCloud fills in the rest, and what is newer there.
+// If the two name other people and no join or leave says why, the group ID goes, which stops sends.
+// The own address comes from iCloud only while `seen` is empty, so before the first live message.
 function routeFromCloud(db, missed) {
   const cloud = db.prepare(`SELECT i.id chat, i.title, i.members, i.group_id, i.own, c.members known, c.title shown
     FROM import_chats i JOIN chats c ON c.id=i.id WHERE i.id=?`)
@@ -125,13 +126,12 @@ function routeFromCloud(db, missed) {
   for (const { chat, changed } of missed) {
     const row = cloud.get(chat)
     if (!row) continue
-    db.prepare('UPDATE routes SET own=coalesce(?, own) WHERE chat=?').run(row.own, chat)
     if (row.members === row.known) continue
     if (changed) use(row)
     else db.prepare('UPDATE routes SET group_id=NULL WHERE chat=?').run(chat)
   }
   db.exec(`INSERT INTO routes SELECT id, group_id, own, NULL FROM import_chats WHERE true ON CONFLICT(chat) DO UPDATE SET
-    own=iif(seen IS NULL OR excluded.group_id < group_id, coalesce(excluded.own, own), coalesce(own, excluded.own)),
+    own=iif(seen IS NULL, coalesce(excluded.own, own), iif(excluded.group_id < group_id, NULL, own)),
     group_id=iif(seen IS NULL, excluded.group_id, coalesce(min(group_id, excluded.group_id), group_id))`)
   for (const { chat } of db.prepare("SELECT chat FROM routes WHERE seen IS NULL AND chat LIKE 'group:%'").all()) {
     const row = cloud.get(chat)
