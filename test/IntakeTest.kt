@@ -11,7 +11,7 @@ fun main() {
         1_797_889_000_123uL, null, false, false, null)
     val envelope = JSONObject("""
         {"id":"TARGET","sender":"$PEER","members":["$PEER","$PHONE"],"title":"Team",
-         "isGroup":true,"conversation":"GROUP","time":"2026-12-21T21:36:40.123Z"}
+         "isGroup":true,"conversation":"GROUP","time":"2026-12-21T21:36:40.123Z","own":"$ME"}
     """.trimIndent())
     fun assertFrame(message: PushChatMessage, expected: String) {
         val payload = JSONObject(expected)
@@ -54,6 +54,11 @@ fun main() {
     val selfFrame = JSONObject(checkNotNull(self.intakeFrame(listOf(ME))))
     check(selfFrame.getString("sender") == "me" && selfFrame.getBoolean("verification_failed"))
     check(self.copy(sender = null).intakeFrame(listOf(ME)) == null)
+    val both = listOf(ME, PHONE)
+    check(receipt.intakeFrame(both)!!["own"] == PHONE)
+    check(self.intakeFrame(both)!!["own"] == ME)
+    val addressed = CertifiedContext(1u, byteArrayOf(), PEER, ME, byteArrayOf(), byteArrayOf())
+    check(receipt.copy(certifiedContext = addressed).intakeFrame(both)!!["own"] == ME)
     val selfChat = self.copy(conversation = ConversationData(listOf(ME), null, null, null))
     val selfChatFrame = JSONObject(checkNotNull(selfChat.intakeFrame(listOf(ME))))
     check(selfChatFrame.getJSONArray("members").getString(0) == ME)

@@ -444,24 +444,45 @@ function bindAccount(db, registered) {
   })
 }
 
-function resolveChat(db, { members, title, conversation, isGroup }) {
+function resolveChat(db, { members, title, conversation, isGroup, own }) {
   const group = conversation ? `group:${conversation.toLowerCase()}` : null
   const known = group && db.prepare('SELECT title, members FROM chats WHERE id=?').get(group)
   const id = isGroup || members.length > 1 || title?.trim() || known
     ? group ?? memberGroup(JSON.stringify(members))
     : members[0]
-  return { id, title: title || givenTitle(known) || members.join(', '), members, group_id: conversation }
+  return { id, title: title || givenTitle(known) || members.join(', '), members, group_id: conversation, own }
 }
 
 const givenTitle = row => row && row.title !== JSON.parse(row.members).join(', ') ? row.title : null
 
-// The newest live message says who is in a chat. Our own sends only repeat what is stored.
-function saveChat(db, { group_id, ...chat }, { time, echo }) {
+// The newest live message says who is in a chat, and which own address it uses. Our own sends only repeat what is stored.
+// Earlier versions could open a copy of a group under its ID in lower case. The original, which sorts first, wins.
+function saveChat(db, { group_id, own, ...chat }, { time, echo }) {
   const at = new Date(Math.min(Date.parse(time), Date.now())).toISOString()
-  const known = db.prepare('SELECT seen FROM chats LEFT JOIN live_groups ON chat=id WHERE id=?').get(chat.id)
+  const known = db.prepare('SELECT seen FROM chats LEFT JOIN routes ON chat=id WHERE id=?').get(chat.id)
   if (known && (echo || known.seen > at)) return
   append(db, { chats: [chat], messages: [] })
-  if (group_id) db.prepare('INSERT OR REPLACE INTO live_groups VALUES (?,?,?)').run(chat.id, group_id, at)
+  db.prepare(`INSERT INTO routes VALUES (?,?,?,?) ON CONFLICT(chat) DO UPDATE SET
+    group_id=coalesce(min(excluded.group_id, group_id), excluded.group_id, group_id),
+    own=iif(excluded.group_id > group_id, own, coalesce(excluded.own, own)), seen=excluded.seen`).run(chat.id, group_id ?? null, own ?? null, at)
+}
+
+// Whether the joins and leaves after `since` contradict this list of people. The owner counts as `me`.
+function disputed(db, chat, members, since, own) {
+  const present = new Map()
+  const events = db.prepare(`SELECT kind, sender, data FROM events WHERE chat=? AND kind IN ('change_participants','group_action')
+    AND time > ? ORDER BY time, seq`).all(chat, since ?? '')
+  for (const { kind, sender, data } of events) {
+    const { added = [], removed = [], code, handle } = JSON.parse(data) ?? {}
+    if (kind === 'group_action') {
+      if (!code) present.set(sender, false)
+      continue
+    }
+    const note = (people, here) => people.forEach(person => present.set(own.includes(person) ? 'me' : person, here))
+    note(code == null && Array.isArray(handle) ? handle : added, true)
+    note(removed, false)
+  }
+  return [...present].some(([person, here]) => here !== (person === 'me' || members.includes(person)))
 }
 
 const partText = parts => {
@@ -514,7 +535,7 @@ function recordConfirm(db, { uuid, ok }) {
   if (!row || !ok) return false
   const { destination, text, files, target, reply_to = target, service, sender, ...action } = JSON.parse(row.action)
   const { members, id = row.chat ?? members[0], title = members.join(', ') } = destination
-  insertMessage(db, { id: uuid, sender: 'me', time: new Date(row.expires - 300000).toISOString(), echo: true }, { id, title, members, group_id: service === 'sms' ? null : row.chat?.slice('group:'.length) }, {
+  insertMessage(db, { id: uuid, sender: 'me', time: new Date(row.expires - 300000).toISOString(), echo: true }, { id, title, members, ...(service !== 'sms' && { own: sender, group_id: row.chat?.slice('group:'.length).toUpperCase() }) }, {
     text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
     files: files?.map(({ name, size }, part) => ({ name, mime: typeOf(name).mime, size, part }))
   })
@@ -666,6 +687,7 @@ function eventJSON(data) {
 
 const handleOf = value => (value.includes('@') ? 'mailto:' : 'tel:') + value.replace(/^(mailto:|tel:)/, '')
 const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destination.id?.startsWith('group:'))
+const chatOf = (kind, destination) => destination.id ?? (kind === 'direct' ? destination.members[0] : null)
 const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export class OpenBubbles extends Reviewed {
@@ -850,7 +872,7 @@ export class OpenBubbles extends Reviewed {
 
   record(input) {
     if (input.event === 'send_confirm') return transaction(this.db, () => recordConfirm(this.db, input))
-    const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, ...data } = frame.parse(input)
+    const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, own, ...data } = frame.parse(input)
     const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
       id, sender, time, echo: sender === 'me' && !ack, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
@@ -859,8 +881,8 @@ export class OpenBubbles extends Reviewed {
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const imported = known && table === 'messages' && this.takeImported(id)
       if (known && !imported) return false
-      const found = resolveChat(this.db, { members, title, conversation, isGroup })
-      const chat = imported && imported.chat !== found.id ? this.chat(imported.chat) : found
+      const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
+      const chat = imported && imported.chat !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
       const result = apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
@@ -987,8 +1009,9 @@ export class OpenBubbles extends Reviewed {
       check(service === 'sms' ? !guid && !title && peers.length >= 2 : kind === 'groupsend' || guid, 'unsupported_action',
         service === 'sms' ? 'SMS groups have no name and cannot reuse an iMessage group. Send to its members instead.'
           : 'This group has no known group ID. Send to its members or use sms.')
-      check(!guid || this.groupId(chat), 'members_unknown',
-        'Nothing was sent. The people in this group may have changed, because its last messages came from iCloud, which does not say for sure who is in it now. Try again after the next message in the group.')
+      const route = guid && this.route(chat)
+      check(!guid || (route?.group_id && !disputed(this.db, chat, peers, route.seen, this.handles)), 'members_unknown',
+        'Nothing was sent. It is not certain who is in this group now. Try again after the next message in the group.')
       check(new Set(peers).size === peers.length && !peers.some(peer => this.handles.includes(peer)) &&
         (kind !== 'groupsend' || peers.length >= 2), 'unsupported_action', 'Choose at least two distinct recipients other than your own addresses.')
     } else if (!group) {
@@ -999,13 +1022,26 @@ export class OpenBubbles extends Reviewed {
     for (const message of [reply_to, target]) {
       if (message) this.requireMessage(chat, message)
     }
-    const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.handles[0]
+    const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.ownAddress(chatOf(kind, destination))
     const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
     return { account: this.account, sender, destination, ...resolved }
   }
 
-  groupId(chat) {
-    return this.db.prepare('SELECT group_id FROM live_groups WHERE chat=?').get(chat)?.group_id
+  route(chat) {
+    return this.db.prepare('SELECT group_id, own, seen FROM routes WHERE chat=?').get(chat)
+  }
+
+  ownAddress(chat) {
+    const own = this.route(chat)?.own
+    return this.handles.includes(own) ? own : this.numbers[0] ?? this.handles[0]
+  }
+
+  // The sending address, if the chat exists and uses another one or none that we know.
+  unusualSender({ kind, destination, sender, service }) {
+    const chat = chatOf(kind, destination)
+    const usual = service === 'sms' ? this.chatNumber(chat) : this.route(chat)?.own
+    const known = this.db.prepare('SELECT 1 FROM chats WHERE id=?').get(chat)
+    return known && sender !== usual && !destination.members.includes(sender) ? sender : null
   }
 
   get numbers() { return this.handles.filter(handle => handle.startsWith('tel:')) }
@@ -1038,7 +1074,7 @@ export class OpenBubbles extends Reviewed {
     const own = kind === 'read' && request.participants
     const group = !own && service === 'imessage' && isGroup(kind, destination) ? {
       ...(destination.title && destination.title !== destination.members.join(', ') && { group_name: destination.title }),
-      group_id: created?.slice('group:'.length) ?? this.groupId(destination.id)
+      group_id: created?.slice('group:'.length).toUpperCase() ?? this.route(destination.id)?.group_id
     } : {}
     const result = await this.engine.call('push', { ...request, ...group, participants: own || destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
@@ -1138,7 +1174,7 @@ export class OpenBubbles extends Reviewed {
 
   confirmed({ kind, destination }, result) {
     const row = result.confirmed === true && this.db.prepare('SELECT chat FROM messages WHERE id=?').get(result.message)
-    const expected = destination.id ?? (kind === 'direct' ? destination.members[0] : row?.chat)
+    const expected = chatOf(kind, destination) ?? row?.chat
     check(row && row.chat === expected, 'unconfirmed', 'Send not recorded. Check history before retrying.')
     return { message: result.message, chat: row.chat, confirmed: true }
   }

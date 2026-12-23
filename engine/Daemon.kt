@@ -214,8 +214,8 @@ private class Session(
         val participants = pushParticipants(request)
         val requestedSender = request.opt("sender")
         require(request.isNull("sender") || requestedSender is String)
-        val sender = handles.firstOrNull { it == requestedSender }
-            ?: handles.firstOrNull { it in participants } ?: handles.first()
+        val sender = if (requestedSender is String) requireNotNull(handles.firstOrNull { it == requestedSender })
+            else handles.firstOrNull { it in participants } ?: handles.first()
         val phone = if (request.stringOrNull("service") != "sms") null else {
             require(sender.startsWith("tel:"))
             val found = try { phoneFor(sender) } catch (_: Throwable) {

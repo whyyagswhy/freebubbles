@@ -129,8 +129,8 @@ test('a new iMessage group sends its name and a group ID that is known before it
   const accepted = await send(provider, 'groupsend', { members: [`+${guest.slice(5)}`, friend, neighbor], title: 'Picnic', text: 'Hello group' })
   assert.equal(accepted.state, 'accepted')
   assert.deepEqual(pushes(), [{
-    method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: me,
-    parts: [text('Hello group')], group_name: 'Picnic', group_id: accepted.result.chat.slice('group:'.length)
+    method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: phone,
+    parts: [text('Hello group')], group_name: 'Picnic', group_id: accepted.result.chat.slice('group:'.length).toUpperCase()
   }])
   const { chat } = accepted.result
   assert.match(chat, /^group:[0-9a-f-]{36}$/)
@@ -154,9 +154,9 @@ test('an existing iMessage group keeps its ID and name, and an unnamed one sends
   const plain = await send(provider, 'send', { chat: 'group:0a1b2c3d-0000-4000-8000-000000000002', text: 'To everyone' })
   assert.equal(plain.result.chat, 'group:0a1b2c3d-0000-4000-8000-000000000002')
   assert.deepEqual(pushes(), [
-    { method: 'push', kind: 'message', participants: [friend, neighbor].toSorted(), sender: me, parts: [text('To the team')],
+    { method: 'push', kind: 'message', participants: [friend, neighbor].toSorted(), sender: phone, parts: [text('To the team')],
       group_name: 'Team', group_id: gid.toUpperCase() },
-    { method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: me, parts: [text('To everyone')],
+    { method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: phone, parts: [text('To everyone')],
       group_id: '0a1b2c3d-0000-4000-8000-000000000002' }
   ])
 })
@@ -263,12 +263,12 @@ test('SMS chats refuse reactions and typing, and marking them read sends no rece
   assert.throws(propose('tapback', { target: 'hello', reaction: 'love' }), { code: 'unsupported_action' })
   assert.throws(propose('typing'), { code: 'unsupported_action' })
   assert.equal((await send(provider, 'read', { chat: neighbor })).result.marked, 1)
-  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'read', participants: [me], sender: me, target: 'hello' })
+  assert.deepEqual(pushes().at(-1), { method: 'push', kind: 'read', participants: [phone], sender: phone, target: 'hello' })
   await provider.receive(texted('blue', 2, { service: 'imessage', sms: undefined }))
   await send(provider, 'direct', { address: neighbor, text: 'Green', service: 'sms' })
   provider.db.prepare("UPDATE messages SET time=? WHERE sender='me'").run(at(3))
   await send(provider, 'read', { chat: neighbor })
-  assert.deepEqual([pushes().at(-1).target, pushes().at(-1).participants], ['blue', [me]])
+  assert.deepEqual([pushes().at(-1).target, pushes().at(-1).participants], ['blue', [phone]])
 })
 
 test('a list of numbers finds their SMS group and answers as SMS unless told otherwise', async t => {

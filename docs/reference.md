@@ -41,7 +41,7 @@ A chat whose last message was SMS is answered as SMS. So is a list of numbers th
 
 - Name the people to start a group or to reach the one you already have: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. `--title` names a new group.
 - Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices.
-- A send to a group goes to the people named in its newest live message. If only imported history says who is in a group, or an import shows that someone may have joined or left since, the send stops with `members_unknown` until the next message arrives in that group.
+- A send to a group goes to the people named in its newest live message, or to the people iCloud names if no live message came yet. If the known joins and leaves do not fit that list, or iCloud names other people and nothing says why, the send stops with `members_unknown` until the next message arrives in that group.
 
 ## Archives
 
