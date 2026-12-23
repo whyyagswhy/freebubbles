@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { append, openDatabase } from '../src/data.js'
+import { handleOf, People } from '../src/people.js'
+import { isolate } from './support.js'
+
+const ann = 'mailto:ann@example.invalid'
+const annPhone = 'tel:+15550100001'
+const bo = 'tel:+15550100002'
+const team = 'group:0a1b2c3d-0000-4000-8000-000000000001'
+
+function people(t, { contacts = [], chats = [], me }) {
+  isolate(t)
+  const db = openDatabase('openbubbles')
+  t.after(() => db.close())
+  for (const row of contacts) db.prepare('INSERT INTO contacts VALUES (?,?)').run(...row)
+  append(db, { chats: chats.map(([id, members, title]) => ({ id, members, title: title ?? members.join(', ') })), messages: [] })
+  return new People(db, me)
+}
+
+const code = run => { try { run() } catch (error) { return error.code } }
+
+test('addresses are read as people write them', () => {
+  assert.equal(handleOf('+1 (555) 010-0001'), annPhone)
+  assert.equal(handleOf('tel:+15550100001'), annPhone)
+  assert.equal(handleOf('Ann@Example.invalid'), ann)
+  assert.equal(handleOf('5550100001'), null)
+  assert.equal(handleOf('Ann'), null)
+})
+
+test('one person with a phone and an email resolves only when one of them has the chat', t => {
+  const contacts = [[ann, 'Ann Lee'], [annPhone, 'Ann Lee']]
+  assert.equal(people(t, { contacts, chats: [[annPhone, [annPhone]]] }).find('ann').chat.id, annPhone)
+  assert.equal(code(() => people(t, { contacts }).find('ann')), 'ambiguous')
+  assert.equal(code(() => people(t, { contacts, chats: [[ann, [ann]], [annPhone, [annPhone]]] }).find('Ann Lee')), 'ambiguous')
+  assert.deepEqual(people(t, { contacts }).handles('Ann').toSorted(), [ann, annPhone])
+})
+
+test('a full name beats a longer one, and part of a word is not a match', t => {
+  const book = people(t, { contacts: [[ann, 'Ann'], [annPhone, 'Ann Lee'], [bo, 'Joanne Bø']] })
+  assert.equal(book.find('ANN').handle, ann)
+  assert.equal(book.find('ann l').handle, annPhone)
+  assert.equal(code(() => book.find('anne')), 'not_found')
+  assert.equal(code(() => book.find('  !! ')), 'not_found')
+})
+
+test('group names and people share one namespace, and a member list finds its group', t => {
+  const book = people(t, { contacts: [[ann, 'Ann Lee'], [bo, 'Bo']], chats: [[team, [ann, bo].toSorted(), 'Ann birthday'], [ann, [ann]]] })
+  assert.equal(code(() => book.find('Ann')), 'ambiguous')
+  assert.equal(book.find('ann birthday').chat.id, team)
+  assert.equal(book.group([ann, bo].toSorted(), {}).id, team)
+  assert.equal(book.group([ann, bo].toSorted(), { title: 'Other' }), undefined)
+  assert.equal(book.group([ann, bo].toSorted(), { sms: true }), undefined)
+  assert.equal(code(() => book.member('ann birthday')), 'invalid_recipient')
+})
+
+test('a local number matches a known contact and otherwise asks for the country code', t => {
+  const book = people(t, { contacts: [[annPhone, 'Ann Lee']] })
+  assert.equal(book.find('555-010-0001').handle, annPhone)
+  assert.throws(() => book.find('555-010-9999'), { code: 'not_found', message: /country code/ })
+})
+
+test('a chat without a name is shown by its people', t => {
+  const book = people(t, { contacts: [[ann, 'Ann Lee'], [bo, bo]], chats: [[team, [ann, bo]], [ann, [ann]]] })
+  assert.equal(book.title(book.chat(team)), 'Ann Lee, +15550100002')
+  assert.equal(book.title(book.chat(ann)), 'Ann Lee')
+})
+
+const stranger = 'tel:+15550100666'
+const trap = 'group:0a1b2c3d-0000-4000-8000-000000000666'
+const chosen = (book, to) => { try { const { chat, handle } = book.find(to, true); return handle ?? chat.id } catch (error) { return error.code } }
+
+test('a chat title never takes a name from a contact', t => {
+  for (const [name, title] of [['Mom Cell', 'Mom'], ['Mom', 'Mom'], ['Mom Cell', 'mom']]) {
+    const book = people(t, { contacts: [[annPhone, name]], chats: [[annPhone, [annPhone]], [trap, [stranger], title]] })
+    for (const exactly of [true, false]) assert.throws(() => book.find('Mom', exactly), { code: 'ambiguous' })
+  }
+})
+
+test('sending needs a whole name, and offers near matches instead of choosing one', t => {
+  const book = people(t, { contacts: [[annPhone, 'Megan Ito'], [bo, 'Call Me Al']], chats: [[team, [annPhone, bo], 'Book club']] })
+  for (const to of ['me', 'm', 'Meg', 'Bo', 'Book', 'Al Megan']) assert.equal(chosen(book, to), 'not_found', to)
+  assert.throws(() => book.find('Bo', true), error => error.details.candidates[0].chat === team)
+  assert.equal(chosen(book, 'megan'), annPhone)
+  assert.equal(chosen(book, 'book CLUB'), team)
+  assert.equal(book.find('Meg').handle, annPhone)
+})
+
+test('accents are optional in Latin names, but marks that change the word are not', t => {
+  const book = people(t, { contacts: [[annPhone, 'Zoë'], [ann, 'ハハ'], [bo, 'मोना']] })
+  assert.equal(chosen(book, 'zoe'), annPhone)
+  assert.equal(chosen(book, 'パパ'), 'not_found')
+  assert.equal(chosen(book, 'मीना'), 'not_found')
+  assert.equal(chosen(book, 'मोना'), bo)
+})
+
+test('sending to a local number needs the whole number in the country of the owner', t => {
+  const contacts = [['tel:+12079460000', 'Maine'], ['tel:+442079460000', 'London'], ['tel:+14165550100', 'Toronto']]
+  const from = me => people(t, { contacts, me: [ann, me] })
+  assert.equal(chosen(from('tel:+14165550199'), '(207) 946-0000'), 'tel:+12079460000')
+  assert.equal(chosen(from('tel:+14165550199'), '1 416 555 0100'), 'tel:+14165550100')
+  assert.equal(chosen(from('tel:+14165550199'), '020 7946 0000'), 'not_found')
+  assert.equal(chosen(from('tel:+14165550199'), '555-0100'), 'not_found')
+  assert.equal(chosen(from('tel:+447700900000'), '020 7946 0000'), 'tel:+442079460000')
+  assert.throws(() => people(t, { contacts }).find('(207) 946-0000', true),
+    error => error.code === 'not_found' && error.details.candidates[0].handle === '+12079460000')
+})
+
+test('one name with two phone numbers is a question when sending, even if one of them has a chat', t => {
+  const book = people(t, { contacts: [[annPhone, 'John Smith'], [bo, 'John Smith']], chats: [[bo, [bo]]] })
+  assert.equal(chosen(book, 'John Smith'), 'ambiguous')
+  assert.equal(book.find('John Smith').chat.id, bo)
+})

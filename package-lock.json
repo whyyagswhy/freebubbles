@@ -13,7 +13,11 @@
         "@modelcontextprotocol/node": "2.1.2",
         "@modelcontextprotocol/server": "2.5.0",
         "express": "5.3.0",
+        "libheif-js": "1.23.7",
         "oidc-provider": "9.16.1",
+        "smol-toml": "1.9.1",
+        "wasm-vips": "0.0.20",
+        "yaml": "2.9.1",
         "zod": "4.6.7"
       },
       "bin": {
@@ -824,6 +828,15 @@
         "node": ">= 0.6"
       }
     },
+    "node_modules/libheif-js": {
+      "version": "1.23.7",
+      "resolved": "https://registry.npmjs.org/libheif-js/-/libheif-js-1.23.7.tgz",
+      "integrity": "sha512-jX25Uc3WYfIG3w3FJAMOIsW+H1mbnjcTA9S0E+a272o4WKQNgUBXMhWpPFijvwzHU2D0nKVuNx0zJY4qYk0dwg==",
+      "license": "LGPL-3.0",
+      "engines": {
+        "node": ">=8.0.0"
+      }
+    },
     "node_modules/math-intrinsics": {
       "version": "1.1.0",
       "resolved": "https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz",
@@ -1237,6 +1250,18 @@
         "url": "https://github.com/sponsors/ljharb"
       }
     },
+    "node_modules/smol-toml": {
+      "version": "1.9.1",
+      "resolved": "https://registry.npmjs.org/smol-toml/-/smol-toml-1.9.1.tgz",
+      "integrity": "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==",
+      "license": "BSD-3-Clause",
+      "engines": {
+        "node": ">= 18"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/cyyynthia"
+      }
+    },
     "node_modules/statuses": {
       "version": "2.0.2",
       "resolved": "https://registry.npmjs.org/statuses/-/statuses-2.0.2.tgz",
@@ -1313,6 +1338,15 @@
         "node": ">= 0.8"
       }
     },
+    "node_modules/wasm-vips": {
+      "version": "0.0.20",
+      "resolved": "https://registry.npmjs.org/wasm-vips/-/wasm-vips-0.0.20.tgz",
+      "integrity": "sha512-d0fjl5JmMcVvSB6viiBalcNbcdiXnfImxUlCobMOqevcAWtoLo4l+KI27JKbR0Exd60HF+9wBBNTlC9AImHvfg==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=17.0.0"
+      }
+    },
     "node_modules/which": {
       "version": "2.0.2",
       "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
@@ -1333,6 +1367,21 @@
       "resolved": "https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz",
       "integrity": "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==",
       "license": "ISC"
+    },
+    "node_modules/yaml": {
+      "version": "2.9.1",
+      "resolved": "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz",
+      "integrity": "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==",
+      "license": "ISC",
+      "bin": {
+        "yaml": "bin.mjs"
+      },
+      "engines": {
+        "node": ">= 14.6"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/eemeli"
+      }
     },
     "node_modules/zod": {
       "version": "4.6.7",

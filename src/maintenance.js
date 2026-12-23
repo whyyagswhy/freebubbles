@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, release } from 'node:os'
+import { homedir, release, userInfo } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { check } from './data.js'
+import { check, dataPath } from './data.js'
 import { configured } from './engine.js'
 
 const kernel = release()
@@ -19,11 +19,11 @@ const units = resolve(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'sys
 const service = 'freebubbles.service'
 const timer = 'freebubbles-update.timer'
 const updater = 'freebubbles-update.service'
-const unavailable = 'A running Linux systemd user manager is required. On Windows use Ubuntu on WSL2 with systemd. Otherwise run freebubbles watch --follow and update manually.'
+const unavailable = 'A running Linux systemd user manager is required. On Windows use Ubuntu on WSL2 with systemd. Otherwise run freebubbles wait --follow and update manually.'
 const marker = '[Unit]\nX-Freebubbles-Managed=yes\n'
 
 function systemctl(...args) {
-  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 30000 })
+  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 120000 })
   check(!result.error && result.status === 0, 'systemd_unavailable', unavailable)
   return result.stdout.trim()
 }
@@ -41,7 +41,7 @@ function writeUnit(name, body) {
   mkdirSync(units, { recursive: true, mode: 0o700 })
   const path = join(units, name)
   const tmp = `${path}.${process.pid}`
-  writeFileSync(tmp, marker + body, { flag: 'wx', mode: 0o600 })
+  writeFileSync(tmp, marker + body, { flag: 'wx', mode: 0o600, flush: true })
   renameSync(tmp, path)
 }
 
@@ -50,7 +50,7 @@ function quote(value) {
   return JSON.stringify(value.replaceAll('%', '%%'))
 }
 
-function executablePaths() {
+export function executablePaths() {
   const target = join(root, 'bin/freebubbles')
   const entry = resolve(process.argv[1])
   const cli = managed ? join(current, 'bin/freebubbles') :
@@ -89,11 +89,12 @@ StandardError=null`
 
 function receiver(previous) {
   return `Description=Receive live messages with freebubbles
-StartLimitIntervalSec=300
-StartLimitBurst=5
-${command('--mode live watch --follow --json', previous)}
+StartLimitIntervalSec=0
+${command('--mode live wait --follow --json', previous)}
 Restart=always
 RestartSec=10
+KillMode=mixed
+TimeoutStopSec=90
 [Install]
 WantedBy=default.target
 `
@@ -106,6 +107,14 @@ function receiverActive() {
 function receiverInvocation() {
   return systemctl('show', service, '--property=InvocationID', '--value')
 }
+
+const environmentOf = (unit, name) => {
+  const setting = unit.match(new RegExp(`^Environment=("${name}=.*")$`, 'm'))?.[1]
+  return setting && JSON.parse(setting).slice(name.length + 1).replaceAll('%%', '%')
+}
+
+const receiverStore = () => environmentOf(readFileSync(join(units, service), 'utf8'), 'FREEBUBBLES_HOME') ??
+  join(home, '.local/share/freebubbles')
 
 function installReceiver(present) {
   check(configured(), 'no_live_provider', 'Run freebubbles setup first.')
@@ -134,7 +143,7 @@ function installReceiver(present) {
     }
     throw error
   }
-  return { unit: service, enabled: true, ...(restart && { next: 'Reconnect any dependent watch or serve commands.' }) }
+  return { unit: service, enabled: true, ...(restart && { next: 'Reconnect any dependent wait, mcp or serve commands.' }) }
 }
 
 function unitsFor(name, enable) {
@@ -169,6 +178,27 @@ WantedBy=timers.target
   return { unit: name, enabled: enable }
 }
 
+export function lingers() {
+  const { status, stdout, stderr } = spawnSync('loginctl', ['show-user', userInfo().username, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
+  if (status === 0) return stdout.trim() === 'yes'
+  return /not logged in or lingering/.test(stderr) ? false : undefined
+}
+
+export function keepRunning(owner = false) {
+  if (lingers() === false) spawnSync('loginctl', ['--no-ask-password', 'enable-linger'], { stdio: 'ignore', timeout: 10000 })
+  if (!owner || lingers() !== false) return
+  console.log('To keep messages coming after you log out, Linux may ask for the password of this machine.')
+  spawnSync('sudo', ['loginctl', 'enable-linger', userInfo().username], { stdio: 'inherit' })
+}
+
+export function stopService() {
+  systemctl('stop', service)
+}
+
+export function restartService() {
+  systemctl('restart', service)
+}
+
 export function manageService(action) {
   check(process.platform === 'linux', 'systemd_unavailable', unavailable)
   if (action !== 'status') return unitsFor(service, action === 'install')
@@ -176,7 +206,9 @@ export function manageService(action) {
   const installed = owned(service)
   return {
     installed,
+    ...(installed && receiverStore() !== resolve(dataPath('.')) && { other_store: true }),
     active: installed && receiverActive(),
+    linger: lingers(),
     auto_update: owned(timer) && systemctl('show', timer, '--property=ActiveState', '--value') === 'active'
   }
 }
@@ -192,9 +224,7 @@ export function update(options) {
   check(managed || linux, 'unsupported_platform', 'Update the CLI with your package manager. The engine runs on Linux.')
   const restart = linux && owned(service)
   const unit = restart ? readFileSync(join(units, service), 'utf8') : undefined
-  const setting = unit?.match(/^Environment=("FREEBUBBLES_ENGINE=.*")$/m)?.[1]
-  const custom = setting ? JSON.parse(setting).slice('FREEBUBBLES_ENGINE='.length).replaceAll('%%', '%') :
-    process.env.FREEBUBBLES_ENGINE
+  const custom = (unit && environmentOf(unit, 'FREEBUBBLES_ENGINE')) || process.env.FREEBUBBLES_ENGINE
   const dest = resolve(custom || join(home, '.freebubbles/engine'))
   const engine = linux && Boolean(statSync(join(dest, 'OpenBubbles/.archive-sha256'), { throwIfNoEntry: false })?.isFile())
   const args = managed
@@ -216,6 +246,6 @@ export function update(options) {
   }
   return {
     updated: Boolean(managed || engine || restart), cli: managed, engine,
-    next: managed ? 'Restart any foreground watch or serve commands.' : 'Use your package manager to update the CLI.'
+    next: managed ? 'Restart any foreground wait, mcp or serve commands.' : 'Use your package manager to update the CLI.'
   }
 }

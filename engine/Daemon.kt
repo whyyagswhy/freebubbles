@@ -8,9 +8,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.util.Base64
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -29,6 +30,10 @@ private fun emit(fields: Map<String, Any?>) {
 internal fun ConversationData.isGroupChat(): Boolean =
     participants.distinct().size > 2 || !cvName.isNullOrBlank()
 
+private object NoProgress : AttachmentProgressCallback {
+    override fun onProgress(transferred: ULong, total: ULong) {}
+}
+
 private class Acknowledger(private val pipeline: EventPipeline) {
     private val executor = Executors.newSingleThreadExecutor {
         Thread(it, "pipeline-ack").apply { isDaemon = true }
@@ -46,6 +51,26 @@ private class Acknowledger(private val pipeline: EventPipeline) {
     }
 }
 
+// The iPhone may answer before the SMS itself is out. The answer then waits, so that it always comes second.
+private class SmsRelay(val id: String, val sender: String, val conversation: ConversationData) {
+    private var announced = false
+    private var early: Pair<String, MessageInst>? = null
+
+    @Synchronized
+    fun hold(ack: String, answer: MessageInst): Boolean {
+        if (!announced) early = ack to answer
+        return !announced
+    }
+
+    @Synchronized
+    fun announce(): Pair<String, MessageInst>? {
+        announced = true
+        return early
+    }
+}
+
+private const val PHONE_REFRESH_MS = 600_000L
+
 private class Session(
     val handle: SharedPushStateHandle,
     val handles: List<String>,
@@ -54,20 +79,29 @@ private class Session(
 ) : MessageReceiver {
     val keychain = Keychain(handle, state)
     private val confirmations = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val uploads = Uploads()
+    private val relays = ConcurrentHashMap<String, SmsRelay>()
+    private val phoneRefreshed = mutableMapOf<String, Long>()
 
     override fun onMessage(id: String, event: PushEvent) {
         when (event) {
             is PushEvent.Message -> {
                 try {
-                    val frame = event.v1.intakeFrame(handles)
+                    val answer = event.v1.message is PushChatMessage.SmsConfirmSent && !event.v1.verificationFailed
+                    val relay = if (answer) relays[event.v1.id] else null
+                    if (relay != null) {
+                        if (!relay.hold(id, event.v1)) forwardAnswer(relay, id, event.v1)
+                        return
+                    }
+                    val received = if (answer && event.v1.sender == null) event.v1.copy(sender = handles.first()) else event.v1
+                    val frame = received.intakeFrame(handles)
                     if (frame == null) acknowledger.ack(id) else emit(frame + ("ack" to id))
                 } catch (_: Throwable) {}
             }
             is PushEvent.SendConfirm -> {
                 val ok = event.error == null
-                emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok)
+                emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok, "ack" to id)
                 confirmations[event.uuid]?.complete(ok)
-                acknowledger.ack(id)
             }
             else -> acknowledger.ack(id)
         }
@@ -76,6 +110,7 @@ private class Session(
     suspend fun contacts(): List<Map<String, String>> {
         val client = CardDavClient(URI("https://contacts.icloud.com/"), { getContactsHeaders(handle) }, true)
         val names = mutableMapOf<String, String>()
+        val region = phoneRegion(handles)
         for (book in client.discover()) {
             val changes = client.changes(book, null)
             check(changes.complete)
@@ -86,43 +121,129 @@ private class Session(
                     val card = parseVCard(row.vcard) ?: continue
                     val name = card.name?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                     for (email in card.emails) names["mailto:${email.trim().lowercase()}"] = name
-                    for (phone in card.phones) {
-                        val number = phone.filter { it.isDigit() || it == '+' }
-                        if (number.isNotEmpty()) names["tel:$number"] = name
-                    }
+                    for (phone in card.phones) phoneHandle(phone, region)?.let { names[it] = name }
                 }
             }
         }
         return names.map { (key, value) -> mapOf("handle" to key, "name" to value) }
     }
 
+    suspend fun download(id: Long, request: JSONObject) {
+        val path = requireNotNull(request.stringOrNull("path"))
+        val limit = requireNotNull((request.opt("limit") as? Number)?.toLong())
+        val source = requireNotNull(request.optJSONObject("source"))
+        val file = File(path)
+        require(limit > 0 && file.isAbsolute && !file.exists())
+        if (source.has("inline")) {
+            val bytes = Base64.getDecoder().decode(requireNotNull(source.stringOrNull("inline")))
+            if (bytes.size > limit) return emit("id" to id, "error" to "too_large")
+            file.writeBytes(bytes)
+        } else {
+            val variants = requireNotNull(source.optJSONArray("mmcs"))
+            require(variants.length() > 0)
+            val largest = (0 until variants.length()).map { mmcsFromJson(requireNotNull(variants.optJSONObject(it))) }
+                .maxByOrNull { it.size }!!
+            if (largest.size > limit.toULong()) return emit("id" to id, "error" to "too_large")
+            try {
+                downloadMmcsFile(handle, largest, path, NoProgress)
+            } catch (_: Throwable) {
+                return emit("id" to id, "error" to "download_failed")
+            }
+        }
+        val size = file.length()
+        if (size > limit) return emit("id" to id, "error" to "too_large")
+        emit("id" to id, "result" to mapOf("size" to size))
+    }
+
+    suspend fun upload(id: Long, request: JSONObject) {
+        val path = requireNotNull(request.stringOrNull("path"))
+        val file = File(path)
+        require(file.isAbsolute && file.isFile)
+        val attachment = try {
+            uploadMmcsAttachment(handle, path, requireNotNull(request.stringOrNull("mime")),
+                requireNotNull(request.stringOrNull("uti")), requireNotNull(request.stringOrNull("name")), NoProgress)
+        } catch (_: Throwable) {
+            return emit("id" to id, "error" to "upload_failed")
+        }
+        emit("id" to id, "result" to mapOf("upload" to uploads.hold(attachment), "size" to file.length()))
+    }
+
+    fun releaseUploads(id: Long, request: JSONObject) {
+        val tokens = requireNotNull(request.optJSONArray("uploads"))
+        val released = (0 until tokens.length()).count { uploads.take(requireNotNull(tokens.opt(it) as? String)) != null }
+        emit("id" to id, "result" to mapOf("released" to released))
+    }
+
+    // The phone that owns the number. The device list is cached, so look again for a phone that signed in later.
+    private suspend fun phoneFor(number: String): MessageTarget? {
+        getSmsForwardTarget(handle, number)?.let { return it }
+        val now = System.nanoTime() / 1_000_000
+        if (phoneRefreshed[number]?.let { now - it < PHONE_REFRESH_MS } == true) return null
+        getSmsTargets(handle, number, true)
+        phoneRefreshed[number] = now
+        return getSmsForwardTarget(handle, number)
+    }
+
+    suspend fun smsStatus(id: Long, request: JSONObject) {
+        val asked = request.stringOrNull("number")
+        var failed = false
+        val numbers = handles.filter { it.startsWith("tel:") && (asked == null || it == asked) }.filter {
+            try { phoneFor(it) != null } catch (_: Throwable) { failed = true; false }
+        }
+        if (failed && numbers.isEmpty()) emit("id" to id, "error" to "phone_lookup_failed")
+        else emit("id" to id, "result" to mapOf("numbers" to numbers))
+    }
+
     suspend fun push(id: Long, request: JSONObject) {
         require((request.opt("id") as? Number)?.toString()?.toLongOrNull() != null)
         val participants = pushParticipants(request)
-        val message = pushMessage(request, participants)
         val requestedSender = request.opt("sender")
         require(request.isNull("sender") || requestedSender is String)
         val sender = handles.firstOrNull { it == requestedSender }
             ?: handles.firstOrNull { it in participants } ?: handles.first()
-        val conversation = ConversationData(participants, null, null, null)
+        val phone = if (request.stringOrNull("service") != "sms") null else {
+            require(sender.startsWith("tel:"))
+            val found = try { phoneFor(sender) } catch (_: Throwable) {
+                return emit("id" to id, "error" to "phone_lookup_failed")
+            }
+            found ?: return emit("id" to id, "error" to "no_sms_phone")
+        }
+        val message = pushMessage(request, participants, sender, uploads::take)
+        val conversation = pushConversation(request, participants, handles, sender)
         val instance = newMsg(conversation, sender, message).copy(
-            id = UUID.randomUUID().toString().uppercase(),
-            sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = null)
+            id = pushId(request, message),
+            sentTimestamp = (System.currentTimeMillis() * 1_000_000L).toULong(), target = phone?.let { listOf(it) })
+        if (!message.awaitsConfirmation()) {
+            sendMessage(handle, instance)
+            emit("id" to id, "result" to mapOf("message" to instance.id, "sent" to true))
+            return
+        }
+        val relay = if ((message as? PushChatMessage.Message)?.v1?.service is MessageType.Sms)
+            SmsRelay(instance.id, sender, conversation) else null
         val confirm = CompletableDeferred<Boolean>()
         confirmations[instance.id] = confirm
+        if (relay != null) relays[instance.id] = relay
         try {
             sendMessage(handle, instance)
             when (withTimeoutOrNull(30_000) { confirm.await() }) {
                 true -> {
                     emit(checkNotNull(instance.intakeFrame(handles)))
-                    emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true))
+                    emit("id" to id, "result" to mapOf("message" to instance.id, "confirmed" to true, "sms" to relay?.let { "pending" }))
                 }
                 false -> emit("id" to id, "error" to "send_failed")
                 null -> emit("id" to id, "error" to "unconfirmed")
             }
         } finally {
             confirmations.remove(instance.id)
+            relay?.announce()?.let { (ack, answer) -> forwardAnswer(relay, ack, answer) }
         }
+    }
+
+    private fun forwardAnswer(relay: SmsRelay, ack: String, received: MessageInst) {
+        relays.remove(relay.id)
+        val frame = received.copy(sender = received.sender ?: relay.sender, conversation = relay.conversation)
+            .intakeFrame(handles)
+        if (frame == null) acknowledger.ack(ack) else emit(frame + mapOf("ack" to ack, "target" to relay.id))
     }
 }
 
@@ -250,8 +371,27 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
         } catch (_: Throwable) {
             return mapOf("state" to "session_error")
         }
-        return mapOf("state" to "done", "handle" to handle, "keychain" to Keychain(handle, stateDir).joinAtSignIn(circle))
+        return mapOf("state" to "done", "handle" to handle) + Keychain(handle, stateDir).joinAtSignIn(circle).fields()
     }
+}
+
+private fun appleReachable(): Boolean = try {
+    Socket().use { it.connect(InetSocketAddress("courier.push.apple.com", 443), 3_000) }
+    true
+} catch (_: Throwable) { false }
+
+private suspend fun signedOut(session: Session): Boolean {
+    val registration = try { getRegState(session.handle) } catch (_: Throwable) { null }
+    return registration is RegisterState.Failed && registration.retryWait == null
+}
+
+private suspend fun status(session: Session?, state: String): Map<String, Any?> {
+    if (session == null) return mapOf("connected" to false, "handles" to emptyList<String>(), "problem" to when {
+        !File(state, "account.plist").isFile -> null
+        appleReachable() -> "restore_failed"
+        else -> "offline"
+    })
+    return mapOf("connected" to true, "handles" to session.handles, "problem" to "signed_out".takeIf { signedOut(session) })
 }
 
 private suspend fun serve(state: String) {
@@ -278,7 +418,7 @@ private suspend fun serve(state: String) {
             when (request.getString("method")) {
                 "ack" -> try { acknowledger.ack(request.getString("event")) } catch (_: Throwable) {}
                 "enroll" -> {
-                    if (session != null) { emit("id" to id, "error" to "already_signed_in"); continue }
+                    if (session?.let { !signedOut(it) } == true) { emit("id" to id, "error" to "already_signed_in"); continue }
                     val active = Enrollment(state, pipeline)
                     enrollment = active
                     val result = active.begin(request.getString("code"), request.getString("email"), request.getString("password"))
@@ -287,7 +427,9 @@ private suspend fun serve(state: String) {
                         val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles,
+                            "keychain" to result["keychain"], "keychain_reason" to result["keychain_reason"],
+                            "keychain_via" to result["keychain_via"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
@@ -300,16 +442,14 @@ private suspend fun serve(state: String) {
                         val s = Session(handle, getHandles(handle), acknowledger, state)
                         session = s
                         pipeline.setReceiver(s)
-                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles, "keychain" to result["keychain"]))
+                        emit("id" to id, "result" to mapOf("state" to "done", "handles" to s.handles,
+                            "keychain" to result["keychain"], "keychain_reason" to result["keychain_reason"],
+                            "keychain_via" to result["keychain_via"]))
                     } else {
                         emit("id" to id, "result" to result)
                     }
                 }
-                "status" -> {
-                    val s = session
-                    if (s == null) emit("id" to id, "result" to mapOf("connected" to false, "handles" to emptyList<String>()))
-                    else emit("id" to id, "result" to mapOf("connected" to true, "handles" to s.handles))
-                }
+                "status" -> emit("id" to id, "result" to status(session, state))
                 "handles" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     emit("id" to id, "result" to mapOf("handles" to s.handles))
@@ -351,7 +491,11 @@ private suspend fun serve(state: String) {
                 }
                 "keychain-status" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    emit("id" to id, "result" to s.keychain.status())
+                    try {
+                        emit("id" to id, "result" to s.keychain.status())
+                    } catch (e: Throwable) {
+                        emit("id" to id, "error" to "keychain_failed", "reason" to joinReason(e))
+                    }
                 }
                 "clique-bottles", "clique-join" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
@@ -363,15 +507,31 @@ private suspend fun serve(state: String) {
                             emit("id" to id, "result" to mapOf("state" to "joined"))
                         }
                     } catch (e: KeychainError) {
-                        emit("id" to id, "error" to e.code)
-                    } catch (_: Throwable) {
-                        emit("id" to id, "error" to "keychain_failed")
+                        emit("id" to id, "error" to e.code, "reason" to e.reason)
+                    } catch (e: Throwable) {
+                        emit("id" to id, "error" to "keychain_failed", "reason" to joinReason(e))
                     }
+                }
+                "sms-status" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    s.smsStatus(id, request)
                 }
                 "push" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     try {
                         s.push(id, request)
+                    } catch (_: IllegalArgumentException) {
+                        emit("id" to id, "error" to "invalid_request")
+                    }
+                }
+                "download", "upload", "release-uploads" -> {
+                    val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
+                    try {
+                        when (request.getString("method")) {
+                            "download" -> s.download(id, request)
+                            "upload" -> s.upload(id, request)
+                            else -> s.releaseUploads(id, request)
+                        }
                     } catch (_: IllegalArgumentException) {
                         emit("id" to id, "error" to "invalid_request")
                     }

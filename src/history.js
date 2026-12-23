@@ -132,7 +132,7 @@ function publish(db, since) {
   const messages = db.prepare(`INSERT OR IGNORE INTO messages
     (id,chat,sender,time,text,reply_to,files,reaction,service,content)
     SELECT id, chat, sender, time, text, reply_to, ${files}, reaction, service,
-      iif(kind='reaction', json_object('part', json_extract(data,'$.part')), NULL) FROM temp.history h
+      iif(kind='reaction', json_object('part', json_extract(data,'$.part'), 'imported', json('true')), NULL) FROM temp.history h
     WHERE kind IN ('message','reaction') ORDER BY time, id`).run().changes
   const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes

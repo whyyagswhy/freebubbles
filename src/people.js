@@ -1,0 +1,174 @@
+import { check, messageTime, Problem } from './data.js'
+
+const email = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
+const fold = text => text.normalize('NFKD').toLowerCase().replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC')
+  .replace(/\s+/g, ' ').trim()
+const words = text => fold(text).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean)
+const countryCode = /^(1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3})/
+const digits = text => text.replace(/\D/g, '')
+export const bare = handle => handle.replace(/^(tel:|mailto:)/, '')
+
+export function handleOf(value) {
+  const text = bare(value.trim())
+  if (email.test(text)) return `mailto:${text.toLowerCase()}`
+  const phone = text.replace(/[\s().-]/g, '')
+  return /^\+[1-9]\d{6,14}$/.test(phone) ? `tel:${phone}` : null
+}
+
+const localPhone = value => /^[\d\s().-]+$/.test(value) && digits(value).length >= 7
+
+export class People {
+  constructor(db, me = []) {
+    this.db = db
+    this.me = me
+    this.contacts = db.prepare('SELECT handle, name FROM contacts').all()
+    this.names = new Map(this.contacts.filter(c => c.name && c.name !== c.handle).map(c => [c.handle, c.name]))
+  }
+
+  get chats() {
+    return this.allChats ??= this.db.prepare('SELECT id, title, members FROM chats').all()
+      .map(chat => ({ ...chat, members: JSON.parse(chat.members) }))
+  }
+
+  name(handle) {
+    return handle === 'me' ? 'me' : this.names.get(handle) ?? bare(handle)
+  }
+
+  isGroup({ id, members }) {
+    return members.length !== 1 || id.startsWith('group:')
+  }
+
+  title(chat) {
+    const named = chat.title && ![chat.id, chat.members.join(', ')].includes(chat.title)
+    if (named && (this.isGroup(chat) || !this.names.has(chat.members[0]))) return chat.title
+    const names = chat.members.map(member => this.name(member))
+    return names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ') || chat.id
+  }
+
+  chat(id) {
+    const row = this.db.prepare('SELECT id, title, members FROM chats WHERE id=?').get(id)
+    return row && { ...row, members: JSON.parse(row.members) }
+  }
+
+  direct(handle) {
+    const same = member => (handleOf(member) ?? member) === (handleOf(handle) ?? handle)
+    return this.chat(handle) ?? this.chats.find(chat => !this.isGroup(chat) && same(chat.members[0]))
+  }
+
+  last(id) {
+    return this.db.prepare(`SELECT time FROM messages WHERE chat=? ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`).get(id)?.time
+  }
+
+  known() {
+    return new Set([...this.contacts.map(c => c.handle), ...this.chats.flatMap(chat => chat.members)])
+  }
+
+  byName(text, exactly) {
+    const wanted = fold(text)
+    const parts = words(text)
+    const has = (name, fits) => {
+      const have = words(name)
+      return parts.every(part => have.some(word => fits(word, part)))
+    }
+    const people = [...this.names].map(([handle, name]) => ({ handle, name }))
+    const groups = this.chats.filter(chat => this.title(chat) === chat.title).map(chat => ({ chat, name: chat.title }))
+    const all = [...people, ...groups].map(entry => ({ ...entry, folded: fold(entry.name) }))
+    const exact = all.filter(entry => entry.folded === wanted)
+    if (exact.some(entry => entry.handle) || !parts.length || wanted === 'me') return exact
+    const whole = all.filter(entry => entry.handle && has(entry.folded, (word, part) => word === part))
+    if (exact.length || exactly) return [...exact, ...whole]
+    return all.filter(entry => has(entry.folded, (word, part) => word.startsWith(part)))
+  }
+
+  byPhone(text, exactly) {
+    const typed = digits(text)
+    const mine = this.me.find(handle => handle.startsWith('tel:'))
+    const code = mine && countryCode.exec(digits(mine))[0]
+    const full = code === '1' ? [typed.length === 10 ? `1${typed}` : typed] : [code + typed, code + typed.replace(/^0/, '')]
+    const fits = exactly ? number => code && full.includes(number) : number => number.endsWith(typed.replace(/^0+/, ''))
+    return [...this.known()].filter(handle => handleOf(handle)?.startsWith('tel:') && fits(digits(handle)))
+      .map(handle => ({ handle, name: this.name(handle) }))
+  }
+
+  destinations(entries, exactly) {
+    const found = new Map()
+    for (const person of Map.groupBy(entries, entry => entry.chat ? entry.chat.id : entry.name).values()) {
+      const targets = person.map(entry => entry.chat ? entry : { ...entry, chat: this.direct(entry.handle) })
+      const phones = person.filter(entry => entry.handle?.startsWith('tel:')).length
+      const active = exactly && phones > 1 ? targets : targets.filter(target => target.chat)
+      for (const target of active.length ? active : targets) found.set(target.chat?.id ?? target.handle, target)
+    }
+    return [...found.values()]
+  }
+
+  candidates(targets) {
+    return targets.map(({ chat, handle, name }) => ({ name: chat ? this.title(chat) : name,
+      ...(chat ? { chat: chat.id, ...(this.isGroup(chat) && { members: chat.members.map(member => this.name(member)) }), last: this.last(chat.id)?.replace(/\.\d+/, '') }
+        : { handle: bare(handle) }) }))
+      .sort((a, b) => (b.last ?? '').localeCompare(a.last ?? '')).slice(0, 10)
+  }
+
+  suggest(text) {
+    const parts = words(text)
+    return this.candidates(this.destinations([...this.names].map(([handle, name]) => ({ handle, name }))
+      .filter(({ name }) => parts.some(part => part.length > 2 && fold(name).includes(part.slice(0, 3))))).slice(0, 5))
+  }
+
+  find(value, exactly) {
+    const text = value.trim()
+    const chat = this.chat(text)
+    if (chat) return { chat }
+    const handle = handleOf(text)
+    if (handle) return { handle, chat: this.direct(handle) }
+    const phone = localPhone(text)
+    const targets = this.destinations(phone ? this.byPhone(text, exactly) : this.byName(text, exactly), exactly)
+    if (targets.length === 1) return targets[0]
+    if (targets.length) {
+      throw new Problem('ambiguous', `${targets.length} matches. Ask which one, then use its chat or handle.`,
+        { candidates: this.candidates(targets) })
+    }
+    const near = exactly ? this.candidates(this.destinations(phone ? this.byPhone(text) : this.byName(text))) : []
+    if (phone) {
+      throw new Problem('not_found', `${near.length ? 'That may be one of these.' : 'No contact has that number.'} Add the country code, like +14165550123.`,
+        near.length ? { candidates: near } : undefined)
+    }
+    const candidates = near.length ? near : this.suggest(text)
+    throw new Problem('not_found', candidates.length ? 'No exact match. Did you mean one of these?'
+      : 'No contact or chat has that name. Try find_contact or list_chats, or use a phone number or email.',
+    candidates.length ? { candidates } : undefined)
+  }
+
+  findChat(value, exactly) {
+    const { chat } = this.find(value, exactly)
+    check(chat, 'no_chat', 'You have no direct chat with that person yet.')
+    return chat
+  }
+
+  handles(value) {
+    if (value.trim().toLowerCase() === 'me') return ['me']
+    const handle = handleOf(value) ?? (this.known().has(value) ? value : null)
+    if (handle) return [...this.known(), handle].filter(item => (handleOf(item) ?? item) === handle)
+    const entries = (localPhone(value) ? this.byPhone(value) : this.byName(value)).filter(entry => entry.handle)
+    const names = new Set(entries.map(entry => entry.name))
+    if (names.size === 1) return entries.map(entry => entry.handle)
+    check(names.size === 0, 'ambiguous', `${names.size} people match. Ask which one, then use a handle.`,
+      { candidates: entries.slice(0, 10).map(({ name, handle }) => ({ name, handle: bare(handle) })) })
+    throw new Problem('not_found', 'No contact has that name. Try find_contact, or use a phone number or email.')
+  }
+
+  groups(members, title) {
+    return this.chats.filter(chat => this.isGroup(chat) && chat.members.toSorted().join() === members.join() &&
+      (!title || chat.title === title)).toSorted((a, b) => (this.last(b.id) ?? '').localeCompare(this.last(a.id) ?? ''))
+  }
+
+  group(members, { title, sms }) {
+    const guid = /^group:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+    return this.groups(members, title).find(chat => !chat.id.startsWith('group:') || guid.test(chat.id) === !sms)
+  }
+
+  member(value) {
+    const { chat, handle } = this.find(value, true)
+    check(!chat || !this.isGroup(chat), 'invalid_recipient', 'A list of recipients takes people, not a group chat.')
+    return handle ?? chat.members[0]
+  }
+}

@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=3cf42c6781ff0ea4abd5183b2ec29fd470f8f3ab01d46c22fa4e59c7c7e19c3d
+adapter_sha=98f0c7080bb8cb8b57224404ab53b622667ddea0313411f0c24079205a3c5c83
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -55,7 +55,7 @@ ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B206/OpenBu
 
 src=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
-dest=${1:-"$HOME/.freebubbles/engine"}
+dest=${1:-${FREEBUBBLES_ENGINE:-"$HOME/.freebubbles/engine"}}
 mkdir -p -- "$dest"
 dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."

@@ -3,14 +3,16 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { isolate, liveFixture } from './support.js'
+import { isolate, liveFixture, stored } from './support.js'
 
-function setup(platform, args, init = '', env = {}) {
+const setup = (platform, args, ...rest) => run(platform, ['setup', ...args], ...rest)
+
+function run(platform, args, init = '', env = {}) {
   return spawnSync(process.execPath, ['--input-type=module', '-e', `
     Object.defineProperty(process, 'platform', { value: '${platform}' })
     ${init}
     await import('./bin/freebubbles')
-  `, 'bin/freebubbles', 'setup', ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
+  `, 'bin/freebubbles', ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
 }
 
 const stubReader = `
@@ -23,21 +25,22 @@ const stubReader = `
   syncBuiltinESMExports()
 `
 
-test('Mac setup requires explicit hardware export and never offers a local sign-in', t => {
+test('Mac setup points to mac-code and never offers a local sign-in', t => {
   const home = isolate(t)
   const child = setup('darwin', ['--json'], stubReader)
   assert.equal(child.status, 0)
-  assert.match(JSON.parse(child.stdout).next, /freebubbles setup --hardware-only/)
+  assert.match(JSON.parse(child.stdout).next, /install\.sh \| bash -s -- mac-code/)
   assert.doesNotMatch(child.stderr, /isolated|normal/)
   assert.equal(existsSync(join(home, '.freebubbles')), false)
-  assert.equal(JSON.parse(setup('darwin', ['--json', '--hardware-only', '--contacts'], stubReader).stdout).error.code, 'usage')
 })
 
 test('Mac export isolates the Python interpreter', t => {
   isolate(t)
-  const child = setup('darwin', ['--hardware-only', '--json'], stubReader)
-  assert.equal(JSON.parse(child.stdout).error.code, 'hardware_failed')
-  assert.match(child.stderr, /isolated/)
+  for (const args of [['mac-code', '--json'], ['setup', '--hardware-only', '--json']]) {
+    const child = run('darwin', args, stubReader)
+    assert.equal(JSON.parse(child.stdout).error.code, 'hardware_failed')
+    assert.match(child.stderr, /isolated/)
+  }
 })
 
 function enroll(t, state, args = ['--no-history', '--no-contacts'], env = {}) {
@@ -50,19 +53,19 @@ function enroll(t, state, args = ['--no-history', '--no-contacts'], env = {}) {
     Object.defineProperty(process, 'stdin', { value: input })
     const write = process.stdout.write.bind(process.stdout)
     process.stdout.write = (data, ...args) => {
-      if (String(data).endsWith(': ')) setImmediate(() => input.write('x\\n'))
+      const answers = { Paste: 'T0FCx', Passcode: '246810', Device: '1' }
+      if (String(data).endsWith(': ')) setImmediate(() => input.write((answers[/[A-Z]\\w+/.exec(data)?.[0]] ?? 'x') + '\\n'))
       return write(data, ...args)
     }
   `
   return setup('linux', args, init, { FAKE_ENROLL: state, ...env })
 }
 
-test('Linux setup points to the installed Mac command and retains the first events', t => {
+test('Linux setup shows the one Mac command and retains the first events', t => {
   const child = enroll(t, 'done')
-  assert.equal(child.status, 0)
-  assert.match(child.stdout, /"messages": 2/)
-  assert.match(child.stdout, /freebubbles setup --hardware-only/)
-  assert.doesNotMatch(child.stdout, /npx/)
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /install\.sh \| bash -s -- mac-code/)
+  assert.deepEqual([stored('first').id, stored('during-setup').id], ['first', 'during-setup'])
 })
 
 test('a switch to SMS during setup explains the next step', t => {
@@ -95,19 +98,26 @@ test('a missing saved session points at the actual setup command', t => {
   assert.doesNotMatch(error.message, /Sign in with OpenBubbles/)
 })
 
-test('sign-in joins iCloud Keychain and says where the private passcode lives', t => {
-  const child = enroll(t, 'done', ['--no-history', '--no-contacts'], { FAKE_KEYCHAIN: 'joined' })
-  assert.equal(child.status, 0)
-  assert.match(child.stdout, /joins this box to iCloud Keychain/)
-  assert.match(child.stdout, /joined iCloud Keychain\. Its new device passcode is in .*keychain-passcode \(owner-only\)/)
-  assert.match(child.stdout, /"keychain": "joined"/)
+test('a sign-in that joins iCloud Keychain asks for no passcode and imports old messages later', t => {
+  const child = enroll(t, 'done', ['--no-contacts'], { FAKE_KEYCHAIN: 'joined' })
+  assert.equal(child.status, 0, child.stdout)
+  assert.doesNotMatch(child.stdout, /Passcode/)
+  assert.match(child.stdout, /^Old messages: waiting$/m)
 })
 
-test('a sign-in that cannot join iCloud Keychain skips the history import and points to unlock', t => {
-  const child = enroll(t, 'done', ['--history', '--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_FULL: '1' })
-  assert.equal(child.status, 0)
-  assert.match(child.stdout, /could not join iCloud Keychain by itself/)
-  assert.match(child.stdout, /"keychain": "needs_unlock"/)
-  assert.doesNotMatch(child.stdout, /imported_messages/)
-  assert.match(child.stdout, /freebubbles history unlock/)
+test('setup opens locked old messages itself, or says why it could not', t => {
+  const opened = enroll(t, 'done', ['--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock' })
+  assert.equal(opened.status, 0, opened.stdout)
+  assert.match(opened.stdout, /Passcode for Test/)
+  assert.doesNotMatch(opened.stdout, /246810/)
+  assert.match(opened.stdout, /^Old messages: waiting$/m)
+
+  const failed = enroll(t, 'done', ['--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_KEYCHAIN_REASON: 'circle_over', FAKE_EMPTY: '1' })
+  assert.equal(failed.status, 0, failed.stdout)
+  assert.match(failed.stdout, /^Old messages: locked \(iCloud Keychain needs_unlock, reason: circle_over\)$/m)
+  assert.match(failed.stdout, /tell_owner:[^]*freebubbles setup$/m)
+
+  const unsafe = enroll(t, 'done', ['--no-history', '--no-contacts'], { FAKE_KEYCHAIN: 'needs_unlock', FAKE_KEYCHAIN_REASON: 'sent to +15551234567' })
+  assert.equal(unsafe.status, 0)
+  assert.doesNotMatch(unsafe.stdout, /15551234567|reason|Passcode/)
 })

@@ -6,21 +6,30 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { application } from '../src/server.js'
+import { localApplication } from '../src/server.js'
+import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 
-export function isolate(t) {
+const homes = []
+process.on('exit', () => {
+  for (const home of homes) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+})
+
+export function isolate() {
   const home = mkdtempSync(join(tmpdir(), 'bubbles-'))
+  homes.push(home)
   delete process.env.DISPLAY
   delete process.env.WAYLAND_DISPLAY
   process.env.HOME = home
   process.env.FREEBUBBLES_HOME = home
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   return home
 }
 
 export function liveFixture(t) {
   const home = isolate(t)
+  const { PATH } = process.env
+  writeFileSync(join(home, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  process.env.PATH = `${home}:${PATH}`
   const root = join(home, '.freebubbles')
   const bin = join(root, 'engine/OpenBubbles/lib/runtime/bin')
   mkdirSync(bin, { recursive: true })
@@ -32,17 +41,8 @@ export function liveFixture(t) {
   copyFileSync('test/fake-engine.mjs', join(bin, 'java'))
   chmodSync(join(bin, 'java'), 0o700)
   t.after(() => {
-    delete process.env.FAKE_FAILURE
-    delete process.env.FAKE_EMPTY
-    delete process.env.FAKE_GROUP
-    delete process.env.FAKE_MIXED_GROUPS
-    delete process.env.FAKE_EVENTS
-    delete process.env.FAKE_JOURNAL
-    delete process.env.FAKE_REQUESTS
-    delete process.env.FAKE_FULL
-    delete process.env.FAKE_KEYCHAIN
-    delete process.env.FAKE_LOG
-    delete process.env.FAKE_MISSING
+    process.env.PATH = PATH
+    for (const name of Object.keys(process.env)) if (name.startsWith('FAKE_')) delete process.env[name]
   })
   return home
 }
@@ -54,16 +54,35 @@ export function cli(...args) {
   return result
 }
 
-export function owner(command, id, answer = id) {
+export function stored(id, mode = 'live') {
+  const provider = openProvider(mode)
+  try {
+    return provider.message(provider.locate(id))
+  } finally {
+    provider.db.close()
+  }
+}
+
+export function storedEvents(kind) {
+  const db = openDatabase('openbubbles')
+  try {
+    return db.prepare('SELECT * FROM events WHERE kind=? OR ? IS NULL ORDER BY seq').all(kind ?? null, kind ?? null)
+      .map(event => ({ ...event, data: JSON.parse(event.data) }))
+  } finally {
+    db.close()
+  }
+}
+
+export function owner(command, id, answer = command === 'deny' ? 'n' : 'y') {
   const child = spawnSync('python3', ['test/terminal.py', command, id, answer], {
     timeout: 10000, encoding: 'utf8'
   })
-  assert.equal(child.status, answer === id ? 0 : 1, child.stdout + child.stderr)
+  assert.equal(child.status, ['y', 'n'].includes(answer) ? 0 : 1, child.stdout + child.stderr)
   return child.stdout
 }
 
-export async function service(t, { mode = 'demo', write = true, callback } = {}) {
-  const provider = openProvider(mode)
+export async function service(t, { mode = 'demo', write = true, shared } = {}) {
+  const provider = shared ?? openProvider(mode)
   const listener = createServer()
   listener.listen(0, '127.0.0.1')
   await once(listener, 'listening')
@@ -71,9 +90,9 @@ export async function service(t, { mode = 'demo', write = true, callback } = {})
   const origin = `http://127.0.0.1:${port}`
   t.after(() => {
     listener.close()
-    provider.db.close()
+    if (!shared) provider.db.close()
   })
-  listener.on('request', application(provider, origin, callback, write))
+  listener.on('request', localApplication(provider, origin, write))
   return { port, origin, resource: origin + '/mcp' }
 }
 
@@ -85,5 +104,9 @@ export async function connect(t, url, token, mode = 'legacy', request = fetch) {
   })
   t.after(() => client.close())
   await client.connect(transport)
-  return { client, call: (name, args = {}) => client.callTool({ name, arguments: args }) }
+  const call = async (name, args = {}) => {
+    const response = await client.callTool({ name, arguments: args })
+    return { ...response, result: JSON.parse(response.content[0].text) }
+  }
+  return { client, call }
 }

@@ -1,0 +1,67 @@
+# Reference
+
+## History
+
+- Old messages import in the background after setup. `freebubbles status` shows the state.
+- `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
+- `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
+- `--since 2024-01-31` skips older messages. `--attachments` also downloads files.
+- `freebubbles setup --contacts --no-history` imports only contacts.
+- Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
+
+| Error | Fix |
+| --- | --- |
+| `wrong_passcode` | Enter the passcode that unlocks the chosen device. |
+| `no_trusted_devices` | Set a passcode on an iPhone, iPad or Mac that uses the same Apple Account. |
+| `keychain_unavailable` | Turn on iCloud Keychain (Passwords) on the iPhone. |
+| `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
+| `history_empty` | Turn on Messages in iCloud on the iPhone. |
+
+## Wake a command on new messages
+
+`freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
+
+## SMS
+
+SMS and MMS go through your iPhone, with text, photos and files.
+
+1. On the iPhone, sign in with the same Apple ID and open **Settings**, **Apps**, **Messages**, **Text Message Forwarding**.
+2. Turn on this machine. Its name usually starts with `Mac-`.
+3. Run `freebubbles status`. `sms` is `on` once the iPhone enables it, a text is forwarded, or an SMS is confirmed. `sms_next` says what is missing. SMS is optional.
+
+A chat whose last message was SMS is answered as SMS. So is a list of numbers that already has an SMS group. Add `--sms` to start one with a phone number, or a list of numbers, without iMessage. SMS has no reactions, typing or replies. If the iPhone has not confirmed a text, its state is `unconfirmed` with `sms: pending`. The same request changes to `sent` or `failed` when the iPhone answers. Check `freebubbles request ID` instead of sending it again.
+
+## Photos and files
+
+- `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one.
+- An iPhone HEIC photo is saved with a JPEG copy next to it (`jpeg` in the result). A Live Photo is saved with its video (`video`), unless it came from the iCloud import.
+
+## Groups
+
+- Name the people to start a group or to reach the one you already have: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. `--title` names a new group.
+- Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices.
+- A group from imported history cannot be sent to until a new message arrives in it.
+
+## Archives
+
+To read an old export without an Apple account, import it and add `--mode offline` to each command:
+
+```sh
+freebubbles --mode offline import-db ./chat.db
+freebubbles --mode offline search "map"
+```
+
+`import-db` reads a copy of a Mac's `chat.db`. Make the copy with `sqlite3 ~/Library/Messages/chat.db ".backup chat.db"`, because a plain `cp` can miss recent messages. `import-imsg` reads an [imsg](https://github.com/openclaw/imsg) history export.
+
+## Where data lives
+
+- `~/.freebubbles/state` holds the Apple session. Anyone who copies it can send as you.
+- `~/.local/share/freebubbles` holds the messages in plain text. `FREEBUBBLES_HOME` changes the location.
+
+For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `freebubbles setup --state PATH`.
+
+## Sign out and remove everything
+
+1. Remove the program. For the script install, run `bash ~/.freebubbles/cli/current/install.sh --uninstall`. It also removes the background service and the daily update. For the others, run `freebubbles service uninstall` first, then `npm uninstall -g freebubbles` or `brew uninstall freebubbles`.
+2. Back up what you want to keep. Then look inside `~/.freebubbles` and `~/.local/share/freebubbles` and delete the freebubbles files. `FREEBUBBLES_HOME` is a parent folder and a custom `--state` folder is private, so either one can hold unrelated files. Leave those in place.
+3. At [account.apple.com](https://account.apple.com), open **Devices** and remove this sign-in. It can look like the Mac that made the code.

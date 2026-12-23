@@ -7,59 +7,146 @@ function clean(value) {
   return printable(String(value ?? '').replace(/[\r\n\t]+/g, ' '))
 }
 
-function formatMessage(m, includeChat = false) {
-  const who = clean(m.contact && m.contact !== m.sender ? `${m.contact} (${m.sender})` : m.sender)
-  const time = clean(m.time ?? '')
-  const chat = includeChat ? ` [${clean(m.chat)}]` : ''
+const label = (name, id) => !id || name === id ? clean(name ?? id) : `${clean(name)}  (${clean(id)})`
+
+function formatMessage(m) {
+  const chat = m.chat ? ` [${label(m.chat_name, m.chat)}]` : ''
   const parts = []
-  if (m.text !== null && m.text !== undefined) parts.push(clean(m.text))
-  if (m.reaction) parts.push(`[reaction ${clean(m.reaction)}]`)
-  if (m.reply_to) parts.push(`[reply ${clean(m.reply_to)}]`)
-  if (Array.isArray(m.files) && m.files.length) {
-    const names = m.files.map(f => clean(typeof f === 'string' ? f : f?.name ?? '[attachment]'))
-    parts.push(`[files: ${names.join(', ')}]`)
-  }
-  const body = parts.join(' ') || '[no text]'
-  return `#${m.seq}  ${clean(m.id)}  ${time}${chat}  ${who}: ${body}`
+  if (m.text) parts.push(clean(m.text))
+  if (m.reacted) parts.push(`[${clean(m.reacted)} on ${clean(m.to)}]`)
+  if (m.unreacted) parts.push(`[removed ${clean(m.unreacted)} on ${clean(m.to)}]`)
+  if (m.reply_to) parts.push(`[reply to ${clean(m.reply_to)}]`)
+  if (m.files) parts.push(`[files: ${m.files.map(file => clean(file.name)).join(', ')}]`)
+  if (m.edited) parts.push('[edited]')
+  if (m.unsent) parts.push('[unsent]')
+  return `${clean(m.id)}  ${clean(m.time ?? '')}${chat}  ${clean(m.from)}: ${parts.join(' ') || '[no text]'}`
 }
 
-function formatChat(c) {
-  const label = c.title === c.id ? clean(c.id) : `${clean(c.title)}  (${clean(c.id)})`
-  return `${label}  ${c.messages} ${c.messages === 1 ? 'message' : 'messages'}`
+function formatChat({ chat, name, unread, last }) {
+  const newest = last ? `\n    ${clean(last.time ?? '')}  ${clean(last.from)}: ${clean(last.text)}` : ''
+  return `${label(name, chat)}${unread ? `  ${unread} unread` : ''}${newest}`
 }
+
+function formatStatus(command, result) {
+  const lines = [
+    `${result.mode}${result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
+    `Chats: ${result.chats}  Contacts: ${result.contacts}  Messages: ${result.messages}  Cursor: ${result.cursor}`
+  ]
+  if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
+  if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
+  if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
+  lines.push(...formatHistory(result), ...formatSms(result))
+  if (command === 'doctor') {
+    lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
+      `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
+  }
+  lines.push(...formatLeft(result))
+  return lines.join('\n')
+}
+
+function formatHistory({ keychain, keychain_reason, history, history_next }) {
+  if (!history) return []
+  const reason = keychain_reason ? `, reason: ${clean(keychain_reason)}` : ''
+  return [`Old messages: ${clean(history)}${keychain && keychain !== 'joined' ? ` (iCloud Keychain ${clean(keychain)}${reason})` : ''}`,
+    ...(history_next ? [clean(history_next)] : [])]
+}
+
+function formatLeft({ tell_owner, next }) {
+  return [...(next ? [`Next: ${next}`] : []), ...(tell_owner ? ['', 'tell_owner:', ...tell_owner.split('\n').map(line => line && `  ${line}`)] : [])]
+}
+
+const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
+
+function formatSetup(result) {
+  const { connected, tools, problem, access } = result
+  if (!connected) return [...(tools ? [tools, ''] : []), ...formatLeft(result)]
+  return [
+    '', `Connected to iMessage as ${result.handles.map(handle => clean(handle.replace(/^(tel:|mailto:)/, ''))).join(', ')}.`,
+    `Send access: ${access}. Change it with: freebubbles access read|ask|send`,
+    ...formatHistory(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
+  ]
+}
+
+function formatClient(c) {
+  const lines = [`${c.client}: ${clean(c.config)}`]
+  if (c.snippet) lines.push('', printable(c.snippet.trimEnd()), '')
+  if (c.command) lines.push(`  Or run: ${clean(c.command)}`)
+  if (c.skill) lines.push(`  Skill: ${clean(c.skill)}${c.skill_source ? ` (copy of ${clean(c.skill_source)})` : ''}`)
+  if (c.next) lines.push(`  ${clean(c.next)}`)
+  return lines.join('\n')
+}
+
+const day = time => time.slice(0, 10)
+
+function formatConnection({ name, type, access, state, expires, last_used, only_at }) {
+  const until = !expires ? '' : state === 'expired' ? ` on ${day(expires)}` : type === 'app' ? `, ends if unused until ${day(expires)}` : `, expires ${day(expires)}`
+  return `  ${clean(name)}  (${type}, may ${access})  ${state}${until}, ${last_used ? `last used ${day(last_used)}` : 'never used'}${only_at ? `, only at ${clean(only_at)}` : ''}`
+}
+
+function formatRemote(result) {
+  const { remote, url, reachable, problem, warning, code, allows, key, name, access, state, expires, claude, chatgpt, cloudflare, connections, next } = result
+  const lines = []
+  if (remote) lines.push(remote === 'on' ? `Remote is on${reachable ? ' and answers from the internet' : ''}.` : 'Remote is off.')
+  if (key) lines.push(`Key: ${key}`, `Name: ${name}`, `May: ${access}`, ...(expires ? [`Expires: ${day(expires)}`] : []))
+  else if (state) lines.push(`${clean(name)}: ${state}`)
+  if (url) lines.push(`Address: ${url}`)
+  if (problem ?? result.this_network) lines.push(clean(problem ?? result.this_network))
+  if (code) lines.push(`Pairing code: ${code}  (one app, 10 minutes${allows === 'send' ? '' : `, may allow at most: ${allows}`})`)
+  if (warning) lines.push(clean(warning))
+  if (claude) lines.push('', `Claude: ${claude}`, '', `ChatGPT: ${chatgpt}`, '', ...(cloudflare ? [clean(cloudflare)] : []),
+    'The page that opens asks for the pairing code. For the next app, run freebubbles remote on again.')
+  if (connections) lines.push(...connections.map(formatConnection))
+  if (next) lines.push(clean(next))
+  return lines.join('\n')
+}
+
+export const inDemo = text => text.replaceAll('freebubbles remote', 'freebubbles --mode demo remote')
 
 export function formatOutput(command, result) {
-  if (result.error) return `${clean(result.error.code)}: ${clean(result.error.message)}`
+  if (result.error) {
+    const { code, message, reason, candidates = [], request_id } = result.error
+    return [`${clean(code)}: ${clean(message)}${reason ? ` (reason: ${clean(reason)})` : ''}`,
+      ...candidates.map(c => `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`),
+      ...(request_id ? [`request_id: ${clean(request_id)}`] : []), ...formatLeft(result)].join('\n')
+  }
   switch (command) {
+    case 'setup':
+      return formatSetup(result).join('\n')
     case 'chats':
       return result.chats.map(formatChat).join('\n') || 'No chats.'
     case 'doctor':
-    case 'status': {
-      const lines = [
-        `${result.mode}${result.connected ? ' (connected)' : ''}`,
-        `Chats: ${result.chats}  Contacts: ${result.contacts}  Messages: ${result.messages}  Cursor: ${result.cursor}`
-      ]
-      if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
-      if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
-      if (command === 'doctor') {
-        lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
-          `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`,
-          `Remote: ${result.remote.state}`, result.next)
-      }
-      return lines.join('\n')
-    }
-    case 'handles':
-      return result.handles.map(clean).join('\n')
-    case 'chat':
-      return `${clean(result.title)}  (${clean(result.id)})\nMembers: ${result.members.map(clean).join(', ')}`
+    case 'status':
+      return formatStatus(command, result)
+    case 'connect':
+      return result.clients.map(formatClient).join('\n')
     case 'contacts':
       return result.contacts.map(c => `${clean(c.name)}  ${clean(c.handle)}`).join('\n') || 'No contacts.'
-    case 'history':
+    case 'message':
+      return result.id && [formatMessage(result),
+        ...(result.reactions ?? []).map(r => `  ${clean(r.reaction)} from ${clean(r.from)}`),
+        ...(result.edits ?? []).map(e => `  before the edit at ${clean(e.time)}: ${clean(e.was)}`)].join('\n')
+    case 'read':
     case 'search':
-    case 'watch': {
+    case 'wait': {
       if (!result.messages.length) return command === 'search' ? 'No matching messages.' : 'No messages.'
-      const lines = result.messages.map(m => formatMessage(m, command !== 'history'))
-      return [...lines, `Cursor: ${result.cursor}`].join('\n')
+      const lines = result.messages.map(formatMessage)
+      if (command === 'read') lines.unshift(label(result.name, result.chat))
+      if (result.older) lines.push(`Older: --before ${result.older}`)
+      if (result.cursor !== undefined) lines.push(`Cursor: ${result.cursor}`)
+      return lines.join('\n')
     }
+    case 'send':
+    case 'react':
+    case 'mark-read':
+    case 'typing':
+    case 'request':
+    case 'approve':
+    case 'deny':
+      return [`${clean(result.state)}${result.to ? `: ${clean(result.to)}` : ''}`, `request_id: ${clean(result.request_id)}`,
+        ...(result.message ? [`message: ${clean(result.message)}`] : []), ...(result.next ? [clean(result.next)] : [])].join('\n')
+    case 'remote':
+      return formatRemote(result)
+    case 'access':
+      return `${result.access}: ${result.means}`
   }
 }

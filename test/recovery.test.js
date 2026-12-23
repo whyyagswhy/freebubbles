@@ -1,0 +1,441 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { saveAccess } from '../src/access.js'
+import { append, processLock } from '../src/data.js'
+import { setOnMessage } from '../src/on-message.js'
+import { OpenBubbles } from '../src/provider.js'
+import { People } from '../src/people.js'
+import { act, sendNow } from '../src/send.js'
+import { cli, liveFixture } from './support.js'
+
+const friend = 'mailto:friend@example.invalid'
+const frame = id => ({ event: 'message', id, sender: friend, members: [friend], service: 'imessage',
+  parts: [{ type: 'text', idx: 0, text: id }], time: new Date().toISOString() })
+const lines = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean) : []
+const requests = () => lines(process.env.FAKE_REQUESTS).map(line => JSON.parse(line))
+const pushes = () => requests().filter(request => request.method === 'push')
+const arrive = (...ids) => writeFileSync(process.env.FAKE_EVENTS, JSON.stringify(ids.map(frame)))
+
+async function until(ready) {
+  while (!await ready()) await sleep(25)
+}
+
+function box(t) {
+  const home = liveFixture(t)
+  process.env.FAKE_EVENTS = join(home, 'events.json')
+  process.env.FAKE_JOURNAL = join(home, 'journal.json')
+  process.env.FAKE_REQUESTS = join(home, 'requests.ndjson')
+  process.env.FAKE_PROBLEM = join(home, 'problem')
+  arrive()
+  assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
+  saveAccess('openbubbles', 'send')
+  return home
+}
+
+function open(t) {
+  const provider = new OpenBubbles()
+  t.after(() => { provider.ended = true; provider.engine.close(); provider.lock?.close(); provider.db.close() })
+  return provider
+}
+
+function receiver(t) {
+  const child = spawn('bin/freebubbles', ['--mode', 'live', 'wait', '--follow', '--json'], { stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  return child
+}
+
+const engineOf = child => Number(spawnSync('pgrep', ['-P', String(child.pid), '-f', 'DaemonKt'], { encoding: 'utf8' }).stdout.split('\n')[0])
+const has = (provider, id) => provider.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)
+
+test('the receiver replaces a crashed engine and keeps running', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const store = open(t)
+  const log = join(home, 'runs')
+  setOnMessage(store.db, ['sh', '-c', 'cat > /dev/null; echo run >> "$0"; sleep 3', log])
+  arrive('before')
+  const child = receiver(t)
+  await until(() => lines(log).length === 1)
+  arrive('before', 'after')
+  process.kill(engineOf(child), 'SIGKILL')
+  await until(() => has(store, 'after'))
+  assert.equal(child.exitCode, null)
+  await until(() => lines(log).length === 2)
+  await sleep(500)
+  assert.equal(lines(log).length, 2, 'a command that outlives the engine is not started twice')
+})
+
+test('a send that was going out when the engine died is not lost, not repeated and settles by itself', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  await provider.end()
+  provider.ended = false
+  process.env.FAKE_FAILURE = 'dies_mid_send'
+  await assert.rejects(provider.online().then(() => provider.decide(provider.propose('direct', { address: friend, text: 'mid', request_id: 'mid-send-1' }), true)))
+  assert.equal(provider.proposal('mid-send-1').state, 'unknown')
+  delete process.env.FAKE_FAILURE
+  await provider.online()
+  await provider.engine.received
+  const { state, result } = provider.proposal('mid-send-1')
+  assert.equal(state, 'accepted')
+  assert.equal(provider.message(provider.locate(result.message)).text, 'mid')
+  assert.equal(pushes().length, 1)
+  assert.equal(pushes()[0].uuid, result.message)
+  await until(() => JSON.parse(readFileSync(process.env.FAKE_JOURNAL, 'utf8')).pending.length === 0)
+})
+
+test('a confirmation nobody waits for is acknowledged, so the engine can forget it', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  provider.engine.child.stdout.push(Buffer.from('{"event":"send_confirm","uuid":"unknown","ok":true,"ack":"old"}\n'))
+  await until(() => requests().some(({ method, event }) => method === 'ack' && event === 'old'))
+  assert.equal(provider.engine.skipped, 0)
+})
+
+test('a receiver that never gets ready does not hold up a command for ever', { timeout: 40000 }, async t => {
+  box(t)
+  const lock = processLock('receiver.lock')
+  t.after(() => lock.close())
+  await assert.rejects(open(t).connect(), { code: 'engine_busy' })
+})
+
+test('while Apple is out of reach the receiver stays up, status says why, and it reconnects by itself', { timeout: 40000 }, async t => {
+  box(t)
+  const store = open(t)
+  writeFileSync(process.env.FAKE_PROBLEM, 'offline')
+  const child = receiver(t)
+  await until(() => store.db.prepare('SELECT problem FROM receiver').get()?.problem)
+  const { error, ...status } = cli('status')
+  assert.equal(error.code, 'offline')
+  assert.match(error.message, /reconnects by itself/)
+  assert.equal(status.tell_owner, undefined)
+  assert.equal(cli('send', friend, 'later').error.code, 'offline')
+  assert.equal(cli('read', friend).messages.length, 1)
+  assert.equal(pushes().length, 0)
+  arrive('missed')
+  rmSync(process.env.FAKE_PROBLEM)
+  await until(() => has(store, 'missed'))
+  assert.equal(child.exitCode, null)
+  await until(() => !store.db.prepare('SELECT problem FROM receiver').get().problem)
+  assert.equal(cli('status').connected, true)
+})
+
+test('status tells the owner to sign in again when Apple ended the session', { timeout: 20000 }, async t => {
+  box(t)
+  writeFileSync(process.env.FAKE_PROBLEM, 'signed_out')
+  const status = cli('status')
+  assert.equal(status.connected, true)
+  assert.match(status.problem, /owner runs freebubbles setup/)
+})
+
+test('a full disk delays a message instead of losing it', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { page_count } = owner.db.prepare('PRAGMA page_count').get()
+  owner.db.exec(`PRAGMA max_page_count=${page_count}`)
+  const big = { ...frame('big'), parts: [{ type: 'text', idx: 0, text: 'x'.repeat(400000) }], ack: 'big-ack' }
+  owner.engine.child.stdout.push(Buffer.from(JSON.stringify(big) + '\n'))
+  await until(() => owner.engine.problem)
+  assert.match(owner.status().problem, /cannot be saved/)
+  assert.ok(!requests().some(({ event }) => event === 'big-ack'))
+  owner.db.exec('PRAGMA max_page_count=1000000')
+  await until(() => requests().some(({ event }) => event === 'big-ack'))
+  assert.ok(has(owner, 'big'))
+  assert.equal(owner.status().problem, undefined)
+  assert.equal(owner.engine.skipped, 0)
+})
+
+test('the receiver takes the engine back from another process that started it first', { timeout: 30000 }, async t => {
+  box(t)
+  const agent = open(t)
+  agent.stayOnline()
+  await until(() => agent.engine.ready && agent.engine.server)
+  const child = receiver(t)
+  await until(() => engineOf(child) && agent.engine.ready && !agent.engine.child)
+  assert.equal((await agent.checked()).connected, true)
+  child.kill('SIGTERM')
+  assert.equal((await once(child, 'exit'))[0], 0)
+})
+
+test('stopping the receiver lets a send finish first', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  await owner.connect()
+  const held = Promise.withResolvers()
+  owner.engine.pending.set(-1, held)
+  const ending = owner.end()
+  await sleep(200)
+  assert.equal(owner.engine.failure, undefined)
+  await assert.rejects(owner.engine.call('push'), { code: 'engine_busy' })
+  owner.engine.pending.delete(-1)
+  owner.engine.idle.resolve()
+  await ending
+  assert.ok(owner.engine.failure)
+  assert.notEqual(owner.engine.child.exitCode ?? owner.engine.child.signalCode, null)
+})
+
+test('a deleted socket is made again, and others wait for it instead of starting a second engine', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.ready && owner.engine.server)
+  rmSync(owner.engine.socket)
+  const other = open(t)
+  const connecting = other.connect()
+  await sleep(500)
+  await owner.engine.share(owner.handles)
+  await connecting
+  assert.equal(other.engine.child, undefined)
+})
+
+test('an engine that ignores its closed input is killed, so the next one can start', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { child } = owner.engine
+  child.kill('SIGSTOP')
+  owner.engine.close()
+  await owner.online()
+  assert.equal(child.signalCode, 'SIGKILL')
+  assert.equal(owner.status().connected, true)
+})
+
+test('a message that an import brought first still reaches whoever waits for it', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  append(provider.db, { chats: [{ id: friend, title: 'Friend', members: [friend] }],
+    messages: [{ id: 'both', chat: friend, sender: friend, time: new Date().toISOString(), text: 'findable', service: 'imessage',
+      files: [{ name: null, mime: null, size: null, part: 1 }] }] })
+  provider.db.exec("UPDATE messages SET read='2026-01-01T00:00:00Z' WHERE id='both'")
+  const after = provider.latest()
+  const parts = [{ type: 'text', idx: 0, text: 'findable' }, { type: 'attachment', idx: 1, name: 'a.jpg', mime: 'image/jpeg', uti: 'public.jpeg', size: 3, source: { inline: 'eHh4' } }]
+  const deliver = () => provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
+  deliver()
+  const page = await provider.waitForMessages({ after, timeout: 5000 })
+  assert.deepEqual(page.messages.map(({ id }) => id), ['both'])
+  deliver()
+  await until(() => requests().filter(({ event }) => event === 'both-ack').length === 2)
+  assert.deepEqual((await provider.waitForMessages({ after: page.cursor, timeout: 0 })).messages, [])
+  assert.deepEqual(cli('search', 'findable').messages.map(({ id }) => id), ['both'])
+  assert.equal(await provider.withAttachment(provider.locate('both'), { size: 100 }, (path, { name }) => name), 'a.jpg')
+  assert.equal(provider.db.prepare("SELECT read FROM messages WHERE id='both'").get().read, '2026-01-01T00:00:00Z')
+})
+
+test('a cursor from a longer store does not hide new messages', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const { cursor } = await provider.waitForMessages({ after: 1000, timeout: 0 })
+  assert.equal(cursor, provider.latest())
+})
+
+test('a group SMS that was going out when the engine died waits for the iPhone', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  provider.db.prepare("INSERT INTO proposals (id,action,expires,state,result) VALUES ('sms-group-1',?,?,'unknown',?)").run(JSON.stringify({
+    kind: 'groupsend', service: 'sms', text: 'hi', destination: { members: ['tel:+15550100001', 'tel:+15550100002'] } }), Date.now(), '{"message":"SMS-1"}')
+  const emit = event => provider.engine.child.stdout.push(Buffer.from(JSON.stringify(event) + '\n'))
+  const state = () => provider.proposal('sms-group-1')
+  emit({ event: 'send_confirm', uuid: 'SMS-1', ok: true, ack: 'one' })
+  await until(() => state().state === 'accepted')
+  assert.equal(state().result.sms, 'pending')
+  emit({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'two', sender: 'mailto:me@example.invalid', members: ['tel:+15550100001'],
+    target: 'SMS-1', isGroup: false, time: new Date().toISOString() })
+  await until(() => state().result.sms === 'sent')
+})
+
+test('an answer from the iPhone that comes before the confirmation still settles the SMS', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const add = provider.db.prepare("INSERT INTO proposals (id,action,expires,state,result) VALUES (?,?,?,?,json_object('message',?))")
+  for (const [id, ok, state] of [['sent-sms', true, 'unknown'], ['failed-sms', false, 'unknown'], ['early-sms', false, 'sending']]) {
+    add.run(id, JSON.stringify({ kind: 'direct', service: 'sms', text: 'hi', sender: 'tel:+15550100009',
+      destination: { members: ['tel:+15550100001'] } }), Date.now(), state, `ID-${id}`)
+    await provider.receive({ event: 'sms_confirm_sent', ok, id: `answer-${id}`, sender: 'mailto:me@example.invalid',
+      members: ['tel:+15550100001'], target: `ID-${id}`, isGroup: false, time: new Date().toISOString() })
+    await provider.receive({ event: 'send_confirm', uuid: `ID-${id}`, ok: true })
+    const { state: settled, result } = provider.proposal(id)
+    assert.deepEqual([settled, result.sms], ok ? ['accepted', 'sent'] : ['failed', 'failed'])
+    assert.equal(provider.message(provider.locate(`ID-${id}`)).text, 'hi')
+  }
+})
+
+test('while missed messages come in after a start, status already says that the disk is full', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  const { page_count } = owner.db.prepare('PRAGMA page_count').get()
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([{ ...frame('big'), parts: [{ type: 'text', idx: 0, text: 'x'.repeat(400000) }] }]))
+  owner.db.exec(`PRAGMA max_page_count=${page_count}`)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.problem)
+  const other = open(t)
+  await other.connect()
+  const { connected, problem } = await other.checked()
+  assert.equal(connected, true)
+  assert.match(problem, /cannot be saved/)
+  owner.db.exec('PRAGMA max_page_count=1000000')
+  await until(() => has(owner, 'big'))
+})
+
+test('stopping the receiver lets a command finish, so it does not run twice', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const store = open(t)
+  const log = join(home, 'runs')
+  setOnMessage(store.db, ['sh', '-c', 'cat > /dev/null; echo run >> "$0"; sleep 2; echo done >> "$0"', log])
+  arrive('once')
+  const child = receiver(t)
+  await until(() => lines(log).length === 1)
+  child.kill('SIGTERM')
+  assert.equal((await once(child, 'exit'))[0], 0)
+  assert.deepEqual(lines(log), ['run', 'done'])
+  arrive('once', 'next')
+  receiver(t)
+  await until(() => has(store, 'next') && lines(log).length === 4)
+  await sleep(500)
+  assert.equal(lines(log).length, 4)
+})
+
+test('a receiver repairs the engine that a stopped update left behind', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
+  const home = box(t)
+  const store = open(t)
+  const jar = join(home, '.freebubbles/engine/daemon.jar')
+  chmodSync(jar, 0o600)
+  appendFileSync(jar, 'another version')
+  const pin = readFileSync('engine/build.sh', 'utf8').match(new RegExp(`linux-${process.arch}\\)[^)]*?ob_sha=(\\w+)`))[1]
+  writeFileSync(join(home, '.freebubbles/engine/OpenBubbles/.archive-sha256'), pin)
+  arrive('after')
+  receiver(t)
+  await until(() => has(store, 'after'))
+  assert.deepEqual(readFileSync(jar), readFileSync('engine/daemon.jar'))
+})
+
+test('a send that had to reconnect ends, so it does not keep the engine from the receiver', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.ready && owner.engine.server)
+  owner.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const child = spawn('bin/freebubbles', ['--json', 'send', friend, 'reconnects'], { stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  await until(() => owner.engine.sendDue)
+  owner.engine.close()
+  assert.equal((await once(child, 'exit'))[0], 0)
+  assert.equal(pushes().length, 1)
+})
+
+test('during an import a file goes out on the first try and an approval waits for its turn', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { engine } = owner
+  const order = []
+  const { write } = engine.output
+  engine.output.write = (line, ...rest) => {
+    order.push(JSON.parse(line).method)
+    return write.call(engine.output, line, ...rest)
+  }
+  let importing = true
+  const pages = (async () => {
+    while (importing) await engine.call('history-chats')
+  })()
+  t.after(() => { importing = false })
+  const path = join(home, 'a.png')
+  writeFileSync(path, 'x')
+  const context = { provider: owner, people: new People(owner.db, owner.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: friend, files: [path] })).state, 'sent')
+  const calls = order.filter(method => ['upload', 'push', 'history-chats'].includes(method))
+  assert.equal(calls[calls.indexOf('upload') + 1], 'push')
+  assert.equal(calls.filter(method => method === 'upload').length, 1)
+  assert.equal((await sendNow({ provider: owner }, owner.propose('direct', { address: friend, text: 'approved', request_id: 'approved-1' }))).state, 'accepted')
+  importing = false
+  await pages
+})
+
+test('a send that gave up cannot be approved later, and the same text can be sent again', { timeout: 40000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  provider.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const error = await act(context, 'send', { to: friend, text: 'once' }).catch(caught => caught)
+  assert.equal(error.code, 'engine_busy')
+  assert.equal(provider.proposal(error.details.request_id).state, 'failed')
+  assert.deepEqual(provider.waiting(), [])
+  provider.engine.pending.delete(-1)
+  assert.equal((await act(context, 'send', { to: friend, text: 'once' })).state, 'sent')
+  assert.equal(pushes().length, 1)
+})
+
+test('an SMS waits for the iPhone without holding up other sends', { timeout: 30000 }, async t => {
+  box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100009'
+  process.env.FAKE_SMS = 'pending'
+  const provider = open(t)
+  await provider.connect()
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  const sms = act(context, 'send', { to: '+15550100001', text: 'by sms', sms: true })
+  await until(() => pushes().length === 1)
+  assert.equal((await act(context, 'send', { to: friend, text: 'meanwhile' })).state, 'sent')
+  provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
+    members: ['tel:+15550100001'], target: pushes()[0].uuid, isGroup: false, time: new Date().toISOString() }) + '\n'))
+  assert.equal((await sms).state, 'sent')
+})
+
+test('a new group that was going out when the engine died is in the history afterwards', { timeout: 30000 }, async t => {
+  for (const service of [undefined, 'sms']) {
+    box(t)
+    process.env.FAKE_PHONE = 'tel:+15550100009'
+    process.env.FAKE_FAILURE = 'dies_mid_send'
+    const provider = open(t)
+    await provider.connect()
+    const members = ['tel:+15550100001', 'tel:+15550100002']
+    await assert.rejects(provider.decide(provider.propose('groupsend', { members, text: 'all', ...(service && { service }), request_id: 'new-group-1' }), true))
+    delete process.env.FAKE_FAILURE
+    await provider.online()
+    await provider.engine.received
+    const { state, result } = provider.proposal('new-group-1')
+    assert.equal(state, 'accepted')
+    assert.deepEqual(provider.chat(result.chat).members, members)
+    assert.equal(provider.message(provider.locate(result.message)).text, 'all')
+    assert.equal(pushes()[0].group_id, service ? undefined : result.chat.slice('group:'.length))
+  }
+})
+
+test('a new chat with a number that has no country code asks for it, and a short code keeps working', { timeout: 20000 }, async t => {
+  box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100009'
+  const provider = open(t)
+  await provider.connect()
+  provider.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone'), ('tel:54321','My Bank')")
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  await assert.rejects(act(context, 'send', { to: 'Bob Stone', text: 'hi' }), { code: 'no_country_code' })
+  append(provider.db, { chats: [{ id: 'tel:72345', title: 'tel:72345', members: ['tel:72345'] }],
+    messages: [{ id: 'code', chat: 'tel:72345', sender: 'tel:72345', time: new Date().toISOString(), text: '1234', service: 'sms' }] })
+  assert.equal((await act(context, 'send', { to: 'tel:72345', text: 'STOP' })).state, 'sent')
+  assert.equal((await act(context, 'send', { to: 'My Bank', text: 'BAL', sms: true })).state, 'sent')
+  assert.deepEqual(pushes().map(({ participants }) => participants), [['tel:72345'], ['tel:54321']])
+})
+
+test('the receiver reads contacts again when earlier ones have no country code', { timeout: 20000 }, async t => {
+  box(t)
+  const store = open(t)
+  store.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  receiver(t)
+  await until(() => requests().some(({ method }) => method === 'contacts-sync'))
+  await until(() => !store.db.prepare("SELECT 1 FROM contacts WHERE handle='tel:4165550123'").get())
+  store.db.exec("INSERT INTO contacts VALUES ('tel:4165550123','Bob Stone')")
+  const provider = open(t)
+  await provider.connect()
+  await provider.repairContacts()
+  assert.equal(requests().filter(({ method }) => method === 'contacts-sync').length, 1)
+})

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -62,7 +63,7 @@ function fixture(t) {
     mkdirSync(join(top, 'engine'))
     writeFileSync(join(top, 'package.json'), '{"name":"freebubbles"}\n')
     writeFileSync(join(top, 'package-lock.json'), '{}\n')
-    writeFileSync(join(top, 'bin/freebubbles'), `#!/bin/sh\necho "freebubbles ${sha}"\n`)
+    writeFileSync(join(top, 'bin/freebubbles'), `#!/bin/sh\necho "freebubbles ${sha}\${*:+ $*}"\n`)
     writeFileSync(join(top, 'engine/build.sh'), `printf 'build %s current=%s script=%s\\n' "$*" "$(readlink "$HOME/.freebubbles/cli/current")" "$0" >> "$FAKE_LOG"
 exit "\${FAKE_BUILD_FAIL:-0}"
 `)
@@ -341,4 +342,134 @@ test('install fails closed on locks and current links it does not own', t => {
   assert.match(foreign.stderr, /current exists and is not a freebubbles link/)
   assert.equal(readlinkSync(join(f.cli, 'current')), '/elsewhere')
   assert.equal(foreign.log, '')
+})
+
+function withoutNode(t, installed) {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  const root = f.env.FAKE_ROOT
+  const top = join(root, 'node-dist')
+  mkdirSync(join(top, 'bin'), { recursive: true })
+  mkdirSync(join(top, 'include'))
+  writeFileSync(join(top, 'bin/node'), `#!/bin/sh
+case "$*" in "-p process.versions.node") echo 24.24.0 ;; *) exec ${process.execPath} "$@" ;; esac
+`, { mode: 0o755 })
+  copyFileSync(join(root, 'fake/npm'), join(top, 'bin/npm'))
+  assert.equal(spawnSync('tar', ['-czf', join(root, 'node.tar.gz'), '-C', root, 'node-dist']).status, 0)
+  writeFileSync(join(root, 'fake/curl'), '#!/bin/sh\nprintf "curl %s\\n" "$*" >> "$FAKE_LOG"\nwhile [ "$1" != -o ]; do shift; done\ncp "$FAKE_ROOT/node.tar.gz" "$2"\n', { mode: 0o755 })
+  writeFileSync(join(root, 'fake/uname'), '#!/bin/sh\n[ "$1" = -m ] && echo x86_64 || echo Linux\n', { mode: 0o755 })
+  rmSync(join(root, 'fake/node'))
+  if (installed) writeFileSync(join(root, 'fake/node'), installed, { mode: 0o755 })
+  else for (const name of ['bash', 'tar', 'mkdir', 'rm', 'ln', 'readlink', 'mktemp', 'mv', 'cat', 'chmod', 'dirname', 'basename', 'cp', 'grep', 'sh', 'gzip', 'env', 'shasum', 'sha256sum']) {
+    const real = ['/bin/', '/usr/bin/'].map(dir => dir + name).find(existsSync)
+    if (real) symlinkSync(real, join(root, 'fake', name))
+  }
+  const digest = createHash('sha256').update(readFileSync(join(root, 'node.tar.gz'))).digest('hex')
+  const script = join(root, 'pinned.sh')
+  writeFileSync(script, readFileSync('install.sh', 'utf8').replace(/^(readonly node_sha_x64=).*$/m, '$1' + digest))
+  const path = installed ? f.env.PATH : join(root, 'fake')
+  return { ...f, install: (file = script) => f.run([], { PATH: path }, file), node: join(f.home, '.freebubbles/node') }
+}
+
+for (const [name, installed] of [['no Node', ''], ['an old Node', '#!/bin/sh\nexit 1\n']]) {
+  test(`Linux with ${name} gets one verified private Node and keeps it on a second run`, t => {
+    const f = withoutNode(t, installed)
+    const first = f.install()
+    assert.equal(first.status, 0, first.stderr)
+    assert.match(first.log, /nodejs\.org\/dist\/v24\.24\.0\/node-v24\.24\.0-linux-x64\.tar\.gz/)
+    assert.equal(existsSync(join(f.node, 'bin/node')), true)
+    assert.equal(existsSync(join(f.node, 'include')), false)
+    assert.match(first.stderr, /Installed freebubbles a{12}\.\nfreebubbles a{40} setup\n$/)
+    const second = f.install()
+    assert.equal(second.status, 0, second.stderr)
+    assert.doesNotMatch(second.log, /nodejs\.org/)
+    assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
+  })
+}
+
+test('a private Node with the wrong checksum is never installed', t => {
+  const f = withoutNode(t, '')
+  const refused = f.install('install.sh')
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /does not match its pinned checksum/)
+  assert.equal(existsSync(f.node), false)
+  assert.deepEqual(readdirSync(f.cli), ['releases'])
+})
+
+test('a lock left by a killed install does not block the next one', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  mkdirSync(f.cli, { recursive: true })
+  symlinkSync(String(spawnSync('true').pid), join(f.cli, '.lock'))
+  f.install()
+  assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
+})
+
+test('a lock from before a power cut does not block updates when another program got its process ID', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  mkdirSync(f.cli, { recursive: true })
+  symlinkSync(String(process.pid), join(f.cli, '.lock'))
+  const old = Date.now() / 1000 - 7200
+  lutimesSync(join(f.cli, '.lock'), old, old)
+  f.install()
+  assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
+})
+
+function mac(t, { node, tools = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'bubbles-mac-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fake = join(root, 'fake')
+  for (const dir of ['fake', 'home', 'tmp', 'node-dist/bin']) mkdirSync(join(root, dir), { recursive: true })
+  const put = (path, body) => writeFileSync(join(root, path), body, { mode: 0o755 })
+  put('fake/uname', '#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n')
+  put('fake/xcode-select', `#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n[ "$1" = --install ] || exit ${tools ? 0 : 2}\n`)
+  put('fake/curl', `#!/bin/sh
+for url; do :; done
+echo "$url" >> "$FAKE_LOG"
+while [ "$1" != -o ]; do shift; done
+case "$url" in *nodejs.org*) cp "$FAKE_ROOT/node.tar.gz" "$2" ;; *) echo synthetic > "$2" ;; esac
+`)
+  const answer = '#!/bin/sh\ncase "$1" in -e|--version) exit 0 ;; esac\necho "note" >&2\necho T0FCsynthetic\n'
+  put('node-dist/bin/node', answer)
+  put('fake/node', node ? answer : '#!/bin/sh\nexit 1\n')
+  assert.equal(spawnSync('tar', ['-czf', join(root, 'node.tar.gz'), '-C', root, 'node-dist']).status, 0)
+  const digest = createHash('sha256').update(readFileSync(join(root, 'node.tar.gz'))).digest('hex')
+  put('pinned.sh', readFileSync('install.sh', 'utf8').replace(/^(readonly node_sha_mac_arm64=).*$/m, '$1' + digest)
+    .replaceAll('/usr/bin/python3', join(fake, 'python3')))
+  put('fake/python3', '#!/bin/sh\n')
+  const run = (script = join(root, 'pinned.sh')) => {
+    const child = spawnSync('bash', ['-s', '--', 'mac-code'], { input: readFileSync(script), encoding: 'utf8', timeout: 20000, env: {
+      HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'), PATH: `${fake}:/usr/bin:/bin`, FAKE_ROOT: root, FAKE_LOG: join(root, 'log')
+    } })
+    assert.deepEqual([...readdirSync(join(root, 'home')), ...readdirSync(join(root, 'tmp'))], [])
+    return { ...child, log: existsSync(join(root, 'log')) ? readFileSync(join(root, 'log'), 'utf8') : '' }
+  }
+  return run
+}
+
+for (const node of [false, true]) {
+  test(`mac-code on a Mac ${node ? 'with' : 'without'} Node prints only the code and leaves nothing behind`, t => {
+    const result = mac(t, { node })()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, 'T0FCsynthetic\n')
+    assert.doesNotMatch(result.stderr, /T0FC/)
+    assert.equal(/nodejs\.org.*darwin-arm64/.test(result.log), !node)
+  })
+}
+
+test('mac-code refuses an unverified Node and leaves nothing behind', t => {
+  const result = mac(t)('install.sh')
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /pinned checksum/)
+})
+
+test('mac-code without Command Line Tools opens the Apple installer and says what to do', t => {
+  const result = mac(t, { tools: false })()
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /Command Line Tools[^]*click Install[^]*same command again/)
+  assert.match(result.log, /--install/)
+  assert.doesNotMatch(result.log, /https:/)
 })

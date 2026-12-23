@@ -1,96 +1,251 @@
 import { z } from 'zod'
-import { id, Problem } from './data.js'
+import { check, id, Problem } from './data.js'
+import { configured } from './engine.js'
+import { act, checkAccess } from './send.js'
+import { People } from './people.js'
+import { nextStep } from './setup.js'
+import { shrink } from './photo.js'
+import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
 
-const limit = z.int().min(1).max(100).default(20).describe('Maximum rows, 1 to 100.')
-const offset = z.int().nonnegative().default(0)
-const chat = id.describe('Exact ID from list_chats, not a contact name.')
-const target = id.describe('Exact message ID from this chat.')
-const address = z.string().max(256).regex(/^(?:(?:tel:)?\+[1-9]\d{6,14}|(?:mailto:)?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/)
-const query = z.string().trim().min(1).max(512).describe('Literal substring. ASCII case insensitive.')
-const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0)
+const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
+const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
+const chat = id.describe('Chat ID, or the phone, email or name of the person or group')
+const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
+const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
+const cursor = z.int().nonnegative()
+const before = cursor.optional().describe('The older value from the last result, to get the page before it')
+const when = z.string().max(40)
+const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h or 7d')
+const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0).describe('Message text')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
-  .describe('Choose a unique ID. Reuse it only to retry the same action.')
+const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
+const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
+export const longestWait = 45
 
-function read(command, name, description, shape, call) {
-  return { command, name, description, schema: z.strictObject(shape), call, write: false }
+export const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
+
+function instant(value, end) {
+  if (value === undefined) return
+  const age = /^(\d{1,5})([mhdw])$/.exec(value.trim())
+  const day = /^\d{4}-\d\d-\d\d$/.test(value.trim())
+  const date = age ? new Date(Date.now() - age[1] * ages[age[2]]) : new Date(day ? `${value.trim()}T00:00:00` : value)
+  check((age || /^\d{4}-\d\d-\d\d/.test(value.trim())) && !Number.isNaN(date.getTime()), 'invalid_input', 'Use a date like 2026-01-31, an ISO time, or an age like 2h or 7d.')
+  if (day && end) date.setDate(date.getDate() + 1)
+  return date.toISOString()
 }
 
-function proposal(command, name, description, shape, mode) {
-  return {
-    ...read(command, name, description + ' Queues a five-minute request. Only the owner can approve it in a terminal.',
-      { ...shape, request_id }, (provider, args) => provider.propose(command, args)),
-    write: true, reviewed: true, mode
-  }
-}
+const setupFirst = 'iMessage is not connected here. The owner runs freebubbles setup in a private terminal.'
+
+const page = (rows, size) => rows.length === size ? rows.at(-1).seq : undefined
 
 export const tools = [
-  read('status', 'get_status', 'Check the data mode and latest cursor.',
-    {}, p => p.status()),
-  read('chats', 'list_chats', 'List chats and group members.',
-    { limit, offset }, (p, args) => p.listChats(args)),
-  read('contacts', 'list_contacts', 'Find contacts by name or handle. Omit query to list all pages.',
-    { query: query.default(''), limit, offset }, (p, args) => p.listContacts(args)),
-  read('history', 'get_history', 'Read one chat by message time, newest first. Pass cursor as before for older rows.',
-    { chat, before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
-  read('message', 'get_message', 'Read one message with its parts, receipts, reactions and events.',
-    { chat, target }, (p, args) => p.message(args)),
-  read('search', 'search_messages', 'Search plain text, optionally in one chat. Page backwards with before.',
-    { query, chat: chat.optional(), before: z.int().positive().optional(), limit }, (p, args) => p.messages(args)),
-  read('watch', 'list_changes', 'Poll for insertions after a sequence number. Keep the previous cursor on an empty page.',
-    { after: z.int().nonnegative(), chat: chat.optional(), limit }, (p, args) => p.messages(args)),
-  { ...read('events', 'list_events', 'Poll stored live events such as edits, unsends, renames and member changes after an event cursor. Keep the previous cursor on an empty page.',
-    { after: z.int().nonnegative().default(0), chat: chat.optional(), limit }, (p, args) => p.events(args)), mode: 'live' },
-  { ...read('request', 'get_request', 'Check a known request ID for review state and expiry. No draft contents.',
-    { request_id }, (p, args) => p.proposal(args.request_id)), reviewed: true },
-  { ...read('chat', 'get_chat', 'Inspect one live chat and its current participants.',
-    { chat }, (p, args) => p.chat(args.chat)), mode: 'live' },
-  proposal('direct', 'propose_direct', 'Propose an iMessage to one exact address.', { address, text }, 'live'),
-  proposal('send', 'propose_message', 'Propose a new message in an existing chat.', { chat, text }),
-  proposal('reply', 'propose_reply', 'Propose a reply to one message.', { chat, target, text }, 'demo'),
-  proposal('group', 'propose_group', 'Propose a group with at least two distinct participant handles.',
-    { title: id, members: z.array(id).min(2).max(32).refine(values => new Set(values).size === values.length) }, 'demo'),
-  proposal('file', 'propose_file', 'Propose a staged file by SHA-256 digest and display name. No filesystem access.',
-    { chat, digest: z.string().regex(/^[0-9a-f]{64}$/), name: id.regex(/^[^/\\]+$/) }, 'demo'),
-  proposal('tapback', 'propose_tapback', 'Propose a reaction to one message.',
-    { chat, target, reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']) }, 'demo')
-]
-
-export async function invoke(provider, tool, input) {
-  if (provider.engine?.failure) throw provider.engine.failure
-  if (tool.reviewed && !provider.writable) {
-    throw new Problem('read_only', 'Offline archives cannot send or simulate.')
+  {
+    command: 'status', name: 'get_status', engine: true, schema: {},
+    title: 'Check iMessage status',
+    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
+    async call({ provider, access, offline, local }) {
+      const left = state => local ? nextStep(state) : { next: state.connected ? undefined : setupFirst }
+      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
+      const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
+      const fault = provider.engine?.problem
+      const keychain = await provider.keychain?.()
+      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
+        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(fault === 'signed_out' ? { error: { code: fault } } : { connected, ...keychain, provider })) }
+    }
+  },
+  {
+    command: 'chats', args: ['query'], name: 'list_chats',
+    title: 'List chats',
+    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent or unread conversations, or to find a group. To look up one person's phone or email, use find_contact.`,
+    schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
+      unread: z.boolean().optional().describe('Only chats with unread messages'), limit,
+      offset: cursor.default(0).describe('The next_offset value from the last result, to get more') },
+    call({ provider, people }, { offset, ...input }) {
+      const { chats } = provider.listChats({ ...input, offset })
+      return { chats: chats.map(row => chatView(row, people)),
+        ...(chats.length === input.limit && { next_offset: offset + input.limit }) }
+    }
+  },
+  {
+    command: 'read', args: ['chat'], name: 'read_chat',
+    title: 'Read a chat',
+    description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
+    schema: { chat, since, before, limit },
+    call({ provider, people }, { chat, since, before, limit }) {
+      const row = people.findChat(chat)
+      const latest = provider.latest()
+      const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
+      return { chat: row.id, name: people.title(row),
+        messages: messages.toReversed().map(m => messageView(m, people, { chat: false })),
+        older: page(messages, limit), cursor: latest }
+    }
+  },
+  {
+    command: 'search', args: ['query'], name: 'search_messages',
+    title: 'Search messages',
+    description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
+    schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
+      from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
+      until: when.optional().describe('Only before this time. A date includes that whole day'),
+      before, limit },
+    call({ provider, people }, { query, chat, from, since, until, before, limit }) {
+      const { messages } = provider.messages({ query, chat: chat && people.findChat(chat).id,
+        from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
+      return { messages: messages.map(m => messageView(m, people, { length: 300, around: query })), older: page(messages, limit) }
+    }
+  },
+  {
+    command: 'contacts', args: ['query'], name: 'find_contact',
+    title: 'Find a contact',
+    description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    schema: { query: id.describe('Name, phone or email, or part of one'), limit },
+    call({ provider, people }, { query, limit }) {
+      const { contacts } = provider.listContacts({ query, limit, offset: 0 })
+      return { contacts: contacts.map(row => contactView(row, people)) }
+    }
+  },
+  {
+    command: 'message', args: ['message'], name: 'get_message',
+    title: 'Get one message',
+    description: `Get one message in full, with its reactions, edits, and when it was delivered and read. Use it when a result says truncated, or to see whether someone has read what you sent.`,
+    schema: { message },
+    call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
+  },
+  {
+    command: 'wait', name: 'wait_for_messages', receives: true,
+    title: 'Wait for new messages',
+    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
+    schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
+      timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
+    async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
+      const { messages, cursor } = await provider.waitForMessages({
+        chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
+      const now = new People(provider.db)
+      return { messages: messages.map(m => messageView(m, now)), cursor }
+    }
+  },
+  {
+    command: 'send', args: ['to', 'text'], name: 'send_message', write: true, engine: true,
+    title: 'Send a message',
+    hints: { destructiveHint: true },
+    description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A name that fits several people or chats sends nothing and returns them. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
+      reply_to: id.optional().describe('ID of the message this answers, in the same chat'), files: files.optional(),
+      sms: z.boolean().optional().describe('Send as SMS or MMS through the iPhone of the owner instead of iMessage, for someone without iMessage. Default: how the last message of the chat came. No reply_to'),
+      title: id.optional().describe('Group name, to pick one of several groups with the same people or name a new one'), request_id: retry },
+    remote: { description: 'Send text from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.', without: { files: true } },
+    call: (context, input) => act(context, 'send', input)
+  },
+  {
+    command: 'react', args: ['message', 'reaction'], name: 'react', write: true, engine: true,
+    title: 'React to a message',
+    hints: { destructiveHint: true },
+    description: `Add or remove a tapback or emoji reaction on one message. Everyone in the chat sees it, and it replaces an earlier reaction from the owner. Works in one-to-one and group iMessage chats, not SMS.`,
+    schema: { message, reaction: z.string().refine(value => reactions.includes(value) || emoji.test(value))
+      .describe(`${reactions.join(', ')}, or one emoji`), remove: z.boolean().optional().describe('Take the reaction off instead'), request_id: retry },
+    call: (context, input) => act(context, 'react', input)
+  },
+  {
+    command: 'mark-read', args: ['chat'], name: 'mark_read', write: true, engine: true,
+    title: 'Mark a chat read',
+    hints: { destructiveHint: true, idempotentHint: true },
+    description: `Mark a chat read on all devices of the owner. In a one-to-one iMessage chat it also sends a read receipt, which the other person can see and you cannot take back. Groups and SMS have no read receipts. To just read messages, use read_chat.`,
+    schema: { chat },
+    call: (context, input) => act(context, 'mark-read', input)
+  },
+  {
+    command: 'typing', args: ['chat'], name: 'set_typing', write: true, engine: true,
+    title: 'Show or hide typing',
+    hints: { destructiveHint: false, idempotentHint: true },
+    description: `Show the people in an iMessage chat that a reply is being typed, or stop showing it. Use it before a reply that takes a while. SMS does not have it.`,
+    schema: { chat, stop: z.boolean().optional().describe('Stop showing it') },
+    call: (context, input) => act(context, 'typing', input)
+  },
+  {
+    name: 'view_photo', reviewed: true, engine: true,
+    title: 'Look at a photo',
+    description: `See a photo from a message as an image, made smaller. Use it when the files of a message list a photo and what it shows matters. For videos and other files only the name and size are available, unless save_attachment is offered.`,
+    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first') },
+    call: ({ provider }, { message, part }) =>
+      provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
+        async (path, { name }) => ({ name, image: await shrink(path) }))
+  },
+  {
+    command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
+    title: 'Save an attachment',
+    hints: { destructiveHint: false, openWorldHint: false },
+    description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
+    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
+      out: z.string().min(1).max(1024).optional().describe('Path for the new file, or an existing folder. Default: the downloads folder') },
+    call: ({ provider }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input })
+  },
+  {
+    command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
+    title: 'Check a request',
+    description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
+    schema: { request_id: request_id.describe('The request_id from the result of the action') },
+    call({ provider, people, local }, input) {
+      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
+      return local ? { ...status, to } : status
+    }
   }
-  if (tool.mode && tool.mode !== provider.mode) throw new Problem('unsupported_action', `Use ${tool.mode} mode for this command.`)
-  return { mode: provider.mode, ...await tool.call(provider, tool.schema.parse(input)) }
+].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema) }))
+
+export const schemaFor = (tool, local) => !local && tool.remote ? tool.schema.omit(tool.remote.without) : tool.schema
+
+export function parseInput(tool, input, local) {
+  const schema = schemaFor(tool, local)
+  const { data, error } = schema.safeParse(input)
+  if (!error) return data
+  check(error.issues[0].code !== 'unrecognized_keys', 'invalid_input',
+    `Unknown field. ${tool.name} takes ${Object.keys(schema.shape).join(', ') || 'no fields'}.`)
+  throw error
+}
+
+export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
+  const args = parseInput(tool, input, local)
+  if (tool.write || tool.saves || tool.reviewed) {
+    check(provider.writable, 'read_only', setupFirst)
+  }
+  const level = typeof access === 'function' ? access : () => access
+  if (tool.write) checkAccess(level())
+  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
+  const result = await tool.call(context, args)
+  return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
+    .filter(([, value]) => value !== undefined && value !== null))
 }
 
 const hints = {
   limit: 'limit must be a whole number from 1 to 100.',
   offset: 'offset must be a whole number 0 or greater.',
-  before: 'before must be a positive whole number.',
-  after: 'after must be a whole number 0 or greater.',
-  chat: 'chat must be a non-empty chat ID (up to 512 characters).',
-  target: 'target must be a non-empty message ID (up to 512 characters).',
+  before: 'before must be the older value from the last page.',
+  after: 'after must be a whole number 0 or greater. Use the cursor from the last call.',
+  timeout: `timeout must be 0 to ${longestWait} seconds. To wait longer, call again with after set to the last cursor.`,
+  chat: 'chat must be a chat ID, phone, email or name.',
+  to: 'to must be a chat ID, phone, email or name, or a list of people for a group.',
+  from: 'from must be a phone, email, name or me.',
+  message: 'message must be a message ID from read_chat or search_messages.',
+  reply_to: 'reply_to must be a message ID from read_chat or search_messages.',
   query: 'query must be non-empty text (1 to 512 characters).',
   text: 'text must be non-empty message text (1 to 4096 characters).',
-  address: 'address must be an email or international phone number starting with +.',
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
   title: 'title must be non-empty text (up to 512 characters).',
-  members: 'members must list 2 to 32 distinct non-empty handles.',
-  digest: 'digest must be a 64-character lowercase hexadecimal SHA-256 hash.',
-  name: 'name must be a non-empty file name without / or \\.',
-  reaction: 'reaction must be one of love, like, dislike, laugh, emphasize, or question.'
+  part: 'part must be a whole number 0 or greater from the message files list.',
+  out: 'out must be a file path of up to 1024 characters.',
+  files: 'files must list 1 to 10 files.',
+  reaction: `reaction must be ${reactions.join(', ')}, or one emoji.`
 }
 
 function describeIssue(issue) {
   const field = issue.path[0]
   if (Object.hasOwn(hints, field)) return hints[field]
-  if (issue.code === 'unrecognized_keys') return 'Unexpected option or field. Check the command with --help.'
   return 'Check the input format and required fields. See freebubbles --help.'
 }
 
 export function failure(error) {
-  if (error instanceof Problem) return { code: error.code, message: error.message }
+  if (error instanceof Problem) {
+    return { code: error.code, message: error.message, ...(error.reason && { reason: error.reason }), ...error.details }
+  }
   if (error instanceof z.ZodError) {
     return { code: 'invalid_input', message: describeIssue(error.issues[0]) }
   }

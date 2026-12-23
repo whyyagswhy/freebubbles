@@ -1,0 +1,82 @@
+import { bare } from './people.js'
+
+const isoSeconds = time => time?.replace(/\.\d+(?=Z|[+-])/, '')
+const compact = fields => Object.fromEntries(Object.entries(fields)
+  .filter(([, value]) => value != null && value !== false && !(Array.isArray(value) && !value.length)))
+
+function clip(text, length, around = '') {
+  if (!text || text.length <= length) return { text }
+  const at = around ? text.toLowerCase().indexOf(around.toLowerCase()) : 0
+  const start = Math.max(0, Math.min(at - length / 2, text.length - length))
+  const end = start + length
+  return { text: (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : ''), truncated: true }
+}
+
+const files = list => list.map((file, i) => typeof file === 'string' ? { part: i, name: file } :
+  compact({ part: file.part ?? i, name: file.name, mime: file.mime, size: file.size, live_photo: file.live_photo }))
+
+export function messageView(row, people, { length = 1000, around, chat = true } = {}) {
+  const { text, truncated } = clip(row.text, length, around)
+  const where = chat && people.chat(row.chat)
+  const removed = row.reaction?.startsWith('-')
+  return compact({
+    id: row.id, chat: where && row.chat, chat_name: where && people.title(where),
+    from: people.name(row.sender), time: isoSeconds(row.time), text, truncated,
+    ...(row.reaction ? { [removed ? 'unreacted' : 'reacted']: row.reaction.replace(/^-/, ''), to: row.reply_to }
+      : { reply_to: row.reply_to }),
+    files: files(row.files), service: row.service === 'sms' ? 'sms' : null,
+    edited: Boolean(row.edited), unsent: Boolean(row.unsent)
+  })
+}
+
+export function chatView(row, people) {
+  const group = people.isGroup(row)
+  const last = row.last && messageView(row.last, people, { length: 120, chat: false })
+  return compact({
+    chat: row.id, name: people.title(row),
+    members: group && row.members.slice(0, 20).map(member => people.name(member)),
+    unread: row.unread || null,
+    last: last && { from: last.from, time: last.time, text: last.text ?? (last.reacted ? `reacted ${last.reacted}`
+      : last.files ? `[${last.files.map(file => file.name).join(', ')}]` : '') }
+  })
+}
+
+export function messageDetail(row, people) {
+  const edits = row.events.filter(event => event.kind === 'edit').map(({ time, data }) =>
+    compact({ time: isoSeconds(time), was: data.previous?.map(part => part.text ?? '').join('') || null }))
+  return compact({
+    ...messageView(row, people, { length: Infinity }), effect: row.effect, subject: row.subject,
+    reactions: row.reactions.map(({ sender, reaction }) => ({ from: people.name(sender), reaction })), edits,
+    delivered: isoSeconds(row.delivered), read: isoSeconds(row.read)
+  })
+}
+
+export function contactView({ handle }, people) {
+  const chat = people.direct(handle)
+  return compact({ name: people.name(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
+}
+
+const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not send it again. Check get_status: if sms is not on, pass sms_next to the owner.'
+
+const states = {
+  pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
+  sending: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
+  unknown: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
+  accepted: ['sent'], simulated: ['simulated', () => 'Demo only. Nothing left this machine.'],
+  denied: ['denied', () => 'The owner said no. Do not send it again unless they ask.'],
+  expired: ['expired', () => 'Nothing was sent. Send again with a new request_id if it still matters.'],
+  failed: ['failed', () => 'It was not delivered. Send it again with a new request_id, or tell the owner.']
+}
+
+export function requestView(item, people, mode) {
+  const { chat, message, sms } = item.result ?? {}
+  const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
+  const { destination } = item.action
+  const where = chat && people.chat(chat)
+  return compact({
+    state, request_id: item.id, to: where ? people.title(where) :
+      destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
+    chat, message, sms, expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
+    next: next?.(item.id, mode === 'demo')
+  })
+}

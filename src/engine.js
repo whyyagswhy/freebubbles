@@ -7,11 +7,15 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
-import { setImmediate as yieldTurn } from 'node:timers/promises'
+import { setImmediate as yieldTurn, setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
 
 const errors = {
+  offline: 'This machine cannot reach Apple. freebubbles keeps trying and reconnects by itself.',
+  signed_out: 'Apple does not accept the saved sign-in. The owner runs freebubbles setup in a private terminal.',
+  restore_failed: 'The saved sign-in did not load. freebubbles tries again by itself. If this lasts more than a day, the owner runs freebubbles setup in a private terminal.',
+  storage: 'New messages cannot be saved. Check free disk space, then run freebubbles doctor. freebubbles tries again by itself.',
   not_signed_in: 'Run freebubbles setup on Linux to sign in. If you already signed in, check the selected state directory.',
   engine_busy: 'Another process is opening this session. Try again after it finishes.',
   engine_error: 'The messaging engine failed. Check the local installation and session.',
@@ -27,18 +31,45 @@ const errors = {
   wrong_passcode: 'That passcode did not unlock the chosen device. Run freebubbles history unlock again. Apple limits wrong attempts, so check the passcode first.',
   keychain_proximity: 'Your trusted device did not approve this box. Run freebubbles history unlock and enter the passcode of one of your devices instead.',
   keychain_token_missing: 'iCloud did not return the token needed to join iCloud Keychain. Check that iCloud Keychain and Messages in iCloud are on, wait a few minutes, then run freebubbles history unlock again.',
-  download_failed: 'An attachment download failed. Run freebubbles history import --attachments again to retry it.',
+  download_failed: 'The attachment could not be downloaded. It may have expired. Try again later. For a history import, run freebubbles history import --attachments again.',
   keychain_failed: 'Joining iCloud Keychain failed. Check your network, then run freebubbles history unlock again.',
   send_failed: 'OpenBubbles reported a failed send.',
+  no_sms_phone: 'No iPhone on this Apple Account can send SMS for this machine. Nothing was sent. freebubbles status has the steps for the owner.',
+  phone_lookup_failed: 'Could not ask Apple which iPhone sends SMS. Nothing was sent. Check the network and try again.',
+  upload_failed: 'The file could not be uploaded. Nothing was sent. Check the network and try again.',
+  too_large: 'The attachment is larger than the allowed size.',
   unconfirmed: 'Send not confirmed. Check history before retrying.',
   invalid_request: 'The engine rejected the request.',
   invalid_response: 'The engine returned an invalid response.'
 }
 
-export function problem(code) {
+export const safeReason = reason =>
+  typeof reason === 'string' && /^[a-z][a-z_]{0,40}(:[A-Za-z][\w.]{0,60})?$/.test(reason) ? reason : undefined
+
+export function problem(code, reason) {
   const key = Object.hasOwn(errors, code) ? code : 'engine_error'
-  return new Problem(key, errors[key])
+  const error = new Problem(key, errors[key])
+  if (safeReason(reason)) error.reason = reason
+  return error
 }
+
+const unlockStep = 'Messages already on this machine can be read and searched. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import. An agent cannot type the device passcode.'
+
+export function keychainFields({ available, joined, reason, via } = {}) {
+  if (joined) return { keychain: 'joined', history: 'unlocked' }
+  return {
+    keychain: available ? 'needs_unlock' : 'unavailable', keychain_reason: safeReason(reason),
+    keychain_via: ['circle', 'previous_device'].includes(via) ? via : undefined, history: 'locked',
+    history_next: available ? unlockStep : `Turn on iCloud Keychain (Passwords) on your iPhone. ${unlockStep}`
+  }
+}
+
+const forwarding = 'open Settings > Apps > Messages > Text Message Forwarding (iOS 17 or older: Settings > Messages) and turn on this machine. Its name usually starts with Mac-.'
+const smsSteps = {
+  off: `Optional. For SMS and MMS through the iPhone, the owner takes the iPhone and does this: ${forwarding}`,
+  no_phone: `Optional. For SMS and MMS, the iPhone must share its number with this Apple Account. The owner signs the iPhone in to the same account, turns on iMessage and selects the number in Settings > Apps > Messages > Send & Receive. Then ${forwarding}`
+}
+export const smsFields = state => ({ sms: state, sms_next: smsSteps[state] })
 
 const config = () => join(dataPath('openbubbles'), 'session.json')
 const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.freebubbles', 'engine')
@@ -54,6 +85,8 @@ function runtimeReady(dest) {
     return false
   }
 }
+
+export const engineReady = () => runtimeReady(installation()) && currentJar(join(installation(), 'daemon.jar'))
 
 export function sessionPath() {
   return configured() ? JSON.parse(readFileSync(config(), 'utf8')).state : join(homedir(), '.freebubbles', 'state')
@@ -72,7 +105,12 @@ function validateState(path, { allowEmpty = false } = {}) {
   return state
 }
 
-export async function install(path, { allowEmpty = false } = {}) {
+// An update that stopped halfway leaves the adapter of another version. Each version brings its own.
+export async function repairAdapter() {
+  if (runtimeReady(installation()) && !engineReady()) await install(sessionPath(), { quiet: true })
+}
+
+export async function install(path, { allowEmpty = false, quiet = false } = {}) {
   const state = validateState(path, { allowEmpty })
   check(!configured() || sessionPath() === state, 'session_changed',
     'For another account, choose both a separate FREEBUBBLES_HOME and a different setup --state directory.')
@@ -83,17 +121,21 @@ export async function install(path, { allowEmpty = false } = {}) {
     check(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch), 'unsupported_platform',
       'The bundled engine requires Linux x64 or ARM64.')
     const script = fileURLToPath(new URL('../engine/build.sh', import.meta.url))
-    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', 2, 2] })
+    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', quiet ? 'ignore' : 2, quiet ? 'pipe' : 2] })
+    let log = ''
+    child.stderr?.on('data', data => { log = (log + data).slice(-2000) })
     const [code] = await once(child, 'close')
+    if (code !== 0 && log) console.error(log.trim())
     check(code === 0, 'build_failed', 'Engine installation failed. Check network access, available space, and the permissions on the engine directory. Then run freebubbles setup again.')
   }
   return state
 }
 
 export function saveSession(state) {
+  if (configured() && sessionPath() === state) return
   directory('openbubbles')
   const tmp = `${config()}.${process.pid}`
-  writeFileSync(tmp, JSON.stringify({ state }), { flag: 'wx', mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify({ state }), { flag: 'wx', mode: 0o600, flush: true })
   renameSync(tmp, config())
 }
 
@@ -133,6 +175,7 @@ function openBacklog() {
 }
 
 class MessageQueue {
+  overflow = false
   memory = []
   accepted = 0
   completed = 0
@@ -147,6 +190,7 @@ class MessageQueue {
   }
 
   push(frame, line) {
+    if (this.overflow) return
     if (!this.spill && this.accepted - this.completed < 128) {
       this.memory.push(frame)
     } else {
@@ -174,6 +218,7 @@ class MessageQueue {
     this.spill = undefined
     this.memory.length = 0
     this.completed = this.accepted
+    if (this.overflow) engine.close()
     for (const checkpoint of this.checkpoints.values()) checkpoint.resolve()
     this.checkpoints.clear()
   }
@@ -182,6 +227,9 @@ class MessageQueue {
 export class Engine {
   closed = Promise.withResolvers()
   pending = new Map()
+  idle = Promise.withResolvers()
+  sendDue = 0
+  queued = 0
   peers = new Set()
   messages = new MessageQueue()
   skipped = 0
@@ -189,22 +237,55 @@ export class Engine {
 
   get received() { return this.messages.received }
 
-  async start(state, receive, { allowEmpty = false } = {}) {
+  get problem() { return this.blocked ? 'storage' : this.reported }
+
+  async start(state, receive, { allowEmpty = false, owner = false, standby = () => false } = {}) {
     if (this.child && this.child.exitCode === null) return
     const path = validateState(state, { allowEmpty })
     this.socket = receiverSocket()
+    if (owner) {
+      await this.takeOver()
+      return this.launch(path, receive)
+    }
+    const deadline = performance.now() + 20000
+    while (!await this.join(receive)) {
+      if (!standby()) return this.launch(path, receive)
+      if (performance.now() > deadline) throw problem('engine_busy')
+      await sleep(100)
+    }
+  }
+
+  async join(receive) {
+    const peer = await this.open()
+    if (peer) this.attach(peer, peer, receive)
+    return Boolean(peer)
+  }
+
+  async takeOver() {
+    for (let peer; peer = await this.open();) {
+      const closed = once(peer.resume(), 'close').then(() => true, () => true)
+      peer.write('{"method":"yield"}\n')
+      const left = await Promise.race([closed, sleep(10000, false, { ref: false })])
+      peer.destroy()
+      if (!left) return
+    }
+  }
+
+  async open() {
     const previous = join(dataPath('openbubbles'), 'engine.sock')
     for (const endpoint of [this.socket, previous]) {
       if (Buffer.byteLength(endpoint) >= 104 || !existsSync(endpoint)) continue
       const peer = createConnection(endpoint)
       try {
         await once(peer, 'connect')
-        this.attach(peer, peer, receive)
-        return
+        return peer
       } catch (err) {
         if (!['ENOENT', 'ECONNREFUSED'].includes(err.code)) throw err
       }
     }
+  }
+
+  launch(path, receive) {
     const dest = installation()
     const app = join(dest, 'OpenBubbles/lib/app')
     const java = join(dest, 'OpenBubbles/lib/runtime/bin/java')
@@ -239,14 +320,17 @@ export class Engine {
         }
         if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
         if (frame.event === 'change') { this.wake(); continue }
-        if (frame.event === 'send_confirm') continue
+        if (frame.event === 'send_confirm') {
+          const push = [...this.pending.values()].find(({ uuid }) => uuid && uuid === frame.uuid)
+          if (push) push.ack = frame.ack
+          if (push || !frame.ack) continue
+        }
         if (typeof frame.event === 'string') {
           const busy = this.messages.busy
           try {
             this.messages.push(frame, line)
           } catch {
-            this.skipEvent()
-            continue
+            this.messages.overflow = true
           }
           if (!busy) this.messages.drain(receive, this)
           continue
@@ -254,7 +338,7 @@ export class Engine {
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
-        if (frame.error) pending.reject(problem(frame.error))
+        if (frame.error) pending.reject(problem(frame.error, frame.reason))
         else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
         else pending.resolve(frame.result)
       }
@@ -282,7 +366,7 @@ export class Engine {
   notifyChange() {
     const change = '{"event":"change"}\n'
     if (!this.child && this.notifications) this.output.write(change)
-    for (const peer of this.peers) peer.write(change)
+    for (const peer of this.peers) if (!peer.writableNeedDrain) peer.write(change)
     this.wake()
   }
 
@@ -290,31 +374,52 @@ export class Engine {
     if (!this.failure) this.output.write(JSON.stringify({ method: 'ack', event: token }) + '\n')
   }
 
+  // A send takes several calls. An import leaves the engine free for a moment, so that it does not get in between.
+  expectSend() {
+    this.sendDue = performance.now() + 2000
+  }
+
   async call(method, params = {}) {
+    const history = method.startsWith('history-')
+    const deadline = performance.now() + 20000
+    while (!this.failure && (this.pending.size || (history && (this.queued || performance.now() < this.sendDue)))) {
+      if (method === 'push') this.expectSend()
+      if (method === 'push' || (!history && performance.now() > deadline)) throw problem('engine_busy')
+      if (!history) this.queued++
+      await Promise.race([sleep(this.pending.size ? 1000 : 50, undefined, { ref: history }), ...(this.pending.size ? [this.idle.promise] : [])])
+      if (!history) this.queued--
+    }
+    if (method === 'push' && (this.failure || this.leaving)) throw problem('engine_busy')
     if (this.failure) throw this.failure
-    if (this.pending.size) throw problem('engine_busy')
+    if (method === 'push') this.sendDue = 0
     const id = ++this.serial
     const pending = Promise.withResolvers()
     pending.method = method
+    pending.uuid = params.uuid
     this.pending.set(id, pending)
     const slow = ['contacts-sync', 'history-chats', 'history-messages', 'history-attachments', 'enroll', 'enroll-code',
-      'keychain-status', 'clique-bottles', 'clique-join'].includes(method)
+      'keychain-status', 'sms-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
       if (this.messages.busy) pending.reject(error)
       else this.close(error)
-    }, method === 'history-download' ? 1800000 : slow ? 300000 : 60000)
+    }, method === 'history-download' ? 1800000 : slow ? 300000 : params.service === 'sms' ? 120000 : 60000)
     try {
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise
       if (method === 'status') {
         this.notifications = result?.notifications
         if (this.notifications) this.skipped = result.skipped_events ?? 0
+        this.reported = result?.problem
       }
+      if (pending.ack) this.ack(pending.ack)
+      if (['upload', 'sms-status'].includes(method)) this.expectSend()
       return result
     } finally {
       this.pending.delete(id)
       clearTimeout(timeout)
+      this.idle.resolve()
+      this.idle = Promise.withResolvers()
     }
   }
 
@@ -327,7 +432,8 @@ export class Engine {
   }
 
   async share(handles) {
-    if (!this.child || this.server) return
+    if (!this.child || (this.server && existsSync(this.socket))) return
+    this.server?.close()
     rmSync(this.socket, { force: true })
     this.server = createServer(peer => {
       this.peers.add(peer)
@@ -341,20 +447,32 @@ export class Engine {
           const request = JSON.parse(line)
           const { id: requestId, method, ...params } = request
           if (method === 'ack') return
+          if (method === 'yield') return this.yield()
           if (request.event === 'change') return this.notifyChange()
           id = requestId
           if (this.failure) throw this.failure
           const result = method === 'status' || method === 'handles'
-            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped }) }
+            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped, problem: this.problem }) }
             : await this.call(method, params)
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {
-          peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error' }) + '\n')
+          peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error', reason: err.reason }) + '\n')
         }
       })
     })
     this.server.listen(this.socket)
     await once(this.server, 'listening')
+  }
+
+  async yield() {
+    this.leaving = true
+    while (this.pending.size) await this.idle.promise
+    this.close()
+    await this.exited()
+  }
+
+  async exited() {
+    if (this.child && this.child.exitCode === null && this.child.signalCode === null) await once(this.child, 'exit')
   }
 
   close(error = problem('engine_closed')) {
@@ -367,5 +485,6 @@ export class Engine {
     this.server?.close()
     for (const peer of this.peers) peer.destroy()
     if (this.child && this.pending.size) this.child.kill()
+    if (this.child) setTimeout(() => this.child.kill('SIGKILL'), 10000).unref()
   }
 }

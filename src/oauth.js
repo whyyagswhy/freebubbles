@@ -1,24 +1,30 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import express from 'express'
 import { Provider, errors } from 'oidc-provider'
-import { check } from './data.js'
-import { providerStorage } from './grants.js'
-import { registerReview } from './review.mjs'
+import { consentPage } from './consent.js'
+import { idleLife, initialize, levels, newTokenWorks, providerStorage, redeemPairing, saveApp } from './grants.js'
+import { readScope, writeScope } from './mcp.js'
 
-export const clientId = 'freebubbles'
-export const chatgptId = 'https://chatgpt.com/oauth/client.json'
-export const chatgptCallback = 'https://chatgpt.com/connector_platform_oauth_redirect'
-const webCallbacks = [chatgptCallback, 'https://claude.ai/api/mcp/auth_callback']
-export const readScope = 'messages:read'
-export const writeScope = 'messages:write'
-const grantLife = 30 * 24 * 3600
+const scopes = [readScope, writeScope]
+const apps = [
+  { name: 'Claude', callback: /^https:\/\/claude\.ai\/api\/mcp\/auth_callback$/ },
+  { name: 'ChatGPT', callback: /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[\w-]{1,128})$/ }
+]
+const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/[\w./~-]*)?$/
+const documents = [
+  'https://claude.ai/oauth/mcp-oauth-client-metadata',
+  'https://claude.ai/oauth/claude-code-client-metadata'
+]
+const chatgptDocument = /^https:\/\/chatgpt\.com\/oauth\/(?:[\w-]{1,128}\/)?client\.json$/
+
+const webApp = uri => apps.find(app => app.callback.test(uri))
+const isLocal = uri => loopback.test(uri) && URL.canParse(uri)
+const sameKind = uris => uris.length > 0 && (uris.every(isLocal) || uris.every(webApp))
 
 function registerClient(ctx) {
-  const { redirect_uris, grant_types = ['authorization_code'], response_types = ['code'],
+  const { redirect_uris: uris, client_name: name, grant_types = ['authorization_code'], response_types = ['code'],
     token_endpoint_auth_method = 'client_secret_basic' } = ctx.oidc.body
-  const callback = redirect_uris?.[0]
-  const native = /^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}\/callback$/.test(callback)
-  if (!Array.isArray(redirect_uris) || redirect_uris.length !== 1 || typeof callback !== 'string' ||
-      !(webCallbacks.includes(callback) || (native && URL.canParse(callback)))) {
+  if (!Array.isArray(uris) || uris.length > 10 || !uris.every(uri => typeof uri === 'string') || !sameKind(uris)) {
     throw new errors.InvalidRedirectUri()
   }
   if (!Array.isArray(grant_types) || !grant_types.includes('authorization_code') ||
@@ -26,54 +32,57 @@ function registerClient(ctx) {
       !Array.isArray(response_types) || response_types.length !== 1 || response_types[0] !== 'code') {
     throw new errors.InvalidClientMetadata('Use authorization code with PKCE.')
   }
-  ctx.oidc.body = { redirect_uris, grant_types, response_types, token_endpoint_auth_method,
-    application_type: native ? 'native' : 'web' }
+  ctx.oidc.body = { redirect_uris: uris, grant_types, response_types, token_endpoint_auth_method,
+    application_type: isLocal(uris[0]) ? 'native' : 'web',
+    ...(typeof name === 'string' && name && { client_name: name.slice(0, 80) }) }
   return randomUUID()
 }
 
-export function validateCallback(callback) {
-  if (callback === undefined) return
-  const redirect = URL.parse(callback)
-  check(redirect?.protocol === 'https:' && !redirect.hash && !redirect.username && !redirect.password,
-    'invalid_callback', 'Use the exact HTTPS callback from your client.')
-}
+export const challenge = (origin, invalid) =>
+  `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scopes.join(' ')}"` +
+  (invalid ? ', error="invalid_token"' : '')
 
-export function mountOAuth(app, provider, origin, callback, write, chatgpt) {
-  validateCallback(callback)
-  const dynamic = callback === undefined
+export function mountOAuth(app, provider, origin) {
+  const { db } = provider
   const resource = origin + '/mcp'
-  const supported = write ? [readScope, writeScope] : [readScope]
-  const { db, mode } = provider
-  const settings = dynamic ? { origin, registration: 'DCR', write } :
-    { origin, client: chatgpt ? chatgptId : clientId, callback, write }
+  initialize(db)
+  const storage = providerStorage(db, origin)
+  const lastGood = storage.adapter('Document')
   const oidc = new Provider(origin, {
-    ...providerStorage(db, settings),
-    clients: chatgpt || dynamic ? [] : [{
-      client_id: clientId, redirect_uris: [callback], grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'], token_endpoint_auth_method: 'none'
-    }],
-    clientAuthMethods: dynamic ? ['none', 'client_secret_post', 'client_secret_basic'] : ['none'],
-    ttl: { Interaction: 300, Grant: grantLife, RefreshToken: grantLife, Session: 3600,
+    ...storage,
+    async fetch(url, options) {
+      try {
+        const res = await fetch(url, options)
+        if (res.status !== 200) throw new Error(`http ${res.status}`)
+        await lastGood.upsert(String(url), { document: await res.clone().json() }, idleLife)
+        return res
+      } catch (error) {
+        const saved = await lastGood.find(String(url))
+        if (!saved) throw error
+        return Response.json(saved.document)
+      }
+    },
+    clientAuthMethods: ['none', 'client_secret_post', 'client_secret_basic'],
+    ttl: { Interaction: 600, Grant: idleLife, RefreshToken: idleLife, Session: 3600,
       AuthorizationCode: 60, IdToken: 3600, AccessToken: 3600 },
     rotateRefreshToken: true,
-    issueRefreshToken: (ctx, registered) => registered.grantTypeAllowed('refresh_token'),
+    issueRefreshToken: (ctx, client) => client.grantTypeAllowed('refresh_token'),
     expiresWithSession: () => false,
     revokeGrantPolicy: () => true,
+    loadExistingGrant: ctx => ctx.oidc.result?.consent && ctx.oidc.provider.Grant.find(ctx.oidc.result.consent.grantId),
     pkce: { required: () => true },
-    scopes: ['openid', 'offline_access', ...supported],
+    scopes: ['openid', 'offline_access', ...scopes],
     responseTypes: ['code'],
     features: {
-      registration: { enabled: dynamic, idFactory: registerClient, issueRegistrationAccessToken: false },
+      registration: { enabled: true, idFactory: registerClient, issueRegistrationAccessToken: false },
       clientIdMetadataDocument: {
-        enabled: Boolean(chatgpt), ack: 'draft-03',
-        allowFetch: (ctx, id) => id === chatgptId,
-        allowClient: (ctx, registered) => registered.clientId === chatgptId &&
-          registered.redirectUris.length === 1 && registered.redirectUris[0] === chatgptCallback &&
-          registered.clientAuthMethod === 'none'
+        enabled: true, ack: 'draft-03',
+        allowFetch: (ctx, id) => documents.includes(id) || chatgptDocument.test(id),
+        allowClient: (ctx, client) => sameKind(client.redirectUris) && client.clientAuthMethod === 'none'
       },
       revocation: {
         enabled: true,
-        allowedPolicy: (ctx, registered, token) => registered.clientId === token.clientId
+        allowedPolicy: (ctx, client, token) => client.clientId === token.clientId
       },
       devInteractions: { enabled: false },
       rpInitiatedLogout: { enabled: false },
@@ -81,13 +90,15 @@ export function mountOAuth(app, provider, origin, callback, write, chatgpt) {
       resourceIndicators: {
         enabled: true,
         getResourceServerInfo(ctx, indicator) {
-          if (indicator !== resource || (mode === 'live' && ctx.oidc.params.resource !== resource)) {
-            throw new errors.InvalidTarget()
-          }
-          return { scope: supported.join(' '), audience: resource, accessTokenTTL: 3600 }
+          if (indicator !== resource || ctx.oidc.params.resource !== resource) throw new errors.InvalidTarget()
+          return { scope: scopes.join(' '), audience: resource, accessTokenTTL: 3600 }
         },
         useGrantedResource: () => true
       }
+    },
+    renderError(ctx) {
+      ctx.respond = false
+      consentPage(ctx.res.status(ctx.status), { ended: 'The app sent a request that freebubbles does not accept. Remove the connector in the app, add it again and connect.' })
     },
     interactions: { url: (ctx, interaction) => `/consent/${interaction.uid}` },
     findAccount: async (ctx, sub) => sub === 'owner' ?
@@ -95,55 +106,55 @@ export function mountOAuth(app, provider, origin, callback, write, chatgpt) {
   })
   oidc.proxy = true
   app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'],
-    (req, res) => res.json({ resource, authorization_servers: [origin], scopes_supported: supported,
-      bearer_methods_supported: ['header'] }))
+    (req, res) => res.json({ resource, authorization_servers: [origin], scopes_supported: scopes,
+      bearer_methods_supported: ['header'], resource_name: 'freebubbles' }))
 
-  app.all('/consent/:uid', async (req, res) => {
-    res.set({ 'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-      'Referrer-Policy': 'no-referrer' })
+  app.all('/consent/:uid', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
     let interaction
     try {
       interaction = await oidc.interactionDetails(req, res)
     } catch (error) {
       if (!(error instanceof errors.SessionNotFound)) throw error
-      return res.status(410).send('This review expired or the browser session ended. Start a new connection in the client. Do not reuse this link.')
+      return consentPage(res.status(410), { ended: 'This page expired. Go back to the app and connect again.' })
     }
-    const { uid, params, exp } = interaction
-    const client = params.client_id
-    const registered = await oidc.Client.find(client)
-    const scopes = String(params.scope).split(' ')
-    if (req.params.uid !== uid || !registered?.redirectUris.includes(params.redirect_uri) ||
-        params.resource !== resource || !scopes.includes(readScope) ||
-        scopes.some(s => !supported.includes(s) && !['openid', 'offline_access'].includes(s))) {
-      return res.status(403).send('Check the callback, resource and requested scopes.')
+    const { uid, params } = interaction
+    const client = await oidc.Client.find(params.client_id)
+    const asked = String(params.scope).split(' ')
+    if (req.params.uid !== uid || !client?.redirectUriAllowed(params.redirect_uri) || params.resource !== resource ||
+        !asked.includes(readScope) || asked.some(s => ![...scopes, 'openid', 'offline_access'].includes(s))) {
+      return consentPage(res.status(403), { ended: 'The app sent a request that freebubbles does not accept. Go back and connect again.' })
     }
-    const id = createHash('sha256').update(uid).digest('hex').slice(0, 16)
-    const request = { ...settings, client, callback: params.redirect_uri, scopes, mode, renewable_days: 30 }
-    const details = JSON.stringify(request)
-    if (req.method === 'GET') {
-      try {
-        return res.type('html').send(registerReview(db, request, id, exp * 1000))
-      } catch (error) {
-        if (error.code !== 'expired') throw error
-        return res.status(410).send('Review expired. Start a new connection in the client.')
-      }
-    }
+    const { host } = new URL(params.redirect_uri)
+    const web = webApp(params.redirect_uri)
+    const app = web?.name ?? client.clientName ?? 'An app'
+    const name = web ? app : `${app} on this computer`
+    const offered = asked.includes(writeScope) ? levels : ['read']
+    const page = { app: name, host, local: !web, offered, demo: provider.mode === 'demo' }
+    if (req.method === 'GET') return consentPage(res, page)
     if (req.method !== 'POST' || req.headers.origin !== origin) return res.sendStatus(403)
-    const consumed = db.prepare('DELETE FROM consents WHERE id=? AND details=? AND allowed=1 AND expires>?')
-      .run(id, details, Date.now())
-    if (!consumed.changes) return res.status(403).send('Review in the owner terminal first. If the request expired, start a new connection in the client.')
-    const grant = new oidc.Grant({ accountId: 'owner', clientId: client })
-    grant.addOIDCScope(scopes.join(' '))
-    grant.addResourceScope(resource, scopes.filter(s => supported.includes(s)).join(' '))
+    const finish = result => oidc.interactionFinished(req, res, result, { mergeWithLastSubmission: false })
+    const { code, access, cancel } = req.body ?? {}
+    if (cancel !== undefined) return finish({ error: 'access_denied', error_description: 'The owner canceled.' })
+    if (interaction.result?.consent) return finish(interaction.result)
+    if (!offered.includes(access)) return res.sendStatus(400)
+    const refused = await redeemPairing(db, code, access)
+    if (refused) return consentPage(res.status(403), { ...page, access, refused })
+    const grant = new oidc.Grant({ accountId: 'owner', clientId: client.clientId })
+    const allowed = access === 'read' ? asked.filter(s => s !== writeScope) : asked
+    grant.addOIDCScope(allowed.join(' '))
+    grant.addResourceScope(resource, allowed.filter(s => scopes.includes(s)).join(' '))
+    if (allowed.length < asked.length) {
+      grant.rejectOIDCScope(writeScope)
+      grant.rejectResourceScope(resource, writeScope)
+    }
     const grantId = await grant.save()
-    return oidc.interactionFinished(req, res, {
-      login: { accountId: 'owner', remember: false }, consent: { grantId }
-    }, { mergeWithLastSubmission: false })
+    await saveApp(db, { grant: grantId, origin, app, access })
+    return finish({ login: { accountId: 'owner', remember: false }, consent: { grantId } })
   })
   const handler = oidc.callback()
   app.use((req, res, next) => {
     if (req.path === '/mcp') return next()
-    if (req.path === '/auth') {
+    if (/^\/auth\/*$/i.test(req.path)) {
       if (req.method !== 'GET' || req.query.resource !== resource) return res.sendStatus(400)
       delete req.headers.cookie
     }
@@ -151,9 +162,12 @@ export function mountOAuth(app, provider, origin, callback, write, chatgpt) {
   })
   return async token => {
     const access = await oidc.AccessToken.find(token)
-    if (!access?.isValid || access.jkt || access.accountId !== 'owner' || access.aud !== resource) return []
+    if (!access?.isValid || access.jkt || access.accountId !== 'owner' || access.aud !== resource) return
     const grant = await oidc.Grant.find(access.grantId)
-    if (!grant || grant.clientId !== access.clientId || grant.accountId !== 'owner') return []
-    return access.scope?.split(' ') ?? []
+    if (!grant || grant.clientId !== access.clientId || grant.accountId !== 'owner') return
+    const granted = access.scope?.split(' ') ?? []
+    if (!granted.includes(readScope)) return
+    newTokenWorks(db, access.grantId, access.iat)
+    return { grant: access.grantId, readOnly: !granted.includes(writeScope) }
   }
 }

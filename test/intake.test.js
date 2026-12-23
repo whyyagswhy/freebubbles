@@ -10,7 +10,7 @@ import test from 'node:test'
 import { openDatabase } from '../src/data.js'
 import { Engine } from '../src/engine.js'
 import { OpenBubbles, openProvider } from '../src/provider.js'
-import { cli, connect, isolate, liveFixture, service } from './support.js'
+import { cli, connect, isolate, liveFixture, service, stored, storedEvents } from './support.js'
 
 const me = 'mailto:me@example.invalid'
 const friend = 'mailto:friend@example.invalid'
@@ -23,8 +23,17 @@ const frame = (event, id, n, data = {}) => ({
   event, id, sender: friend, members: [friend, neighbor], isGroup: true, conversation: 'INTAKE', time: at(n), ...data
 })
 const message = (id, n, parts, data = {}) => frame('message', id, n, { service: 'imessage', parts, ...data })
-const detail = id => cli('message', '--chat', chat, '--target', id)
+const seconds = n => at(n).replace('.000', '')
 const setup = () => cli('setup', '--no-contacts', '--no-history')
+
+function inStore(read) {
+  const provider = openProvider('live')
+  try {
+    return read(provider)
+  } finally {
+    provider.db.close()
+  }
+}
 
 function script(t, frames) {
   const home = liveFixture(t)
@@ -96,7 +105,7 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   assert.equal(status.connected, true)
   assert.equal(status.skipped_events, undefined)
 
-  const rich = detail('rich')
+  const rich = stored('rich')
   assert.equal(rich.text, 'Hello Neighbor')
   assert.deepEqual(rich.parts, [bold, mention, fileMetadata, object, inlineMetadata])
   assert.deepEqual(rich.files, [
@@ -115,7 +124,7 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   assert.equal(rich.reply_part, '0:0')
   assert.equal(rich.delivered, at(11))
   assert.equal(rich.read, at(13))
-  assert.equal(detail('parent').read, null)
+  assert.equal(stored('parent').read, null)
   assert.deepEqual(rich.reactions, [
     { sender: neighbor, reaction: 'love', part: 0, time: at(5) },
     { sender: neighbor, reaction: '🍎', part: 1, time: at(8) }
@@ -123,67 +132,80 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   assert.deepEqual(rich.events.map(({ kind, data }) => ({ kind, data })),
     [{ kind: 'error', data: { status: 15, reason: 'Invented reason' } }])
 
-  const edited = detail('edited-target')
+  const { mode, ...shown } = cli('message', 'rich')
+  assert.equal(mode, 'live')
+  assert.deepEqual(shown, {
+    id: 'rich', chat, chat_name: 'Picnic plans', from: 'friend@example.invalid', time: seconds(2), text: 'Hello Neighbor',
+    reply_to: 'parent', files: rich.files, service: 'sms', effect: 'lasers', subject: 'Plans',
+    reactions: [{ from: '+15550100001', reaction: 'love' }, { from: '+15550100001', reaction: '🍎' }],
+    delivered: seconds(11), read: seconds(13)
+  })
+
+  const edited = stored('edited-target')
   assert.equal(edited.effect, 'unrecognized.example.effect')
   assert.equal(edited.text, 'Revised draft and unchanged')
   assert.equal(edited.edited, at(9))
   assert.equal(edited.read, at(24))
   assert.deepEqual(edited.events[0].data, { part: 0, parts: [text('Revised draft')], previous: [text('First draft')] })
-  const unsent = detail('retracted-file')
+  assert.deepEqual(cli('message', 'edited-target').edits, [{ time: seconds(9), was: 'First draft' }])
+  const unsent = stored('retracted-file')
   assert.deepEqual(unsent.parts, [{ type: 'unsent', idx: file.idx }])
   assert.deepEqual(unsent.files, [])
   assert.equal(unsent.text, null)
   assert.equal(unsent.unsent, at(10))
   const db = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
   try {
-    const stored = db.prepare('SELECT message,part,source FROM attachments ORDER BY part').all()
-    assert.deepEqual(stored.map(row => [row.message, row.part, JSON.parse(row.source)]),
+    const sources = db.prepare('SELECT message,part,source FROM attachments ORDER BY part').all()
+    assert.deepEqual(sources.map(row => [row.message, row.part, JSON.parse(row.source)]),
       [['rich', 2, mmcsSource], ['rich', 4, inlineSource]])
   } finally {
     db.close()
   }
 
-  const { events, cursor } = cli('events', '--chat', chat, '--limit', '3')
-  assert.deepEqual(events.map(e => e.kind), ['edit', 'unsend', 'rename_message'])
-  assert.deepEqual(events[2].data, { name: 'Picnic plans', previous: `${friend}, ${neighbor}` })
-  const more = cli('events', '--after', String(cursor), '--chat', chat)
-  assert.deepEqual(more.events.map(e => [e.kind, e.data]), [
-    ['change_participants', { members: [friend, guest], added: [guest], removed: [neighbor], group_version: 3 }],
-    ['typing', { typing: true, app: app.bundle_id }],
-    ['error', { status: 15, reason: 'Invented reason' }],
-    ['future_kind', { color: 'lavender' }]
+  const all = storedEvents()
+  const events = all.filter(e => e.chat === chat)
+  assert.deepEqual(events.map(e => e.kind),
+    ['edit', 'unsend', 'rename_message', 'change_participants', 'typing', 'error', 'future_kind'])
+  assert.deepEqual(events.slice(2).map(e => e.data), [
+    { name: 'Picnic plans', previous: `${friend}, ${neighbor}` },
+    { members: [friend, guest], added: [guest], removed: [neighbor], group_version: 3 },
+    { typing: true, app: app.bundle_id },
+    { status: 15, reason: 'Invented reason' },
+    { color: 'lavender' }
   ])
-  const all = cli('events')
-  assert.equal(all.events.at(-1).chat, 'group:auxiliary')
-  assert.equal(cli('events', '--after', String(all.cursor)).cursor, null)
+  assert.equal(storedEvents('rename_message').length, 1)
+  assert.equal(all.at(-1).chat, 'group:auxiliary')
   const chats = cli('chats').chats
   assert.equal(chats.length, 2)
-  const group = chats.find(c => c.id === chat)
-  assert.equal(group.title, 'Picnic plans')
-  assert.equal(group.service, 'imessage')
-  assert.deepEqual(group.members, [friend, guest])
-  const history = cli('history', '--chat', chat)
-  assert.equal(history.messages.find(m => m.id === 'emoji-remove').reaction, '-🍐')
+  const group = chats.find(c => c.chat === chat)
+  assert.equal(group.name, 'Picnic plans')
+  assert.deepEqual(group.members, ['friend@example.invalid', '+15550100002'])
+  const row = inStore(p => p.listChats({ limit: 20, offset: 0 })).chats.find(c => c.id === chat)
+  assert.equal(row.last.service, 'imessage')
+  assert.deepEqual(row.members, [friend, guest])
+  const history = cli('read', chat)
+  const removed = history.messages.find(m => m.id === 'emoji-remove')
+  assert.deepEqual([removed.unreacted, removed.to], ['🍐', 'rich'])
   assert.equal(history.messages.find(m => m.id === 'rich').service, 'sms')
-  assert.equal(history.messages.find(m => m.id === 'edited-target').edited, at(9))
-  assert.equal(history.messages.find(m => m.id === 'retracted-file').unsent, at(10))
+  assert.equal(history.messages.find(m => m.id === 'edited-target').edited, true)
+  assert.equal(history.messages.find(m => m.id === 'retracted-file').unsent, true)
   for (const output of [
-    history, cli('search', '--query', 'hello', '--chat', chat), cli('watch', '--after', '0', '--chat', chat)
+    history, cli('search', 'hello', '--chat', chat), cli('wait', '--after', '0', '--chat', chat, '--timeout', '0')
   ]) {
     assert.ok(output.messages.length)
-    assert.ok(output.messages.every(m => !Object.hasOwn(m, 'content') && !Object.hasOwn(m, 'parts')))
+    assert.ok(output.messages.every(m => !Object.hasOwn(m, 'content') && !Object.hasOwn(m, 'parts') && m.id !== 'typing'))
     noSources(output)
   }
-  noSources([rich, edited, all])
+  noSources([rich, edited, all, shown])
 
   const { resource } = await service(t, { mode: 'live', write: false })
   const token = readFileSync(join(home, 'openbubbles/read.token'), 'utf8')
   const { call } = await connect(t, resource, token)
-  const messageResult = await call('get_message', { chat, target: 'rich' })
-  const eventResult = await call('list_events')
-  assert.deepEqual(messageResult.structuredContent, rich)
-  assert.deepEqual(eventResult.structuredContent, all)
-  noSources([messageResult, eventResult])
+  const messageResult = await call('get_message', { message: 'rich' })
+  const chatResult = await call('read_chat', { chat })
+  assert.deepEqual(messageResult.result, shown)
+  assert.deepEqual({ mode, ...chatResult.result }, history)
+  noSources([messageResult, chatResult])
 })
 
 test('journal acks all committed frames, including duplicates and no-op receipts, then has nothing to replay', t => {
@@ -196,7 +218,7 @@ test('journal acks all committed frames, including duplicates and no-op receipts
   assert.equal(state.acked.length, 6)
   assert.deepEqual(state.acked, Object.values(state.delivered))
   assert.deepEqual(ackTokens(), state.acked)
-  assert.equal(cli('events').events.length, 1)
+  assert.deepEqual(storedEvents().map(e => [e.kind, e.id]), [['typing', 'typing']])
   assert.equal(cli('status').messages, 2)
   assert.deepEqual(journal(), state)
   assert.deepEqual(ackTokens(), state.acked)
@@ -211,7 +233,7 @@ test('a rolled-back frame stays pending, then commits once and acks its original
   const first = setup()
   assert.equal(first.messages, 1)
   assert.equal(first.skipped_events, 1)
-  assert.equal(detail('blocked').error.code, 'unknown_message')
+  assert.equal(cli('message', 'blocked').error.code, 'unknown_message')
   const pending = journal()
   assert.equal(pending.pending.length, 1)
   assert.equal(pending.pending[0].id, 'blocked')
@@ -223,7 +245,7 @@ test('a rolled-back frame stays pending, then commits once and acks its original
   const second = cli('status')
   assert.equal(second.messages, 2)
   assert.equal(second.skipped_events, undefined)
-  assert.equal(detail('blocked').text, 'Try later')
+  assert.equal(stored('blocked').text, 'Try later')
   assert.deepEqual(journal().pending, [])
   assert.deepEqual(ackTokens(), [pending.delivered.first, pending.pending[0].ack])
   assert.deepEqual(journal().acked, ackTokens())
@@ -243,7 +265,7 @@ test('frame order controls edits, retractions, reaction removal and the final ch
     frame('rename_message', 'second-name', 7, { name: 'Name B' })
   ])
   assert.equal(setup().messages, 4)
-  const note = detail('note')
+  const note = stored('note')
   assert.equal(note.text, null)
   assert.deepEqual(note.parts, [{ type: 'unsent', idx: 0 }])
   assert.equal(note.edited, at(2))
@@ -252,11 +274,12 @@ test('frame order controls edits, retractions, reaction removal and the final ch
   assert.deepEqual(note.events.map(({ kind, data }) => [kind, data]), [
     ['edit', { part: 0, parts: [], previous: [] }], ['unsend', { part: 0 }]
   ])
-  assert.equal(cli('chat', '--chat', chat).title, 'Name B')
-  const { events } = cli('events')
+  assert.equal(inStore(p => p.chat(chat)).title, 'Name B')
+  assert.equal(cli('chats').chats.find(c => c.chat === chat).name, 'Name B')
+  const events = storedEvents()
   assert.deepEqual(events.map(e => e.id), ['edit-note', 'retract-note', 'first-name', 'second-name'])
   assert.equal(events.at(-1).data.previous, 'Name A')
-  assert.doesNotMatch(JSON.stringify([note, events]), /Private draft|Also private/)
+  assert.doesNotMatch(JSON.stringify([note, events, cli('message', 'note'), cli('read', chat)]), /Private draft|Also private/)
   assert.deepEqual(ackTokens(), Object.values(journal().delivered))
 })
 
@@ -271,35 +294,36 @@ test('frames that omit optional engine fields are still recorded and acknowledge
   const status = setup()
   assert.equal(status.messages, 4)
   assert.equal(status.skipped_events, undefined)
-  const loose = detail('loose')
+  const loose = stored('loose')
   assert.equal(loose.text, 'Hello Neighbor')
   assert.deepEqual(loose.parts.map(part => part.idx), [0, 1])
   assert.deepEqual(loose.reactions.map(({ reaction, part }) => [reaction, part]), [['emoji', 0]])
-  assert.equal(detail('plain').text, 'Plain text')
-  assert.equal(cli('chat', '--chat', chat).title, `${friend}, ${neighbor}`)
+  assert.equal(stored('plain').text, 'Plain text')
+  assert.equal(inStore(p => p.chat(chat)).title, `${friend}, ${neighbor}`)
+  assert.equal(cli('chats').chats.find(c => c.chat === chat).name, 'friend@example.invalid, +15550100001')
   assert.deepEqual(journal().pending, [])
 })
 
 test('read tools validate IDs and cursor, and get_message also works in demo and offline', t => {
   const home = script(t, [])
   assert.ok(setup().connected)
-  assert.equal(detail('nope').error.code, 'unknown_message')
-  assert.equal(cli('message', '--chat', friend, '--target', '').error.code, 'invalid_input')
-  assert.equal(cli('events', '--after=-1').error.code, 'invalid_input')
-  assert.equal(cli('events', '--chat', 'nope').error.code, 'unknown_chat')
-  for (const mode of ['demo', 'offline']) assert.equal(cli('--mode', mode, 'events').error.code, 'unsupported_action')
-  const demo = cli('--mode', 'demo', 'message', '--chat', 'picnic', '--target', 'm2')
+  assert.equal(cli('message', 'nope').error.code, 'unknown_message')
+  assert.equal(cli('message', '').error.code, 'invalid_input')
+  assert.equal(cli('wait', '--after=-1', '--timeout', '0').error.code, 'invalid_input')
+  assert.equal(cli('wait', '--chat', 'nope', '--timeout', '0').error.code, 'not_found')
+  for (const mode of ['live', 'demo', 'offline']) assert.equal(cli('--mode', mode, 'events').error.code, 'usage')
+  const demo = cli('--mode', 'demo', 'message', 'm2')
   assert.equal(demo.reply_to, 'm1')
-  assert.equal(demo.service, null)
-  assert.deepEqual(demo.reactions, [])
+  assert.equal(stored('m2', 'demo').service, null)
+  assert.deepEqual(stored('m2', 'demo').reactions, [])
   const path = join(home, 'offline.json')
   writeFileSync(path, JSON.stringify({
     chats: [{ id: 'map', title: 'Map', members: [friend] }],
     messages: [{ id: 'route', chat: 'map', sender: friend, text: 'A route', time: at(1) }]
   }))
   assert.equal(cli('--mode', 'offline', 'import', path).inserted, 1)
-  const offline = cli('--mode', 'offline', 'message', '--chat', 'map', '--target', 'route')
-  assert.equal(offline.text, 'A route')
+  assert.equal(cli('--mode', 'offline', 'message', 'route').text, 'A route')
+  const offline = stored('route', 'offline')
   assert.deepEqual(offline.events, [])
   assert.equal(offline.edited, null)
 })
@@ -393,7 +417,7 @@ test('shared receiver ignores peer acknowledgements and forwards full push reque
   assert.deepEqual(JSON.parse((await lines.next()).value), { id: 2, result: { message: 'sent', confirmed: true } })
 })
 
-test('deliver pushes an approved message and records its confirmation echo without acking it', async t => {
+test('deliver pushes an approved message and records its confirmation echo, acking only the confirmation', async t => {
   script(t, [])
   assert.ok(setup().connected)
   const provider = openProvider('live')
@@ -402,12 +426,14 @@ test('deliver pushes an approved message and records its confirmation echo witho
   const item = provider.propose('send', { chat: friend, text: 'Confirm this', request_id: 'intake-send' })
   const accepted = await provider.decide(item, true)
   assert.equal(accepted.state, 'accepted')
-  const row = cli('message', '--chat', friend, '--target', accepted.result.message)
-  assert.equal(row.text, 'Confirm this')
+  const shown = cli('message', accepted.result.message)
+  assert.deepEqual([shown.text, shown.from], ['Confirm this', 'me'])
+  const row = stored(accepted.result.message)
   assert.equal(row.sender, 'me')
   assert.equal(row.service, 'imessage')
-  assert.deepEqual(requests().filter(r => r.method === 'push'), [{
+  assert.deepEqual(requests().filter(r => r.method === 'push').map(({ uuid, ...push }) => push), [{
     method: 'push', kind: 'message', participants: [friend], sender: me, parts: [text('Confirm this')]
   }])
-  assert.deepEqual(ackTokens(), [journal().delivered.first])
+  assert.equal(requests().find(r => r.method === 'push').uuid, accepted.result.message)
+  assert.deepEqual([ackTokens()[0], ackTokens().length], [journal().delivered.first, 2], 'the echo carries no token, its confirmation does')
 })

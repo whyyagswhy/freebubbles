@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
 import { openProvider } from '../src/provider.js'
-import { cli, liveFixture as fixture } from './support.js'
+import { cli, liveFixture as fixture, stored, storedEvents } from './support.js'
 
 const terminal = `
 import os, pty, sys
@@ -47,19 +48,19 @@ test('full history imports SMS, reactions, events and attachment metadata once',
   assert.equal(result.imported_messages, 3)
   assert.equal(result.imported_events, 1)
   assert.equal(result.imported_attachments, 2)
-  const [liked, photo] = cli('history', '--chat', 'group:team').messages
-  assert.equal(liked.reaction, 'like')
-  assert.equal(liked.reply_to, 'photo')
-  assert.equal(liked.text, null)
-  assert.equal(photo.service, 'imessage')
+  const [photo, liked] = cli('read', 'group:team').messages
+  assert.equal(liked.reacted, 'like')
+  assert.equal(liked.to, 'photo')
+  assert.equal(stored('liked').text, null)
+  assert.equal(stored('photo').service, 'imessage')
   assert.deepEqual(photo.files, [{ name: 'IMG_1.jpeg', mime: 'image/jpeg', size: 5, part: 0 },
     { name: 'clip.mov', mime: 'video/quicktime', size: 9, part: 1 }])
-  const detail = cli('message', '--chat', 'group:team', '--target', 'photo')
-  assert.deepEqual(detail.reactions.map(r => [r.reaction, r.part]), [['like', 1]])
-  const [renamed] = cli('events', '--chat', 'group:team').events
+  assert.deepEqual(stored('photo').reactions.map(r => [r.reaction, r.part]), [['like', 1]])
+  assert.deepEqual(cli('message', 'photo').reactions.map(r => r.reaction), ['like'])
+  const [renamed] = storedEvents().filter(e => e.chat === 'group:team')
   assert.equal(renamed.kind, 'rename_message')
   assert.equal(renamed.data.name, 'Trip')
-  const [sms] = cli('history', '--chat', 'tel:+15550100001').messages
+  const [sms] = cli('read', 'tel:+15550100001').messages
   assert.equal(sms.service, 'sms')
   assert.equal(sms.text, 'via sms')
   const retry = cli('history', 'import')
@@ -78,7 +79,7 @@ test('history import --since skips older rows and attachments download privately
   assert.equal(first.imported_messages, 2)
   assert.equal(first.downloaded_attachments, 1)
   assert.equal(first.failed_attachments, 1)
-  assert.equal(cli('chats').chats.some(c => c.id === 'tel:+15550100001'), false)
+  assert.equal(cli('chats').chats.some(c => c.chat === 'tel:+15550100001'), false)
   delete process.env.FAKE_MISSING
   const second = cli('history', 'import', '--attachments')
   assert.equal(second.imported_messages, 1)
@@ -93,6 +94,20 @@ test('history import --since skips older rows and attachments download privately
     assert.equal(statSync(join(folder, name)).mode & 0o777, 0o600)
   }
   assert.equal(cli('history', 'import', '--attachments').downloaded_attachments, 0)
+})
+
+test('download saves an attachment that came from the iCloud import', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  cli('history', 'import')
+  const save = (part, name) => cli('download', 'photo', '--part', part, '--out', join(home, name))
+  const saved = save('0', 'photo.jpeg')
+  assert.deepEqual([saved.name, saved.mime, saved.size], ['IMG_1.jpeg', 'image/jpeg', 5])
+  assert.equal(readFileSync(join(home, 'photo.jpeg'), 'utf8'), 'bytes')
+  assert.equal(statSync(join(home, 'photo.jpeg')).mode & 0o777, 0o600)
+  process.env.FAKE_MISSING = 'record-2'
+  assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
 })
 
 test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
@@ -156,6 +171,9 @@ test('history unlock needs a private terminal and never echoes the passcode', t 
 
   process.env.FAKE_FAILURE = 'keychain_token_missing'
   assert.match(owner('1', '000000', 'history', 'unlock').output, /keychain_token_missing/)
+  process.env.FAKE_REASON = 'exception:BridgeException.Generic'
+  assert.match(owner('1', '000000', 'history', 'unlock').output, /keychain_token_missing: .*\(reason: exception:BridgeException\.Generic\)/)
+  delete process.env.FAKE_REASON
   process.env.FAKE_FAILURE = 'keychain_proximity'
   assert.match(owner('1', '000000', 'history', 'unlock').output, /passcode of one of your devices/)
   delete process.env.FAKE_FAILURE
@@ -170,9 +188,36 @@ test('history unlock needs a private terminal and never echoes the passcode', t 
   assert.match(owner('1', '', 'history', 'unlock').output, /keychain_unavailable/)
 })
 
+test('status and doctor say history is locked, why, and the owner-only next step', t => {
+  fixture(t)
+  cli('setup')
+  process.env.FAKE_KEYCHAIN_REASON = 'token_missing'
+  for (const command of ['status', 'doctor']) {
+    const result = cli(command)
+    assert.equal(result.keychain, 'needs_unlock')
+    assert.equal(result.keychain_reason, 'token_missing')
+    assert.equal(result.history, 'locked')
+    assert.match(result.history_next, /^Messages already on this machine can be read and searched\. To add older ones from iCloud, the owner runs freebubbles history unlock in a private terminal, then freebubbles history import\. An agent cannot type the device passcode\.$/)
+    const text = owner('', '', command).output
+    assert.match(text, /Old messages: locked \(iCloud Keychain needs_unlock, reason: token_missing\)\r?\nMessages already on this machine can be read and searched/)
+    assert.equal(text.match(/token_missing/g).length, 1)
+  }
+  process.env.FAKE_KEYCHAIN = 'unavailable'
+  assert.match(cli('status').history_next, /^Turn on iCloud Keychain/)
+  process.env.FAKE_KEYCHAIN = 'failed'
+  assert.equal(cli('status').history, 'unknown')
+  assert.match(owner('', '', 'status').output, /Old messages: unknown \(iCloud Keychain unknown, reason: exception:IOException\)/)
+  process.env.FAKE_KEYCHAIN = 'joined'
+  const joined = cli('status')
+  assert.equal(joined.history, 'unlocked')
+  assert.equal(joined.keychain_reason, undefined)
+  assert.doesNotMatch(owner('', '', 'status').output, /History|history unlock/)
+})
+
 test('a terminal reaches the shared engine for unlock and downloads', async t => {
   fixture(t)
   cli('setup')
+  process.env.FAKE_REASON = 'credential_not_verified'
   const provider = openProvider('live')
   const peer = new Engine()
   t.after(() => { peer.close(); provider.engine.close(); provider.db.close() })
@@ -181,25 +226,27 @@ test('a terminal reaches the shared engine for unlock and downloads', async t =>
   await peer.start(join(process.env.HOME, '.freebubbles/state'), () => {})
   const device = 'Test\u001b[31m iPhone'
   assert.deepEqual(await peer.call('clique-join', { index: 0, device, passcode: '246810' }), { state: 'joined' })
-  await assert.rejects(peer.call('clique-join', { index: 0, device, passcode: '000000' }), { code: 'wrong_passcode' })
+  await assert.rejects(peer.call('clique-join', { index: 0, device, passcode: '000000' }),
+    { code: 'wrong_passcode', reason: 'credential_not_verified' })
   await assert.rejects(peer.call('clique-join', { index: 0, device: 'Test Mac', passcode: '246810' }), { code: 'devices_changed' })
   const path = join(process.env.HOME, 'downloaded')
   assert.deepEqual(await peer.call('history-download', { files: { 'record-1': path } }), { downloaded: 1 })
 })
 
-test('only one history import runs per store, and a dead owner does not block the next', async t => {
+test('only one history import runs per store, and a dead owner does not block the next', { timeout: 20000 }, async t => {
   fixture(t)
   cli('setup')
-  const provider = openProvider('live')
-  t.after(() => provider.db.close())
-  provider.db.exec('CREATE TABLE IF NOT EXISTS import_owner (id INTEGER PRIMARY KEY CHECK (id=1), pid INTEGER)')
-  provider.db.prepare('INSERT OR REPLACE INTO import_owner VALUES (1, ?)').run(process.pid)
-  const busy = cli('history', 'import')
-  assert.equal(busy.error.code, 'import_busy')
-  const dead = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim()
-  provider.db.prepare('UPDATE import_owner SET pid=?').run(Number(dead))
+  const other = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { processLock } from './src/data.js'
+    globalThis.lock = processLock('import.lock')
+    console.log('held')
+    setInterval(() => {}, 1000)`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => other.kill('SIGKILL'))
+  await once(other.stdout, 'data')
+  assert.equal(cli('history', 'import').error.code, 'import_busy')
+  other.kill('SIGKILL')
+  await once(other, 'exit')
   assert.equal(cli('history', 'import').imported_messages, 2)
-  assert.equal(provider.db.prepare('SELECT count(*) n FROM import_owner').get().n, 0)
 })
 
 test('a committed import wakes watchers before attachment downloads finish', async t => {
@@ -223,4 +270,16 @@ test('a committed import wakes watchers before attachment downloads finish', asy
   const result = await provider.syncHistory({ attachments: true })
   assert.equal(result.downloaded_attachments, 2)
   assert.deepEqual(seen, [true, true])
+})
+
+test('the agent playbook names the real unlock and import commands and status fields', () => {
+  for (const file of ['llms.txt', 'skills/freebubbles/SKILL.md', 'docs/reference.md']) {
+    const text = readFileSync(file, 'utf8')
+    assert.match(text, /`freebubbles history unlock`/, file)
+    assert.match(text, /`freebubbles history import`/, file)
+    assert.match(text, /not (the|your) Apple ID password or a verification code/, file)
+    for (const [, sub] of text.matchAll(/freebubbles history (\w+)/g)) assert.ok(['unlock', 'import'].includes(sub), `${file}: history ${sub}`)
+  }
+  const llms = readFileSync('llms.txt', 'utf8')
+  for (const field of ['keychain_reason', '`history`', 'history_next', 'needs_unlock']) assert.ok(llms.includes(field), field)
 })

@@ -4,6 +4,11 @@ umask 077
 
 readonly repo=whyyagswhy/freebubbles
 readonly api=https://api.github.com
+readonly node_version=24.24.0
+readonly node_sha_x64=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+readonly node_sha_mac_x64=584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272
+readonly node_sha_mac_arm64=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+readonly node_sha_arm64=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8
 
 die() {
   printf 'freebubbles install: %s\n' "$*" >&2
@@ -16,15 +21,19 @@ say() {
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--branch NAME | --update | --check-update | --uninstall | --help]
+Usage: install.sh [mac-code | --branch NAME | --update | --check-update | --uninstall | --help]
 
-  (no option)      Install the freebubbles CLI from GitHub main.
+  (no option)      Install or upgrade the freebubbles CLI from GitHub main.
+                   On Linux, also get a private Node.js into ~/.freebubbles/node
+                   when the system one is missing or too old, then prepare
+                   everything that does not need the owner.
+  mac-code         On a Mac, print the activation code and leave nothing behind.
   --branch NAME    Install and track another branch instead of main.
   --update         Refresh the installed CLI from its tracked branch.
                    On Linux, also update an installed live engine.
   --check-update   Like --update, but exit 10 without changes when the branch
                    has not moved since the installed release.
-  --uninstall      Remove the CLI. Keep the engine, user data and PATH.
+  --uninstall      Remove the CLI and its private Node.js. Keep the engine, user data and PATH.
 
 Exit codes: 0 installed or updated, 10 already current, 1 failure, 2 usage.
 EOF
@@ -63,11 +72,82 @@ installed_commit() {
   [[ ! $sha =~ ^[0-9a-f]{40}$ ]] || printf '%s\n' "$sha"
 }
 
-check_node() {
-  command -v node >/dev/null 2>&1 || die 'Install Node.js 24.13 or newer, then retry.'
-  command -v npm >/dev/null 2>&1 || die 'Install npm (it ships with Node.js), then retry.'
-  node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || (a === 24 && b >= 13) ? 0 : 1)' ||
-    die "Node.js $(node -p process.versions.node) is too old. Install Node.js 24.13 or newer."
+node_ready() {
+  command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 &&
+    node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || (a === 24 && b >= 13) ? 0 : 1)' 2>/dev/null
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi
+}
+
+unpack_node() {
+  local dir=$1 build sha
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64|Linux-amd64) build=linux-x64 sha=$node_sha_x64 ;;
+    Linux-aarch64|Linux-arm64) build=linux-arm64 sha=$node_sha_arm64 ;;
+    Darwin-x86_64) build=darwin-x64 sha=$node_sha_mac_x64 ;;
+    Darwin-arm64) build=darwin-arm64 sha=$node_sha_mac_arm64 ;;
+    *) die 'Install Node.js 24.13 or newer with npm from https://nodejs.org/en/download, then run this again.' ;;
+  esac
+  command -v curl >/dev/null 2>&1 || die 'Install curl to download Node.js, then run this again.'
+  curl -q --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+    -o "$dir/node.tar.gz" "https://nodejs.org/dist/v$node_version/node-v$node_version-$build.tar.gz" ||
+    die 'Node.js download failed. Check network access, then run this again.'
+  [[ $(sha256 "$dir/node.tar.gz") == "$sha  -" ]] ||
+    die 'The Node.js download does not match its pinned checksum. Nothing was installed.'
+  mkdir -- "$dir/new"
+  tar -xzf "$dir/node.tar.gz" -C "$dir/new" --strip-components=1 \
+    --exclude='*/include' --exclude='*/share' ||
+    die 'The Node.js archive could not be unpacked. Check free disk space.'
+  "$dir/new/bin/node" --version >/dev/null ||
+    die 'The downloaded Node.js does not start on this system. Install Node.js 24.13 or newer yourself, then run this again.'
+}
+
+mac_code() {
+  local ref=$1 node=node file
+  [[ $(uname -s) == Darwin ]] || die 'Run mac-code on a Mac. On Linux, run the installer with no option.'
+  if ! xcode-select -p >/dev/null 2>&1 && [[ $(command -v python3 || true) == /usr/bin/python3 ]]; then
+    xcode-select --install >/dev/null 2>&1 || true
+    die "This Mac needs Apple's free Command Line Tools, which include Python 3.
+  1. In the window that opened, click Install and wait until it finishes.
+     No window? Open System Settings, General, Software Update.
+  2. Run the same command again."
+  fi
+  temp=$(mktemp -d "${TMPDIR:-/tmp}/freebubbles.XXXXXXXX")
+  trap 'rm -rf -- "$temp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(parseInt(process.versions.node) >= 18 ? 0 : 1)' 2>/dev/null; then
+    say 'Getting a temporary Node.js (about 50 MB). It is deleted when this finishes.'
+    unpack_node "$temp"
+    node=$temp/new/bin/node
+  fi
+  mkdir -- "$temp/src"
+  printf '{"type":"module"}\n' > "$temp/package.json"
+  for file in mac-code.js mac-hardware.mjs; do
+    curl -q --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+      -o "$temp/src/$file" "https://raw.githubusercontent.com/$repo/$ref/src/$file" ||
+      die 'Download failed. Check network access, then run this again.'
+  done
+  TMPDIR=$temp "$node" "$temp/src/mac-code.js" mac-code
+}
+
+ensure_node() {
+  if [[ -x $node_home/bin/node ]]; then
+    PATH=$node_home/bin:$PATH
+    [[ $1 == pinned && $("$node_home/bin/node" -p process.versions.node 2>/dev/null) != "$node_version" ]] || return 0
+  elif node_ready; then
+    return 0
+  fi
+  node_stage=$(mktemp -d -- "$cli/.node.XXXXXXXX")
+  say "Getting a private Node.js $node_version (about 55 MB). Your system Node.js does not change."
+  unpack_node "$node_stage"
+  [[ ! -e $node_home ]] || mv -- "$node_home" "$node_stage/old"
+  mv -- "$node_stage/new" "$node_home"
+  rm -rf -- "$node_stage"
+  node_stage=''
+  PATH=$node_home/bin:$PATH
 }
 
 check_owned() {
@@ -80,7 +160,11 @@ check_owned() {
 lock() {
   local held=$cli/.lock pid
   mkdir -p -- "$cli/releases"
-  if ! node -e 'require("node:fs").symlinkSync(process.argv[1], process.argv[2])' "$$" "$held" 2>/dev/null; then
+  pid=$(readlink -- "$held" 2>/dev/null || true)
+  if [[ $pid =~ ^[0-9]+$ ]] && { ! kill -0 "$pid" 2>/dev/null || [[ -n $(find "$held" -mmin +60 2>/dev/null) ]]; }; then
+    rm -f -- "$held"
+  fi
+  if [[ -d $held ]] || ! ln -s -- "$$" "$held" 2>/dev/null; then
     pid=$(readlink -- "$held" 2>/dev/null || true)
     if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
       die "Another freebubbles install is running (pid $pid)."
@@ -91,6 +175,10 @@ lock() {
 }
 
 cleanup() {
+  if [[ -n $node_stage ]]; then
+    [[ -e $node_home || ! -d $node_stage/old ]] || mv -- "$node_stage/old" "$node_home"
+    rm -rf -- "$node_stage"
+  fi
   [[ -z $stage ]] || rm -rf -- "$stage"
   [[ -z $download ]] || rm -f -- "$download"
   [[ -z $locked ]] || rm -f -- "$locked"
@@ -142,8 +230,24 @@ path_line() {
   say "Added $bindir to PATH in $rc. Open a new terminal to use freebubbles."
 }
 
+next_step() {
+  local command=freebubbles
+  [[ $(command -v freebubbles 2>/dev/null) == "$link" ]] || command=$link
+  say "Installed freebubbles $1."
+  if [[ $(uname -s) != Linux ]]; then
+    say "Next: $command mac-code"
+    return 0
+  fi
+  "$link" setup </dev/null >&2 || say "Next: $command setup --json"
+}
+
 main() {
   local mode=install branch=main
+  if [[ ${1:-} == mac-code ]]; then
+    [[ $# == 1 || ( $# == 3 && $2 == --branch && -n $3 ) ]] || { usage >&2; exit 2; }
+    mac_code "${3:-main}"
+    return
+  fi
   case $# in
     0) ;;
     1) case $1 in
@@ -165,7 +269,8 @@ main() {
 
   cli=$HOME/.freebubbles/cli
   bindir=$HOME/.local/bin
-  stage='' download='' locked=''
+  node_home=$HOME/.freebubbles/node
+  stage='' download='' locked='' node_stage=''
   local link=$bindir/freebubbles target=$cli/current/bin/freebubbles installed sha
   trap cleanup EXIT
   trap 'exit 130' INT
@@ -180,7 +285,9 @@ main() {
   if [[ $mode == install || $mode == uninstall ]]; then
     check_owned "$link" "$target"
   fi
-  check_node
+  if [[ $mode != uninstall ]] && ! command -v curl >/dev/null 2>&1 && ! command -v gh >/dev/null 2>&1; then
+    die 'Install curl, then run this again.'
+  fi
   lock
   installed=$(installed_commit)
   if [[ $mode != install && -z $installed ]]; then
@@ -188,11 +295,15 @@ main() {
   fi
   if [[ $mode == uninstall ]]; then
     local units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-    [[ ! -e $units/freebubbles-update.timer ]] || die "Run 'freebubbles update --no-auto' first."
-    [[ ! -e $units/freebubbles.service ]] || die "Run 'freebubbles service uninstall' first."
+    [[ ! -e $units/freebubbles-update.timer ]] || "$link" update --no-auto >/dev/null ||
+      die 'Could not remove the update timer. Run freebubbles update --no-auto, then retry.'
+    [[ ! -e $units/freebubbles.service ]] || "$link" service uninstall >/dev/null ||
+      die 'Could not remove the background service. Run freebubbles service uninstall, then retry.'
     rm -f -- "$link" "$cli/current"
+    rm -rf -- "$node_home"
     prune '' ''
-    say 'Removed the freebubbles CLI. Kept the engine, user data and PATH.'
+    say 'Removed the freebubbles CLI and its background service. Kept the engine, user data and PATH.'
+    say 'Your agent may still list the freebubbles MCP server. Remove it there too.'
     return 0
   fi
   if [[ $mode != install && -f $cli/current/.freebubbles-branch ]]; then
@@ -200,6 +311,7 @@ main() {
   fi
   [[ -n $branch && $branch != *[[:space:]]* ]] || die 'Invalid branch name.'
   command -v tar >/dev/null 2>&1 || die 'Install tar, then retry.'
+  ensure_node usable
   gh=false
   if use_gh; then
     gh=true
@@ -213,6 +325,7 @@ main() {
     exit 10
   fi
 
+  ensure_node pinned
   say "Downloading freebubbles ${sha:0:12} from github.com/$repo"
   stage=$(mktemp -d -- "$cli/releases/$sha.XXXXXXXX")
   download=$(mktemp -- "$cli/.download.XXXXXXXX")
@@ -249,7 +362,7 @@ main() {
     check_owned "$link" "$target"
     [[ -L $link ]] || ln -s -- "$target" "$link"
     path_line
-    say "Installed freebubbles ${sha:0:12}. Try: freebubbles demo"
+    next_step "${sha:0:12}"
   else
     say "Updated freebubbles to ${sha:0:12}."
   fi

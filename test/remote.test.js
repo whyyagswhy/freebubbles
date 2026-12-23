@@ -1,256 +1,464 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { readFileSync, statSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
-import { join } from 'node:path'
+import { createServer as createTcpServer } from 'node:net'
+import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
-import { cli, connect, liveFixture } from './support.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { openProvider } from '../src/provider.js'
+import { cli, connect, isolate, liveFixture } from './support.js'
 
-const origin = 'https://messages.invalid'
-const resource = origin + '/mcp'
-const callback = 'https://claude.ai/api/mcp/auth_callback'
-const remote = ['--mode', 'live', '--origin', origin]
-const client = { redirect_uris: [callback], token_endpoint_auth_method: 'none',
-  grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }
+const origin = 'https://box.tail.invalid'
+const inService = { timeout: 60000, skip: process.platform !== 'linux' && 'the background service needs systemd' }
 
-async function serve(t, ...args) {
+function online(t, home) {
+  const before = { ...process.env }
+  t.after(() => { for (const key of ['PATH', 'NODE_OPTIONS', 'FAKE_TAILNET', 'FAKE_TAILSCALE', 'FAKE_CLOUDFLARE', 'FAKE_DNS', 'XDG_CONFIG_HOME']) {
+    if (before[key] === undefined) delete process.env[key]
+    else process.env[key] = before[key]
+  } })
+  const bin = join(home, 'fake-bin')
+  mkdirSync(bin)
+  copyFileSync('test/fake-tailscale.mjs', join(bin, 'tailscale'))
+  chmodSync(join(bin, 'tailscale'), 0o700)
+  writeFileSync(join(bin, 'cloudflared'), `#!/bin/sh\nexec '${process.execPath}' '${resolve('test/fake-cloudflared.mjs')}' "$@"\n`, { mode: 0o700 })
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\necho active\n', { mode: 0o700 })
+  writeFileSync(join(bin, 'loginctl'), '#!/bin/sh\necho no\n', { mode: 0o700 })
+  const tailnet = join(home, 'tailnet.json')
+  const calls = () => existsSync(tailnet + '.calls') ? readFileSync(tailnet + '.calls', 'utf8').trim().split('\n') : []
+  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, FAKE_TAILNET: tailnet, XDG_CONFIG_HOME: join(home, 'config'),
+    NODE_OPTIONS: `--import ${resolve('test/fake-internet.mjs')}` })
+  return { bin, tailnet, calls, serving: () => existsSync(tailnet) ? JSON.parse(readFileSync(tailnet, 'utf8')) : {}, serve: config => writeFileSync(tailnet, JSON.stringify(config)) }
+}
+
+function live(t) {
+  const home = liveFixture(t)
+  assert.equal(cli('setup').connected, true)
+  return { home, ...online(t, home) }
+}
+
+async function freePort() {
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const { port } = listener.address()
   listener.close()
-  const child = spawn('bin/freebubbles', ['serve', '--json', '--port', String(port), ...args])
+  return String(port)
+}
+
+async function run(t, ...args) {
+  const child = spawn('bin/freebubbles', ['--json', ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
   const exit = once(child, 'exit')
   const stop = async () => { child.kill(); await exit }
   t.after(stop)
-  const [line] = await once(createInterface({ input: child.stdout }), 'line')
-  const started = JSON.parse(line)
-  assert.equal(started.listening, `http://127.0.0.1:${port}`)
-  const url = new URL(started.url)
-  const send = (path, { method = 'GET', headers, body } = {}) => new Promise((resolve, reject) => {
-    const target = new URL(path, url)
-    assert.equal(target.origin, url.origin)
-    const options = { hostname: '127.0.0.1', port, path: target.pathname + target.search, method,
-      headers: { host: url.host, ...Object.fromEntries(new Headers(headers)) } }
-    request(options, async res => {
-      const chunks = []
-      for await (const chunk of res) chunks.push(chunk)
-      const headers = new Headers()
-      for (const [key, values] of Object.entries(res.headersDistinct)) {
-        for (const value of values) headers.append(key, value)
-      }
-      resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: res.statusCode, headers }))
-    }).on('error', reject).end(body)
-  })
-  return { send, stop, started, port: String(port) }
+  const line = once(createInterface({ input: child.stdout }), 'line').then(([text]) => JSON.parse(text))
+  return { child, exit: exit.then(([code]) => code), stop, line }
 }
 
-function register(send, body = client) {
-  return send('/reg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+function terminal(answer, action, ...options) {
+  const { status, stdout } = spawnSync('python3', ['test/terminal.py', 'remote', action, answer, ...options], { encoding: 'utf8', timeout: 10000 })
+  return { status, stdout }
 }
 
-function exchange(send, params) {
-  return send('/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params).toString() })
-}
-
-async function authorize(send, client_id, scope, overrides = {}) {
-  const code_verifier = randomBytes(32).toString('base64url')
-  const params = new URLSearchParams({ client_id, redirect_uri: callback, resource, scope, response_type: 'code',
-    code_challenge_method: 'S256', code_challenge: createHash('sha256').update(code_verifier).digest('base64url'),
-    state: 'check', ...overrides })
-  const cookies = new Map()
-  const visit = async (path, method = 'GET') => {
-    const headers = { Cookie: [...cookies.values()].join('; ') }
-    if (method === 'POST') headers.Origin = origin
-    const res = await send(path, { method, headers })
-    for (const line of res.headers.getSetCookie()) cookies.set(line.split('=')[0], line.split(';')[0])
-    return res
-  }
-  const start = await visit('/auth?' + params)
-  if (Object.keys(overrides).length) {
-    assert.ok(start.status === 400 || new URL(start.headers.get('location'), origin).searchParams.has('error'))
-    return
-  }
-  assert.equal(start.status, 303)
-  const consent = start.headers.get('location')
-  const page = await visit(consent)
-  assert.equal(page.status, 200)
-  const html = await page.text()
-  assert.match(html, /Live iMessage/)
-  assert.match(html, /freebubbles review --mode live/)
-  const id = html.match(/<strong>([a-f0-9]{16})<\/strong>/)[1]
-  assert.equal((await visit(consent, 'POST')).status, 403)
-  assert.equal(cli('review', ...remote).state, 'pending')
-  assert.equal(cli('review', '--mode', 'live', '--origin', 'https://another.invalid').state, 'wrong_service')
-  const review = spawnSync('python3', ['test/terminal.py', 'review', id, id, ...remote], { encoding: 'utf8', timeout: 10000 })
-  assert.equal(review.status, 0)
-  assert.ok(review.stdout.includes(client_id) && review.stdout.includes(callback) && !review.stdout.includes(id))
-  const approved = await visit(consent, 'POST')
-  assert.equal(approved.status, 303)
-  const resume = await visit(approved.headers.get('location'))
-  const redirect = new URL(resume.headers.get('location'))
-  assert.equal(redirect.origin + redirect.pathname, callback)
-  assert.equal(redirect.searchParams.get('iss'), origin)
-  assert.equal(redirect.searchParams.get('state'), 'check')
-  const code = redirect.searchParams.get('code')
-  assert.ok(code)
-  return { client_id, grant_type: 'authorization_code', redirect_uri: callback, resource, code, code_verifier }
-}
-
-test('live OAuth requires owner review and PKCE, persists clients and grants, and binds the resource', { timeout: 30000 }, async t => {
-  liveFixture(t)
-  assert.equal(cli('setup').connected, true)
-  const { send, stop } = await serve(t, ...remote, '--allow-write')
-  const challenge = await send(resource)
-  assert.equal(challenge.status, 401)
-  const metadata = challenge.headers.get('www-authenticate').match(/resource_metadata="([^"]+)"/)[1]
-  assert.equal((await (await send(metadata)).json()).resource, resource)
-  const meta = await (await send('/.well-known/oauth-authorization-server')).json()
-  assert.equal(meta.registration_endpoint, origin + '/reg')
-  assert.deepEqual(meta.code_challenge_methods_supported, ['S256'])
-  const registration = await register(send)
-  assert.equal(registration.status, 201)
-  const registered = await registration.json()
-  assert.ok(registered.client_id && !registered.client_secret && !registered.registration_access_token)
-  const request = (overrides, scope = 'messages:read') => authorize(send, registered.client_id, scope, overrides)
-  await request({ redirect_uri: 'https://other.invalid' })
-  await request({ resource: 'https://other.invalid/mcp' })
-  await request({ code_challenge_method: 'plain' })
-  const wrong = await request()
-  assert.equal((await exchange(send, { ...wrong, code_verifier: 'x'.repeat(43) })).status, 400)
-  const mistargeted = await request()
-  assert.equal((await exchange(send, { ...mistargeted, resource: 'https://other.invalid/mcp' })).status, 400)
-  const missing = await request()
-  delete missing.resource
-  assert.equal((await exchange(send, missing)).status, 400)
-  const approved = await request()
-  const issued = await exchange(send, approved)
-  assert.equal(issued.status, 200)
-  const token = await issued.json()
-  const reader = await connect(t, resource, token.access_token, 'legacy', send)
-  assert.equal((await reader.call('get_status')).structuredContent.writable, false)
-  assert.equal((await reader.call('propose_message')).structuredContent.error.code, 'insufficient_scope')
-  const both = await request({}, 'messages:read messages:write')
-  const writer = await exchange(send, both)
-  assert.equal(writer.status, 200)
-  const grants = cli('grants').grants
-  const grant = grants.find(g => g.callback === callback && g.client === registered.client_id && g.scopes.includes('messages:write'))
-  assert.ok(grant)
-  await stop()
-  const other = await serve(t, '--mode', 'live', '--origin', 'https://another.invalid', '--allow-write')
-  assert.equal((await other.send('/mcp', { headers: { Authorization: 'Bearer ' + token.access_token } })).status, 401)
-  await other.stop()
-  const again = await serve(t, ...remote, '--allow-write')
-  const refresh = await exchange(again.send, { grant_type: 'refresh_token', refresh_token: token.refresh_token,
-    client_id: registered.client_id, resource })
-  assert.equal(refresh.status, 200)
-  const fresh = await connect(t, resource, (await refresh.json()).access_token, 'auto', again.send)
-  assert.equal((await fresh.call('get_status')).structuredContent.live, true)
-  const writerToken = await writer.json()
-  const authorized = await connect(t, resource, writerToken.access_token, 'auto', again.send)
-  const pending = await authorized.call('propose_direct', { address: 'a@example.invalid', text: 'test', request_id: 'remote-01' })
-  assert.equal(pending.structuredContent.state, 'pending')
-  assert.equal(pending.structuredContent.action.account, undefined)
-  assert.equal((await authorized.call('approve')).structuredContent.error.code, 'unknown_tool')
-  const revoke = spawnSync('python3', ['test/terminal.py', 'revoke', grant.id, grant.id, '--mode', 'live'], { timeout: 10000 })
-  assert.equal(revoke.status, 0)
-  assert.equal((await again.send('/mcp', { headers: { Authorization: 'Bearer ' + writerToken.access_token } })).status, 401)
-  assert.equal((await exchange(again.send, { grant_type: 'refresh_token', refresh_token: writerToken.refresh_token,
-    client_id: registered.client_id, resource })).status, 400)
-  assert.equal((await exchange(again.send, approved)).status, 400)
+const reach = port => (url, init = {}) => new Promise((done, reject) => {
+  const { host, pathname } = new URL(url)
+  request({ hostname: '127.0.0.1', port, path: pathname, method: init.method ?? 'GET',
+    headers: { ...Object.fromEntries(new Headers(init.headers)), host } }, async res => {
+    const chunks = []
+    for await (const chunk of res) chunks.push(chunk)
+    done(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: res.statusCode, headers: res.headers }))
+  }).on('error', reject).end(init.body)
 })
 
-test('remote keys are opt-in, origin-specific, scoped and never authorize local tokens or mixed headers', async t => {
-  const home = liveFixture(t)
-  assert.equal(cli('setup').connected, true)
-  const config = (name, ...args) => {
-    const path = join(home, name)
-    const result = cli('client-config', '--output', path, ...args)
-    assert.equal(result.saved, true)
-    assert.equal(statSync(path).mode & 0o777, 0o600)
-    const bearer = JSON.parse(readFileSync(path)).mcpServers.freebubbles.headers.Authorization
-    assert.ok(!JSON.stringify(result).includes(bearer.slice(7)))
-    return bearer
+test('remote on runs inside the background service, survives its restart, and turns off', inService, async t => {
+  const { home, serving, calls } = live(t)
+  const port = await freePort()
+  const receive = async () => {
+    const service = await run(t, 'wait', '--follow')
+    for (const deadline = Date.now() + 10000; cli('status').connected !== true && Date.now() < deadline;);
+    return service
   }
-  const local = config('local')
-  const read = config('read', ...remote, '--api-key')
-  const write = config('write', ...remote, '--api-key', '--allow-write')
-  const different = config('elsewhere', '--mode', 'live', '--origin', 'https://another.invalid', '--api-key')
-  const disabled = await serve(t, ...remote)
-  assert.equal((await disabled.send('/mcp', { headers: { Authorization: read } })).status, 401)
-  await disabled.stop()
-  const readonly = await serve(t, ...remote, '--api-key')
-  assert.equal((await readonly.send('/mcp', { headers: { Authorization: write } })).status, 401)
-  await readonly.stop()
-  const { send, started } = await serve(t, ...remote, '--api-key', '--allow-write')
-  assert.equal(started.api_key, true)
-  const key = { 'X-API-Key': read.slice(7) }
-  for (const headers of [{ Authorization: local }, { Authorization: different }, { Authorization: write, ...key },
-    { 'X-API-Key': 'invalid' }, { 'X-Forwarded-Host': 'messages.invalid', 'X-Forwarded-For': '127.0.0.1' }]) {
-    assert.equal((await send('/mcp', { headers })).status, 401)
-  }
-  assert.equal((await send('/mcp', { headers: { ...key, Host: 'wrong.invalid', 'X-Forwarded-Host': 'messages.invalid' } })).status, 403)
-  assert.equal((await send('/mcp', { headers: { ...key, Origin: 'https://wrong.invalid' } })).status, 403)
-  const reader = await connect(t, resource, read.slice(7), 'legacy', send)
-  const status = (await reader.call('get_status')).structuredContent
-  assert.ok(status.live && !status.writable && !status.handles)
-  assert.equal((await reader.call('list_chats')).structuredContent.chats.length, 1)
-  assert.ok((await reader.client.listTools()).tools.every(tool => tool.annotations.readOnlyHint))
-  assert.equal((await reader.call('propose_direct')).structuredContent.error.code, 'insufficient_scope')
-  const writer = await connect(t, resource, write.slice(7), 'auto', (url, init) => {
-    const headers = new Headers(init.headers)
-    headers.delete('authorization')
-    headers.set('X-API-Key', write.slice(7))
-    return send(url, { ...init, headers })
-  })
-  const input = { address: 'a@example.invalid', text: 'test', request_id: 'remote-02' }
-  for (let n = 0; n < 2; n++) {
-    const item = (await writer.call('propose_direct', input)).structuredContent
-    assert.equal(item.state, 'pending')
-    assert.equal(item.action.sender, undefined)
-  }
-  assert.equal((await writer.call('approve')).structuredContent.error.code, 'unknown_tool')
-  assert.equal((await writer.call('propose_file')).structuredContent.error.code, 'unsupported_action')
-  assert.equal(cli('status').messages, 1)
+  const service = await receive()
+  const on = cli('remote', 'on', '--port', port)
+  assert.deepEqual([on.remote, on.url, on.via, on.reachable], ['on', origin + '/mcp', 'tailscale', true], JSON.stringify(on))
+  assert.match(on.claude, /Add custom connector/)
+  assert.match(on.chatgpt, /OAuth/)
+  assert.match(on.warning, /enable-linger/)
+  assert.match(on.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+  assert.equal(on.allows, 'ask')
+  assert.equal(serving().AllowFunnel['box.tail.invalid:443'], true)
+  const key = terminal('', 'key').stdout.match(/Key: (\S+)/)[1]
+  const { call } = await connect(t, origin + '/mcp', key, 'legacy', reach(port))
+  assert.equal((await call('get_status')).result.connected, true)
+  const draft = (await call('send_message', { to: 'a@example.invalid', text: 'test', request_id: 'remote-01' })).result
+  assert.equal(draft.state, 'needs_approval')
+  const provider = openProvider('live')
+  const { action } = provider.proposal('remote-01')
+  provider.db.close()
+  assert.ok(action.account && action.sender)
+  for (const secret of [action.account, action.sender.replace('mailto:', '')]) assert.ok(!JSON.stringify(draft).includes(secret))
+  await service.stop()
+  assert.equal(cli('remote', 'status').reachable, false)
+  const again = await receive()
+  for (const deadline = Date.now() + 10000; !cli('remote', 'status').reachable && Date.now() < deadline;);
+  const status = cli('remote', 'status')
+  assert.deepEqual([status.reachable, status.connections.map(item => [item.name, item.access])], [true, [['key', 'ask']]])
+  assert.equal(cli('status').remote.reachable, true)
+  const funnels = calls().filter(line => line.startsWith('funnel --bg')).length
+  const unit = readFileSync(join(home, 'config/systemd/user/freebubbles.service'), 'utf8')
+  mkdirSync(join(home, 'second/openbubbles'), { recursive: true, mode: 0o700 })
+  copyFileSync(join(home, 'openbubbles/session.json'), join(home, 'second/openbubbles/session.json'))
+  process.env.FREEBUBBLES_HOME = join(home, 'second')
+  assert.equal(cli('remote', 'on').error.code, 'other_store')
+  process.env.FREEBUBBLES_HOME = home
+  assert.equal(readFileSync(join(home, 'config/systemd/user/freebubbles.service'), 'utf8'), unit)
+  assert.equal(cli('remote', 'on').reachable, true)
+  assert.equal(calls().filter(line => line.startsWith('funnel --bg')).length, funnels)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  assert.deepEqual(serving(), {})
+  await assert.rejects(reach(port)(origin + '/mcp'))
+  assert.equal(cli('remote', 'status').remote, 'off')
+  await again.stop()
 })
 
-test('remote launch, registration and forwarded headers fail closed', async t => {
-  liveFixture(t)
-  assert.equal(cli('setup').connected, true)
-  assert.equal(cli('serve', '--mode', 'live', '--api-key').error.code, 'invalid_oauth')
-  for (const value of ['http://messages.invalid', 'https://messages.invalid/path', 'https://owner@messages.invalid']) {
-    assert.equal(cli('serve', '--mode', 'live', '--origin', value).error.code, 'invalid_origin')
+test('a trial runs in one terminal, prints codes and closes its address when it stops', { timeout: 60000 }, async t => {
+  const { serving } = live(t)
+  const port = await freePort()
+  const trial = await run(t, 'remote', 'on', '--foreground', '--port', port)
+  assert.equal((await trial.line).reachable, true)
+  assert.equal(cli('remote', 'on', '--port', port).error.code, 'remote_busy')
+  const fromAgent = cli('remote', 'on')
+  assert.match(fromAgent.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+  assert.equal(fromAgent.allows, 'ask')
+  assert.match(terminal('', 'on').stdout, /Pairing code: \S+  \(one app, 10 minutes\)/)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  assert.deepEqual(serving(), {})
+  assert.equal(cli('remote', 'status').problem, undefined)
+  assert.equal(await trial.exit, 0)
+})
+
+test('a demo trial needs no account, names demo commands, and says why it ended', { timeout: 60000 }, async t => {
+  const home = isolate(t)
+  const { tailnet } = online(t, home)
+  const port = await freePort()
+  const demo = (...args) => cli('--mode', 'demo', 'remote', ...args)
+  const connector = () => Number(readFileSync(tailnet + '.pid', 'utf8'))
+  const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+  const ended = async pid => { for (const deadline = Date.now() + 5000; alive(pid) && Date.now() < deadline;) await sleep(50); return !alive(pid) }
+  const begin = () => run(t, '--mode', 'demo', 'remote', 'on', '--via', 'cloudflare', '--port', port)
+
+  const trial = await begin()
+  assert.equal((await trial.line).url, 'https://trial-one.trycloudflare.com/mcp')
+  assert.match(demo('on', '--via', 'cloudflare').code, /^[A-Z2-9]{4}-/)
+  assert.match(demo('on', '--port', port).error.message, /freebubbles --mode demo remote off/)
+  process.kill(connector(), 'SIGKILL')
+  assert.equal(await trial.exit, 1)
+  assert.equal(demo('status').problem, undefined)
+
+  const killed = await begin()
+  await killed.line
+  killed.child.kill('SIGKILL')
+  await killed.exit
+  assert.match(demo('status').problem, /without closing its address/)
+  assert.match(demo('status').next, /freebubbles --mode demo remote off/)
+  assert.equal(alive(connector()), true)
+  assert.equal(demo('off').remote, 'off')
+  assert.equal(await ended(connector()), true)
+  assert.equal(demo('status').problem, undefined)
+
+  writeFileSync(join(home, 'demo/remote.json'), JSON.stringify({ origin: 'https://trial-one.trycloudflare.com', via: 'cloudflare', port: Number(port), trial: 1 }))
+  const container = ['-Urpf', '--mount-proc', process.execPath]
+  if (spawnSync('unshare', [...container, '--version']).status === 0) {
+    const { stdout } = spawnSync('unshare', [...container, 'bin/freebubbles', '--mode', 'demo', '--json', 'remote', 'off'], { encoding: 'utf8' })
+    assert.equal(JSON.parse(stdout).remote, 'off', 'the first process of a container is not the trial that ran before it')
   }
-  const { send, port } = await serve(t, ...remote)
-  assert.equal(cli('doctor', ...remote, '--port', port).remote.state, 'challenge_ok')
-  assert.equal(cli('doctor', '--origin', 'https://elsewhere.invalid', '--port', port).remote.state, 'unexpected_response')
-  const discovery = await send('/.well-known/oauth-authorization-server', {
-    headers: { Forwarded: 'host=other.invalid', 'X-Forwarded-Host': 'other.invalid', 'X-Forwarded-Proto': 'http' }
-  })
-  assert.equal((await discovery.json()).issuer, origin)
-  for (const redirect of ['https://other.invalid/', callback + '?x=1', 'http://example.invalid:3000/callback']) {
-    assert.equal((await register(send, { ...client, redirect_uris: [redirect] })).status, 400)
-  }
-  assert.equal((await register(send, { ...client, grant_types: ['client_credentials'] })).status, 400)
-  const native = await register(send, { ...client, redirect_uris: ['http://localhost:4321/callback'] })
-  assert.equal(native.status, 201)
-  const confidential = await register(send, { ...client, token_endpoint_auth_method: 'client_secret_post' })
-  assert.equal(confidential.status, 201)
-  assert.ok((await confidential.json()).client_secret)
-  for (let i = 0; i < 5; i++) {
-    const response = await send('/reg', { method: 'POST', headers: { 'X-Forwarded-For': `192.0.2.${i}` } })
-    assert.equal(response.status, i === 4 ? 429 : 400)
+
+  process.env.FAKE_CLOUDFLARE = 'slow'
+  const before = connector()
+  const waiting = await begin()
+  for (const deadline = Date.now() + 10000; connector() === before && Date.now() < deadline;) await sleep(50)
+  waiting.child.kill('SIGTERM')
+  assert.equal(await waiting.exit, 0)
+  assert.equal(await ended(connector()), true)
+})
+
+test('a trial stopped while its address is being checked leaves nothing public', { timeout: 60000 }, async t => {
+  const { serving } = live(t)
+  const port = await freePort()
+  process.env.FAKE_TAILSCALE = 'slow'
+  for (const signal of ['SIGINT', 'SIGINT twice', 'SIGKILL']) {
+    const child = spawn('bin/freebubbles', ['--json', 'remote', 'on', '--foreground', '--port', port], { stdio: 'ignore' })
+    t.after(() => child.kill('SIGKILL'))
+    const exit = once(child, 'exit')
+    for (const deadline = Date.now() + 10000; !serving().AllowFunnel && Date.now() < deadline;) await sleep(50)
+    assert.ok(serving().AllowFunnel)
+    child.kill(signal.split(' ')[0])
+    if (signal === 'SIGINT twice') {
+      await sleep(100)
+      child.kill('SIGINT')
+    }
+    await exit
+    if (signal === 'SIGKILL') {
+      const left = join(process.env.FREEBUBBLES_HOME, 'openbubbles/remote.json')
+      writeFileSync(left, JSON.stringify({ ...JSON.parse(readFileSync(left, 'utf8')), trial: process.pid }))
+      assert.equal(cli('remote', 'off').remote, 'off')
+    }
+    assert.deepEqual(serving(), {})
   }
 })
 
-test('tunnel prints guidance without starting a service or creating credentials', t => {
-  const home = liveFixture(t)
-  const guidance = cli('tunnel', '--port', '8192')
-  assert.equal(guidance.public_funnel, 'tailscale funnel http://127.0.0.1:8192')
-  assert.equal(guidance.private_tailnet, 'tailscale serve http://127.0.0.1:8192')
-  assert.equal(cli('tunnel', '--port', 'wrong').error.code, 'invalid_input')
-  assert.equal(statSync(join(home, 'openbubbles'), { throwIfNoEntry: false }), undefined)
+test('your own Cloudflare domain gets its own tunnel, kept across restarts, and other tunnels stay untouched', inService, async t => {
+  const { home, tailnet, calls, serving } = live(t)
+  const port = await freePort()
+  const on = (...more) => cli('remote', 'on', '--port', port, ...more)
+  const named = ['--via', 'cloudflare', '--host', 'imessage.example.com']
+  assert.equal(on('--host', 'imessage').error.code, 'invalid_origin')
+  assert.equal(on('--via', 'tailscale', '--host', 'imessage.example.com').error.code, 'usage')
+  mkdirSync(join(home, '.cloudflared'))
+  writeFileSync(join(home, '.cloudflared/cert.pem'), 'someone else')
+  const service = await run(t, 'wait', '--follow')
+  const first = on(...named)
+  assert.equal(first.error.code, 'cloudflare_login')
+  assert.match(first.error.message, /https:\/\/dash\.cloudflare\.com\/argotunnel\S+$/)
+  assert.equal(cli('remote', 'status').remote, 'off')
+  for (const deadline = Date.now() + 5000; !existsSync(join(home, 'cloudflare/.cloudflared/cert.pem')) && Date.now() < deadline;) await sleep(50)
+  const ready = on(...named)
+  assert.deepEqual([ready.url, ready.via, ready.reachable], ['https://imessage.example.com/mcp', 'cloudflare', true], JSON.stringify(ready))
+  assert.match(ready.cloudflare, /Bot Fight Mode/)
+  const gone = async () => {
+    for (const deadline = Date.now() + 5000; serving().Web && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual(serving(), {})
+  }
+  const created = () => calls().filter(line => line.includes(' create ')).length
+  assert.equal(on().reachable, true)
+  assert.equal(created(), 1)
+  await service.stop()
+  await gone()
+  const again = await run(t, 'wait', '--follow')
+  for (const deadline = Date.now() + 10000; !cli('remote', 'status').reachable && Date.now() < deadline;);
+  assert.equal(cli('remote', 'status').reachable, true)
+  const connector = () => Number(readFileSync(tailnet + '.pid', 'utf8'))
+  const killed = connector()
+  process.kill(killed, 'SIGKILL')
+  for (const deadline = Date.now() + 10000; connector() === killed && Date.now() < deadline;) await sleep(100)
+  assert.notEqual(connector(), killed)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  await gone()
+  assert.equal(cli('remote', 'status').remote, 'off')
+  assert.equal(cli('remote', 'on').url, ready.url)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  await gone()
+  writeFileSync(tailnet + '.deleted', '')
+  assert.equal(on(...named).reachable, true)
+  assert.equal(created(), 2)
+  process.env.FAKE_CLOUDFLARE = 'taken'
+  assert.equal(on(...named).error.code, 'host_taken')
+  process.env.FAKE_CLOUDFLARE = 'wrong_domain'
+  assert.match(on(...named).error.message, /imessage\.example\.com\.other\.example/)
+  assert.equal(on(...named).error.code, 'cloudflare_login')
+  for (const deadline = Date.now() + 5000; !existsSync(join(home, 'cloudflare/.cloudflared/cert.pem')) && Date.now() < deadline;) await sleep(50)
+  process.env.FAKE_CLOUDFLARE = 'signed_out'
+  assert.match(on(...named).error.message, /Sign in to Cloudflare/)
+  assert.equal(cli('remote', 'status').reachable, true)
+  assert.equal(readFileSync(join(home, '.cloudflared/cert.pem'), 'utf8'), 'someone else')
+  assert.ok(calls().every(line => !/delete|cleanup|overwrite|service/.test(line)))
+  await again.stop()
+})
+
+test('a trial on your own domain can be stopped after it was killed, and keeps the address of the service', inService, async t => {
+  const { home, tailnet, serving } = live(t)
+  const port = await freePort()
+  mkdirSync(join(home, 'cloudflare/.cloudflared'), { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, 'cloudflare/.cloudflared/cert.pem'), 'cert')
+  const service = await run(t, 'wait', '--follow')
+  const { url } = cli('remote', 'on', '--host', 'imessage.example.com', '--port', port)
+  assert.equal(url, 'https://imessage.example.com/mcp')
+  assert.equal(cli('remote', 'off').remote, 'off')
+  await service.stop()
+  const trial = await run(t, 'remote', 'on', '--foreground')
+  assert.equal((await trial.line).url, url)
+  trial.child.kill('SIGKILL')
+  await trial.exit
+  assert.ok(serving().Web)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  for (const deadline = Date.now() + 5000; serving().Web && Date.now() < deadline;) await sleep(50)
+  assert.deepEqual(serving(), {})
+  const again = await run(t, 'wait', '--follow')
+  assert.equal(cli('remote', 'on').url, url)
+  await again.stop()
+})
+
+test('a failed change keeps the old address, and off reports an address it cannot close', inService, async t => {
+  const { bin, serving } = live(t)
+  const port = await freePort()
+  const service = await run(t, 'wait', '--follow')
+  assert.equal(cli('remote', 'on', '--port', port).reachable, true)
+  const busy = await freePort()
+  const taken = spawn(process.execPath, ['-e', `require('http').createServer((req, res) => res.end()).listen(${busy}, '127.0.0.1', () => console.log('ready'))`],
+    { stdio: ['ignore', 'pipe', 'inherit'], env: {} })
+  await once(taken.stdout, 'data')
+  assert.match(cli('remote', 'on', '--port', busy).error.message, /Another program/)
+  taken.kill()
+  for (const deadline = Date.now() + 10000; !cli('remote', 'status').reachable && Date.now() < deadline;);
+  assert.equal(cli('remote', 'status').reachable, true)
+  process.env.FAKE_TAILSCALE = 'stopped'
+  assert.equal(cli('remote', 'off').error.code, 'tailscale_stopped')
+  assert.equal(cli('remote', 'status').remote, 'on')
+  process.env.FAKE_TAILSCALE = 'stuck'
+  assert.equal(cli('remote', 'off').error.code, 'tailscale_permission')
+  delete process.env.FAKE_TAILSCALE
+  assert.ok(serving().AllowFunnel)
+  assert.equal(cli('remote', 'off').remote, 'off')
+  assert.deepEqual(serving(), {})
+  for (const state of ['renamed', 'signed_out']) {
+    assert.equal(cli('remote', 'on').reachable, true)
+    process.env.FAKE_TAILSCALE = state
+    assert.equal(cli('remote', 'off').remote, 'off', state)
+    assert.deepEqual(serving(), {})
+    delete process.env.FAKE_TAILSCALE
+  }
+  const silent = createTcpServer(socket => socket.end('no\n')).listen(0, '127.0.0.1')
+  await once(silent, 'listening')
+  t.after(() => silent.close())
+  assert.equal(cli('remote', 'on', '--port', '80').error.message, 'Choose a port from 1024 to 65535.')
+  const failed = await run(t, 'remote', 'on', '--port', String(silent.address().port))
+  assert.match((await failed.line).error.message, /Another program uses port/)
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n')
+  assert.match(cli('remote', 'on').error.message, /remote on --foreground/)
+  assert.equal(cli('remote', 'status').remote, 'off')
+  await service.stop()
+})
+
+test('remote key belongs to the owner in a terminal and shows a key once', { timeout: 30000 }, t => {
+  live(t)
+  assert.equal(cli('remote', 'key').error.code, 'owner_required')
+  assert.equal(terminal('', 'key', '--access', 'admin').status, 1)
+  const shown = terminal('', 'key')
+  assert.match(shown.stdout, /Key: fb_\S{43}\r?\nName: key\r?\nMay: ask/)
+  assert.ok(!JSON.stringify(cli('remote', 'status')).includes('fb_'))
+  assert.match(terminal('', 'key', 'laptop', '--access', 'read', '--expires', '30d').stdout, /May: read\r?\nExpires: \d{4}-/)
+  assert.match(terminal('', 'key', 'laptop').stdout, /name_taken/)
+  for (const value of ['0d', '30', '3y', '-1d']) assert.equal(cli('remote', 'key', `--expires=${value}`).error.code, 'usage', value)
+  const states = () => cli('remote', 'status').connections.map(item => [item.name, item.access, item.state])
+  assert.match(terminal('', 'pause', 'laptop').stdout, /Pause laptop\? .*\[y\/N\][^]*cancelled/)
+  assert.deepEqual(states()[1], ['laptop', 'read', 'on'])
+  assert.equal(cli('remote', 'pause', 'laptop').state, 'paused')
+  assert.deepEqual(states(), [['key', 'ask', 'on'], ['laptop', 'read', 'paused']])
+  assert.equal(cli('remote', 'resume', 'laptop').error.code, 'owner_required')
+  assert.match(terminal('', 'resume', 'laptop').stdout, /laptop: on/)
+  assert.equal(cli('revoke', 'key').state, 'removed')
+  assert.deepEqual(cli('grants').connections.map(item => item.name), ['laptop'])
+  assert.match(terminal('y', 'remove', 'laptop').stdout, /Remove laptop\? .*\[y\/N\][^]*laptop: removed/)
+  assert.equal(cli('remote', 'remove', 'laptop').error.code, 'unknown_name')
+})
+
+test('Tailscale problems name the one next step and leave remote off', inService, async t => {
+  const { home, bin, serving, serve } = live(t)
+  const port = await freePort()
+  const service = await run(t, 'wait', '--follow')
+  const problems = { stopped: ['tailscale_stopped', /systemctl enable --now tailscaled/], signed_out: ['tailscale_signed_out', /sudo tailscale up/],
+    no_name: ['tailscale_no_name', /MagicDNS/], funnel_off: ['funnel_off', /https:\/\/login\.tailscale\.com\/f\/funnel\?node=abc/],
+    policy: ['funnel_off', /policy/], operator: ['tailscale_permission', /--operator=/] }
+  for (const [state, [code, message]] of Object.entries(problems)) {
+    process.env.FAKE_TAILSCALE = state
+    const { error } = cli('remote', 'on', '--port', port)
+    assert.equal(error?.code, code, state)
+    assert.match(error.message, message)
+    delete process.env.FAKE_TAILSCALE
+    assert.equal(cli('remote', 'status').remote, 'off')
+  }
+  const other = { TCP: { 443: { HTTPS: true } }, Web: { 'box.tail.invalid:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } } } }
+  serve(other)
+  assert.equal(cli('remote', 'on', '--port', port).error.code, 'tailscale_port_busy')
+  assert.deepEqual(serving(), other)
+  const without = join(home, 'without')
+  mkdirSync(without)
+  for (const name of ['systemctl', 'loginctl']) copyFileSync(join(bin, name), join(without, name))
+  symlinkSync(process.execPath, join(without, 'node'))
+  process.env.PATH = without + ':/bin'
+  if (!existsSync('/bin/tailscale')) assert.equal(cli('remote', 'on', '--port', port).error.code, 'tailscale_missing')
+  await service.stop()
+})
+
+test('another HTTPS address works when it forwards to the endpoint, and bad addresses are refused', inService, async t => {
+  const { serve, tailnet } = live(t)
+  const port = await freePort()
+  for (const value of ['http://messages.invalid', 'https://messages.invalid/path', 'https://owner@messages.invalid', 'https://messages.invalid:8443', 'funnel']) {
+    assert.equal(cli('remote', 'on', '--via', value).error.code, 'invalid_origin', value)
+  }
+  assert.equal(cli('remote', 'on', '--via', 'https://messages.invalid', '--port', 'wrong').error.code, 'invalid_input')
+  const service = await run(t, 'wait', '--follow')
+  const on = () => cli('remote', 'on', '--via', 'https://messages.invalid', '--port', port)
+  const early = on()
+  assert.deepEqual([early.via, early.reachable], ['custom', false])
+  serve({ Web: { 'messages.invalid:443': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } }, AllowFunnel: { 'messages.invalid:443': true } })
+  assert.equal(existsSync(tailnet + '.lookups'), false)
+  const ready = on()
+  assert.deepEqual([ready.reachable, ready.this_network], [true, undefined])
+  assert.equal(readFileSync(tailnet + '.lookups', 'utf8'), 'messages.invalid true\n')
+  process.env.FAKE_DNS = 'stale'
+  assert.match(on().this_network, /mobile data/)
+  process.env.FAKE_DNS = 'blocked'
+  assert.match(on().problem, /is offline, or its network blocks/)
+  process.env.FAKE_DNS = 'clock'
+  assert.match(cli('remote', 'status').problem, /clock of this machine is wrong.*set-ntp true/)
+  delete process.env.FAKE_DNS
+  assert.equal(readFileSync(tailnet + '.lookups', 'utf8').trim().split('\n').length, 2)
+  assert.equal(cli('remote', 'on').url, 'https://messages.invalid/mcp')
+  await service.stop()
+})
+
+test('an archive cannot be opened to the internet, and commands check their options', t => {
+  isolate(t)
+  assert.equal(cli('remote', 'on').error.code, 'unsupported_action')
+  assert.equal(cli('remote', 'sideways').error.code, 'usage')
+  assert.equal(cli('remote', 'off', '--follow').error.code, 'usage')
+  assert.equal(cli('--mode', 'demo', 'remote', 'status').remote, 'off')
+})
+
+test('status says in one line what is wrong and what to run', inService, async t => {
+  const { bin, serving, serve } = live(t)
+  const port = await freePort()
+  let service = await run(t, 'wait', '--follow')
+  assert.equal(cli('remote', 'on', '--port', port).reachable, true)
+  const problem = () => cli('remote', 'status').problem
+  const good = serving()
+  for (const [state, line] of [['stopped', /tailscaled/], ['signed_out', /sudo tailscale up/], ['renamed', /other\.tail\.invalid/]]) {
+    serve({})
+    process.env.FAKE_TAILSCALE = state
+    assert.match(problem(), line, state)
+  }
+  delete process.env.FAKE_TAILSCALE
+  assert.match(problem(), /no longer forwards.*freebubbles remote on/)
+  assert.match(cli('status').remote.problem, /no longer forwards/)
+  assert.equal(cli('remote', 'on').reachable, true)
+  assert.deepEqual(serving(), good)
+  process.env.FAKE_DNS = 'clock'
+  const began = performance.now()
+  assert.match(cli('remote', 'on').problem, /clock of this machine/)
+  assert.ok(performance.now() - began < 20000)
+  delete process.env.FAKE_DNS
+  process.env.FAKE_TAILSCALE = 'expires'
+  assert.match(cli('remote', 'status').warning, /2027-06-01.*Disable key expiry/)
+  delete process.env.FAKE_TAILSCALE
+  await service.stop()
+  writeFileSync(join(bin, 'loginctl'), '#!/bin/sh\necho "Failed to get user: User ID 1000 is not logged in or lingering" >&2\nexit 1\n')
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n')
+  assert.match(cli('remote', 'status').warning, /when you log out.*enable-linger/)
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\necho active\n')
+  const taken = createServer((req, res) => res.end()).listen(Number(port), '127.0.0.1')
+  await once(taken, 'listening')
+  t.after(() => taken.close())
+  const status = spawn('bin/freebubbles', ['--json', 'remote', 'status'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const [line] = await once(createInterface({ input: status.stdout }), 'line')
+  assert.match(JSON.parse(line).problem, /Another program uses port/)
+  service = await run(t, 'wait', '--follow')
+  await sleep(1500)
+  taken.close()
+  taken.closeAllConnections()
+  for (const deadline = Date.now() + 15000; problem() && Date.now() < deadline;) await sleep(200)
+  assert.equal(problem(), undefined)
+  await service.stop()
 })

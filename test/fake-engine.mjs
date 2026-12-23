@@ -1,8 +1,12 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const handles = ['mailto:me@example.invalid']
+if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
+const relays = () => handles.filter(handle => handle.startsWith('tel:') && process.env.FAKE_FAILURE !== 'no_sms_phone' && handle !== process.env.FAKE_MISSING)
 const emit = frame => console.log(JSON.stringify(frame))
 const message = {
   event: 'message', id: 'first', sender: 'mailto:friend@example.invalid',
@@ -50,6 +54,9 @@ function startupFrames() {
   return frames
 }
 
+const uploads = new Map()
+let joined = false
+
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, ...request } = JSON.parse(line)
   const { method, event, token } = request
@@ -69,13 +76,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     console.log('unexpected private diagnostic')
     break
   }
-  if (method === 'enroll' && process.env.FAKE_ENROLL) {
+  if (method.startsWith('enroll') && process.env.FAKE_ENROLL_STEPS) {
+    const [step, ...rest] = JSON.parse(readFileSync(process.env.FAKE_ENROLL_STEPS, 'utf8'))
+    writeFileSync(process.env.FAKE_ENROLL_STEPS, JSON.stringify(rest))
+    if (step === 'done') writeFileSync(join(process.argv.at(-2), 'account.plist'), '', { mode: 0o600 })
+    emit({ id, result: { state: step, ...(step === 'done' && { keychain: process.env.FAKE_KEYCHAIN ?? 'joined' }) } })
+  } else if (method === 'enroll' && process.env.FAKE_ENROLL) {
     if (process.env.FAKE_ENROLL === 'done') deliver([['during-setup', { ...message, id: 'during-setup' }]])
-    emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN } })
+    emit({ id, result: { state: process.env.FAKE_ENROLL, keychain: process.env.FAKE_KEYCHAIN,
+      keychain_reason: process.env.FAKE_KEYCHAIN_REASON, keychain_via: process.env.FAKE_KEYCHAIN_REASON && 'circle' } })
   } else if (method === 'status') {
     if (process.env.FAKE_FAILURE === 'not_signed_in') {
       emit({ error: 'not_signed_in' })
       break
+    }
+    const { FAKE_PROBLEM } = process.env
+    if (FAKE_PROBLEM && existsSync(FAKE_PROBLEM)) {
+      const problem = readFileSync(FAKE_PROBLEM, 'utf8')
+      emit({ id, result: problem === 'signed_out' ? { connected: true, handles, problem } : { connected: false, handles: [], problem } })
+      continue
     }
     for (const frame of state.pending) emit(frame)
     deliver(startupFrames())
@@ -122,7 +141,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ id, result: { downloaded: 1 } })
     }
   } else if (method === 'keychain-status') {
-    emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: process.env.FAKE_KEYCHAIN === 'joined' } })
+    if (process.env.FAKE_KEYCHAIN === 'failed') emit({ id, error: 'keychain_failed', reason: 'exception:IOException' })
+    else emit({ id, result: { available: process.env.FAKE_KEYCHAIN !== 'unavailable', joined: joined || process.env.FAKE_KEYCHAIN === 'joined',
+      reason: process.env.FAKE_KEYCHAIN_REASON } })
+  } else if (method === 'sms-status') {
+    emit({ id, result: { numbers: relays().filter(number => !request.number || number === request.number) } })
   } else if (method === 'clique-bottles') {
     const devices = process.env.FAKE_EMPTY ? [] : [
       { index: 0, name: 'Test\u001b[31m iPhone', model: 'iPhone', digits: 6 },
@@ -131,8 +154,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     emit({ id, result: { devices } })
   } else if (method === 'clique-join') {
     if (device !== ['Test\u001b[31m iPhone', 'Test Mac'][index]) emit({ id, error: 'devices_changed' })
-    else if (index === 0 && passcode === '246810') emit({ id, result: { state: 'joined' } })
-    else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode' })
+    else if (index === 0 && passcode === '246810') {
+      joined = true
+      emit({ id, result: { state: 'joined' } })
+    }
+    else emit({ id, error: process.env.FAKE_FAILURE ?? 'wrong_passcode', reason: process.env.FAKE_REASON })
   } else if (method === 'history-messages') {
     const row = { id: 'second', chat: 'chat42', sender: 'me', time: '2025-01-02T00:00:00Z', text: message.id }
     if (process.env.FAKE_EMPTY) emit({ id, result: { items: [], next: null } })
@@ -142,24 +168,113 @@ for await (const line of createInterface({ input: process.stdin })) {
       row, { ...row, id: 'older', chat: 'team', sender: message.sender, time: '2025-01-01T00:00:00Z' }
     ], next: null } })
     else emit({ id, error: 'invalid_request' })
-  } else if (method === 'push') {
-    const { kind, participants, parts, service = 'imessage', reply_to, reply_part, effect, subject } = request
-    if (kind !== 'message' || service !== 'imessage' || !Array.isArray(participants) || !participants.length ||
-        !Array.isArray(parts) || !parts.length || parts.some(part => part?.type !== 'text' && part?.type !== 'mention')) {
+  } else if (method === 'upload') {
+    const { path, name, mime, uti } = request
+    if (process.env.FAKE_FAILURE === 'upload_failed' || name === process.env.FAKE_MISSING) {
+      emit({ id, error: 'upload_failed' })
+      continue
+    }
+    if (!isAbsolute(path) || !existsSync(path) || ![name, mime, uti].every(value => typeof value === 'string')) {
       emit({ id, error: 'invalid_request' })
       continue
     }
-    const uuid = crypto.randomUUID()
-    emit({ event: 'send_confirm', uuid: crypto.randomUUID(), ok: true })
-    if (process.env.FAKE_FAILURE === 'send_failed') {
-      emit({ event: 'send_confirm', uuid, ok: false })
-      emit({ id, error: 'send_failed' })
-    } else {
-      emit({ event: 'send_confirm', uuid, ok: true })
-      emit({ ...message, id: uuid, sender: 'me', members: [participants[0]], parts, service,
-        reply_to, reply_part, effect, subject })
-      emit({ id, result: { message: uuid, confirmed: true } })
+    const bytes = readFileSync(path)
+    if (FAKE_REQUESTS) appendFileSync(FAKE_REQUESTS, JSON.stringify({
+      method: 'upload-bytes', sha256: createHash('sha256').update(bytes).digest('hex'), mode: statSync(path).mode & 0o777 }) + '\n')
+    const token = crypto.randomUUID()
+    uploads.set(token, { name, mime, uti, size: bytes.length })
+    emit({ id, result: { upload: token, size: bytes.length } })
+  } else if (method === 'release-uploads') {
+    emit({ id, result: { released: request.uploads.filter(token => uploads.delete(token)).length } })
+  } else if (method === 'download') {
+    const { source, path, limit } = request
+    if (process.env.FAKE_FAILURE === 'download_failed' || (source?.mmcs && source.mmcs[0].object === process.env.FAKE_MISSING)) {
+      emit({ id, error: 'download_failed' })
+      continue
     }
+    if (!isAbsolute(path) || existsSync(path) || !(limit > 0) || !source) {
+      emit({ id, error: 'invalid_request' })
+      continue
+    }
+    const variants = source.mmcs ? [...source.mmcs].sort((a, b) => b.size - a.size) : null
+    const bytes = source.inline !== undefined ? Buffer.from(source.inline, 'base64')
+      : Buffer.alloc(process.env.FAKE_BYTES ? Number(process.env.FAKE_BYTES) : variants[0].size, variants[0].object)
+    if (bytes.length > limit) {
+      emit({ id, error: 'too_large' })
+      continue
+    }
+    writeFileSync(path, bytes)
+    emit({ id, result: { size: bytes.length } })
+  } else if (method === 'push') {
+    const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject, sender, group_name, group_id } = request
+    const sent = request.parts
+    const sms = service === 'sms'
+    const known = part => part?.type === 'text' || part?.type === 'mention' ||
+      (part?.type === 'attachment' && typeof part.upload === 'string' && uploads.has(part.upload))
+    const valid = Array.isArray(participants) && participants.length && participants.every(handle => /^(tel|mailto):/.test(handle)) && (
+      kind === 'message' ? (service === 'imessage' || sms) && Array.isArray(sent) && sent.length && sent.every(known) &&
+        sent.some(part => part.type === 'attachment' || part.text?.trim()) &&
+        (!sms || (participants.every(handle => handle.startsWith('tel:')) && sent.every(part => part.type !== 'mention') &&
+          sender?.startsWith('tel:') &&
+          !group_name && !group_id && !reply_to)) :
+      kind === 'react' ? typeof request.target === 'string' && request.target &&
+        ['heart', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'].includes(request.reaction) &&
+        (request.reaction === 'emoji') === Boolean(request.emoji) && typeof request.text === 'string' &&
+        Number.isInteger(request.part) && typeof request.enable === 'boolean' :
+      kind === 'read' ? typeof request.target === 'string' && request.target :
+      kind === 'typing' && typeof request.typing === 'boolean')
+    if (!valid) {
+      emit({ id, error: 'invalid_request' })
+      continue
+    }
+    if (sms && !relays().includes(sender)) {
+      emit({ id, error: 'no_sms_phone' })
+      continue
+    }
+    if (kind === 'read' || kind === 'typing') {
+      emit({ id, result: { message: kind === 'read' ? request.target : crypto.randomUUID(), sent: true } })
+      continue
+    }
+    const parts = sent?.map(({ upload, ...part }) => {
+      if (!upload) return part
+      const { name, mime, uti, size } = uploads.get(upload)
+      uploads.delete(upload)
+      return { ...part, name, mime, uti, size, source: { mmcs: [{
+        signature: 'c2ln', object: `sent-${name}`, url: `https://files.example.invalid/${name}`, key: 'a2V5', size }] } }
+    })
+    const uuid = request.uuid ?? crypto.randomUUID()
+    emit({ event: 'send_confirm', uuid: crypto.randomUUID(), ok: true })
+    const ok = process.env.FAKE_FAILURE !== 'send_failed'
+    const confirm = { event: 'send_confirm', uuid, ok, ack: crypto.randomUUID() }
+    if (FAKE_JOURNAL) {
+      state.pending.push(confirm)
+      save()
+    }
+    if (process.env.FAKE_FAILURE === 'dies_mid_send') process.exit(1)
+    emit(confirm)
+    if (!ok) {
+      emit({ id, error: 'send_failed' })
+      continue
+    }
+    const group = participants.length > 1 || Boolean(group_name || group_id)
+    const conversation = group && !sms ? group_id ?? crypto.randomUUID() : undefined
+    const echo = kind === 'message' ? { parts, service, reply_to, reply_part, effect, subject } : {
+      event: 'react', target: request.target, part: request.part, reaction: request.reaction,
+      emoji: request.emoji, enable: request.enable
+    }
+    emit({ ...message, ...echo, id: uuid, sender: 'me', members: [...participants].sort(), isGroup: group,
+      title: group_name, conversation, ...(sms && { sms: { is_phone: false, using_number: sender } }) })
+    if (!sms) {
+      emit({ id, result: { message: uuid, confirmed: true } })
+      continue
+    }
+    const outcome = process.env.FAKE_SMS ?? 'sent'
+    if (outcome !== 'pending') {
+      emit({ event: 'sms_confirm_sent', ok: outcome === 'sent', id: crypto.randomUUID(), ack: crypto.randomUUID(),
+        sender: handles[0], members: [...participants].sort(), target: uuid, isGroup: group, title: group_name, conversation,
+        time: '2026-01-01T00:00:05Z' })
+    }
+    emit({ id, result: { message: uuid, confirmed: true, sms: outcome } })
   } else {
     emit({ id, error: 'invalid_request' })
   }

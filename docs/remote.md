@@ -1,0 +1,78 @@
+# Remote access for Claude and ChatGPT
+
+An agent on the same machine does not need this. Use `freebubbles connect` there.
+
+## Turn it on
+
+```sh
+freebubbles remote on
+```
+
+This gives your Linux machine a free public HTTPS address through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel). Install Tailscale and sign in on this machine first. The command prints the address, a pairing code and the clicks for Claude and ChatGPT.
+
+Other addresses:
+
+- `freebubbles remote on --host imessage.example.com` uses your own domain on Cloudflare. The first time, it gives you a link to sign in and pick the domain. Use one level under the domain, because Cloudflare's free certificate does not cover `a.b.example.com`.
+- `freebubbles remote on --via cloudflare` is a trial without an account. It works until you press Ctrl+C, and the address changes each time.
+- `freebubbles remote on --via https://imessage.example.com` uses your own HTTPS proxy. Forward the whole hostname to port 7332 and keep the Host header.
+
+It comes back by itself after a restart of the machine. If it would stop when you log out, the command prints one line to run once.
+
+## Add it to Claude
+
+1. In claude.ai or the Claude app, open **Customize**, **Connectors**, **Add**, **Add custom connector**.
+2. Paste the address and choose **Continue**. Keep OAuth. Choose **Add**, then **Connect**.
+3. Type the pairing code and choose what Claude may do: read, ask or send.
+
+Claude Duet uses the same connector. The Free plan allows one custom connector and has no Duet. On Team and Enterprise, an owner first adds it under **Organization settings**, **Connectors**, **Add**, **Custom**, **Web**. Then each person chooses **Connect**.
+
+## Add it to ChatGPT
+
+1. Open [chatgpt.com/plugins](https://chatgpt.com/plugins) and choose **Add**, **Add custom MCP server**.
+2. Name it, paste the address and choose OAuth.
+3. Tick **I understand and want to continue**, choose **Create as a plugin**, then connect.
+4. Type the pairing code and choose what ChatGPT may do: read, ask or send.
+5. In a new chat, type `@` and pick it.
+
+[OpenAI's help page](https://help.openai.com/en/articles/12584461) lists Business, Enterprise and Edu. On Business, only admins and owners can add it. The page is not clear about Plus and Pro.
+
+## The pairing code
+
+A code connects one app and lasts 10 minutes. For another app, or if the code ran out, run `freebubbles remote on` again. An agent may run it for you, but its code allows at most what agents on that machine may do.
+
+With `ask`, each text waits until you run `freebubbles approve` on the Linux machine.
+
+## See, pause and remove access
+
+```sh
+freebubbles remote status
+freebubbles remote pause claude
+freebubbles remote resume claude
+freebubbles remote remove claude
+freebubbles remote off
+```
+
+`status` shows whether the address works, what to do if it does not, and every app and key with its name. Pause and remove work at once. `off` closes the address and keeps the apps and keys for the next `remote on`. An agent can pause, remove and turn off. Only you can resume.
+
+## Use an API key
+
+For an app that sends headers instead of signing in, run this yourself in a terminal:
+
+```sh
+freebubbles remote key
+freebubbles remote key laptop --access read --expires 30d
+```
+
+The name, access and expiry are optional. Without them the key is named `key`, may ask to send, and lasts until you remove it. The key is shown once. Send it to the same address as `Authorization: Bearer KEY` or `X-API-Key: KEY`, not both. `pause`, `resume` and `remove` work on keys too. To replace a key, remove it and make a new one. ChatGPT has no field for a key.
+
+Claude Code on another machine can sign in: run `claude mcp add --transport http freebubbles ADDRESS`, then `/mcp`.
+
+## Photos and files
+
+Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size. A remote app cannot send photos or files.
+
+## If it does not work
+
+Run `freebubbles remote status`. It says what is wrong and what to run.
+
+With your own domain on Cloudflare, remove any Access policy on that name and turn off Bot Fight Mode. Under **Security**, **Settings**, allow AI agents and training bots. **Security**, **Events** shows what was blocked.

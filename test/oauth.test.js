@@ -1,239 +1,575 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import test from 'node:test'
-import { isolate, service, connect, owner, cli } from './support.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { openDatabase } from '../src/data.js'
+import { changeAccess, createKey, createPairing, findConnection, idleLife, listAccess } from '../src/grants.js'
+import { openProvider } from '../src/provider.js'
+import { remoteApplication } from '../src/server.js'
+import { connect, isolate, service } from './support.js'
 
-const callback = 'https://client.invalid/callback'
-const chatgpt = {
-  client_id: 'https://chatgpt.com/oauth/client.json',
-  redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect'
+const document = (client_id, redirect_uris, more) => ({ client_id, redirect_uris, client_name: 'Listed', client_uri: new URL(client_id).origin,
+  grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...more })
+const documents = [
+  document('https://claude.ai/oauth/mcp-oauth-client-metadata', ['https://claude.ai/api/mcp/auth_callback'], {
+    grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer'] }),
+  document('https://claude.ai/oauth/claude-code-client-metadata', ['http://localhost/callback', 'http://127.0.0.1/callback'], { application_type: 'native' }),
+  document('https://chatgpt.com/oauth/client.json', ['https://chatgpt.com/connector_platform_oauth_redirect'], {
+    token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
+    grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
+    token_endpoint_auth_signing_alg: 'RS256', jwks_uri: 'https://chatgpt.com/oauth/jwks.json' })
+]
+const claude = { client_id: documents[0].client_id, redirect_uri: documents[0].redirect_uris[0] }
+const chatgpt = { client_id: documents[2].client_id, redirect_uri: documents[2].redirect_uris[0] }
+const everything = 'messages:read messages:write'
+function clock(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  return seconds => t.mock.timers.tick(seconds * 1000)
+}
+const change = (db, action, name) => changeAccess(db, action, findConnection(db, name))
+
+const publicDns = /^https:\/\/(cloudflare-dns\.com|dns\.google)\//
+
+async function start(t) {
+  isolate(t)
+  const { fetch } = globalThis
+  t.after(() => { globalThis.fetch = fetch })
+  globalThis.fetch = async (url, init) => {
+    const found = documents.find(item => item.client_id === String(url))
+    if (found) return Response.json(found)
+    if (publicDns.test(url)) return Response.json({}, { headers: { date: new Date().toUTCString() } })
+    assert.equal(new URL(url).hostname, '127.0.0.1', `unexpected request to ${url}`)
+    return fetch(url, init)
+  }
+  const listener = createServer().listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  t.after(() => { listener.close(); listener.closeAllConnections() })
+  const { port } = listener.address()
+  const origin = `http://127.0.0.1:${port}`
+  const box = { port, origin, resource: origin + '/mcp' }
+  box.restart = () => {
+    box.provider?.db.close()
+    listener.removeAllListeners('request')
+    box.provider = openProvider('demo')
+    listener.on('request', remoteApplication(box.provider, { origin, via: 'cloudflare' }))
+  }
+  box.restart()
+  t.after(() => box.provider.db.close())
+  box.code = async (most = 'send') => (await createPairing(box.provider.db, most)).code
+  box.meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json()
+  box.register = (redirect_uris, more) => fetch(box.meta.registration_endpoint, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ redirect_uris, client_name: 'Claude',
+      token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], ...more }) })
+  box.token = params => fetch(box.meta.token_endpoint, { method: 'POST', body: new URLSearchParams({ resource: box.resource, ...params }) })
+  return box
 }
 
-async function grant(meta, resource, scope, wrongVerifier = false, registration = { client_id: 'freebubbles', redirect_uri: callback }) {
+async function visitConsent({ origin, resource, meta }, client, overrides = {}) {
   const verifier = randomBytes(32).toString('base64url')
-  const challenge = createHash('sha256').update(verifier).digest('base64url')
-  const params = new URLSearchParams({
-    ...registration, response_type: 'code', scope, resource,
-    code_challenge_method: 'S256', code_challenge: challenge, state: 'local-check'
-  })
+  const params = new URLSearchParams({ ...client, resource, response_type: 'code', scope: `${everything} offline_access`, state: 'check',
+    code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), ...overrides })
   const cookies = new Map()
-  const visit = async (url, method = 'GET') => {
-    assert.equal(new URL(url).origin, meta.issuer)
-    const headers = { Cookie: [...cookies.values()].join('; ') }
-    if (method === 'POST') headers.Origin = meta.issuer
-    const res = await fetch(url, { method, headers, redirect: 'manual' })
-    for (const line of res.headers.getSetCookie()) {
-      cookies.set(line.split('=')[0], line.split(';')[0])
-    }
+  async function visit(path, body, from = origin, address = '192.0.2.1') {
+    const res = await fetch(new URL(path, origin), { method: body ? 'POST' : 'GET', redirect: 'manual',
+      headers: { Cookie: [...cookies.values()].join('; '), 'CF-Connecting-IP': address, ...(body && { Origin: from }) }, ...(body && { body: new URLSearchParams(body) }) })
+    for (const line of res.headers.getSetCookie()) cookies.set(line.split('=')[0], line.split(';')[0])
     return res
   }
-  const auth = await visit(`${meta.authorization_endpoint}?${params}`)
-  assert.equal(auth.status, 303)
-  const consent = new URL(auth.headers.get('location'), meta.issuer)
-  assert.match(consent.pathname, /^\/consent\//)
-  const page = await visit(consent)
-  assert.equal(page.status, 200)
-  const html = await page.text()
-  assert.match(html, /review\.mjs --mode demo/)
-  const id = html.match(/<strong>([a-f0-9]{16})<\/strong>/)[1]
-  assert.equal((await visit(consent, 'POST')).status, 403)
-  assert.equal(cli('--mode', 'demo', 'setup', '--origin', meta.issuer).state, 'configured')
-  assert.match(owner('review', id), /messages:read/)
-  const approved = await visit(consent, 'POST')
-  assert.equal(approved.status, 303)
-  const resume = await visit(new URL(approved.headers.get('location'), meta.issuer))
-  const redirect = new URL(resume.headers.get('location'), meta.issuer)
-  assert.equal(redirect.origin + redirect.pathname, registration.redirect_uri)
-  assert.equal(redirect.searchParams.get('iss'), meta.issuer)
-  assert.equal(redirect.searchParams.get('state'), 'local-check')
-  const code = redirect.searchParams.get('code')
-  assert.ok(code)
-  const exchange = () => fetch(meta.token_endpoint, {
-    method: 'POST', body: new URLSearchParams({
-      ...registration, grant_type: 'authorization_code',
-      resource, code, code_verifier: wrongVerifier ? 'x'.repeat(43) : verifier
-    })
-  })
-  const token = await exchange()
-  if (wrongVerifier) return assert.equal(token.status, 400)
-  assert.equal(token.status, 200)
-  return token.json()
-}
-
-test('OAuth discovery, owner SSH review, PKCE, audience and distinct read/write grants', async t => {
-  isolate(t)
-  const { resource, origin } = await service(t, { callback })
-  const denied = await fetch(resource)
-  assert.equal(denied.status, 401)
-  const metadataURL = denied.headers.get('www-authenticate').match(/resource_metadata="([^"]+)"/)[1]
-  const metadata = await (await fetch(metadataURL)).json()
-  assert.equal(metadata.resource, resource)
-  assert.deepEqual(metadata.authorization_servers, [origin])
-  const meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json()
-  assert.deepEqual(meta.code_challenge_methods_supported, ['S256'])
-  assert.equal(meta.issuer, origin)
-  assert.equal((await fetch(meta.authorization_endpoint + '?resource=other')).status, 400)
-  await grant(meta, resource, 'messages:read', true)
-  const token = await grant(meta, resource, 'messages:read')
-  const reader = await connect(t, resource, token.access_token)
-  assert.equal((await reader.call('list_chats')).structuredContent.chats.length, 1)
-  const deniedWrite = await reader.call('propose_message')
-  assert.equal(deniedWrite.structuredContent.error.code, 'insufficient_scope')
-  assert.match(deniedWrite._meta['mcp/www_authenticate'][0], /messages:write/)
-  const both = await grant(meta, resource, 'openid messages:read messages:write')
-  const writer = await connect(t, resource, both.access_token)
-  const tools = (await writer.client.listTools()).tools
-  assert.deepEqual(tools.find(tool => tool.name === 'propose_reply')._meta.securitySchemes[0].scopes,
-    ['messages:read', 'messages:write'])
-  const result = await writer.call('propose_message', { chat: 'picnic', text: 'ok', request_id: 'auth-test' })
-  assert.equal(result.structuredContent.state, 'pending')
-})
-
-async function startIssuer(t, port, ...options) {
-  const child = fork('test/issuer.js', [String(port), ...options])
-  const exit = once(child, 'exit')
-  t.after(() => child.kill())
-  await Promise.race([once(child, 'message'), exit.then(() => { throw new Error('Issuer failed to start.') })])
-  return async () => {
-    child.kill()
-    await exit
+  const started = await visit(`${meta.authorization_endpoint}?${params}`)
+  if (started.status !== 303 || !started.headers.get('location').startsWith('/consent/')) return { refused: started }
+  const path = started.headers.get('location')
+  const page = await visit(path)
+  async function submit(body, from, address) {
+    const res = await visit(path, body, from, address)
+    if (res.status !== 303) return { status: res.status, text: await res.text() }
+    const back = new URL((await visit(res.headers.get('location'))).headers.get('location'))
+    assert.equal(back.origin + back.pathname, new URL(client.redirect_uri).origin + new URL(client.redirect_uri).pathname)
+    assert.equal(back.searchParams.get('iss'), origin)
+    assert.equal(back.searchParams.get('state'), 'check')
+    return { status: 303, error: back.searchParams.get('error'),
+      exchange: { ...client, grant_type: 'authorization_code', code: back.searchParams.get('code'), code_verifier: verifier } }
   }
+  return { page, html: await page.text(), submit, visit, params }
 }
 
-async function freePort() {
-  const socket = createServer()
-  socket.listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const { port } = socket.address()
-  socket.close()
-  return port
+async function signIn(box, client, access = 'ask', overrides) {
+  const { submit } = await visitConsent(box, client, overrides)
+  const { exchange, status } = await submit({ code: await box.code(), access })
+  assert.equal(status, 303)
+  const res = await box.token(exchange)
+  assert.equal(res.status, 200)
+  return { exchange, ...await res.json() }
 }
 
-test('ChatGPT CIMD, restart, refresh rotation, replay rejection and owner revocation', { timeout: 30000 }, async t => {
-  isolate(t)
-  const port = await freePort()
-  const origin = `http://127.0.0.1:${port}`
-  const resource = origin + '/mcp'
-  const stop = await startIssuer(t, port)
-  const meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json()
-  assert.equal(meta.client_id_metadata_document_supported, true)
-  assert.equal(meta.authorization_response_iss_parameter_supported, true)
-  assert.deepEqual(meta.token_endpoint_auth_methods_supported, ['none'])
-  assert.ok(meta.grant_types_supported.includes('refresh_token'))
-  assert.equal(meta.registration_endpoint, undefined)
-  const keys = await (await fetch(meta.jwks_uri)).json()
-  const bad = new URLSearchParams({ ...chatgpt, client_id: 'https://other.invalid/client.json',
-    response_type: 'code', scope: 'messages:read', resource })
-  assert.equal((await fetch(`${meta.authorization_endpoint}?${bad}`, { redirect: 'manual' })).status, 400)
-  const issue = () => grant(meta, resource, 'openid messages:read', false, chatgpt)
-  const refresh = refresh_token => fetch(meta.token_endpoint, {
-    method: 'POST', body: new URLSearchParams({ client_id: chatgpt.client_id, resource,
-      grant_type: 'refresh_token', refresh_token })
-  })
-  const grants = () => cli('--mode', 'demo', 'grants').grants
-  const first = await issue()
-  assert.ok(first.refresh_token)
-  const [handle] = grants()
-  assert.equal(handle.client, chatgpt.client_id)
-  assert.deepEqual(handle.scopes, ['openid', 'messages:read'])
-  assert.ok(!JSON.stringify(handle).includes(first.refresh_token))
-  await stop()
-  const stopAgain = await startIssuer(t, port)
-  assert.deepEqual(await (await fetch(meta.jwks_uri)).json(), keys)
-  const previous = await connect(t, resource, first.access_token)
-  assert.equal((await previous.call('get_status')).structuredContent.writable, false)
-  const result = await refresh(first.refresh_token)
-  assert.equal(result.status, 200)
-  const second = await result.json()
-  assert.ok(second.refresh_token && second.refresh_token !== first.refresh_token)
-  const current = await connect(t, resource, second.access_token, 'auto')
-  assert.equal(current.client.getProtocolEra(), 'modern')
-  assert.equal(current.client.getNegotiatedProtocolVersion(), '2026-07-28')
-  const visible = (await current.client.listTools()).tools
-  assert.ok(visible.every(tool => tool.annotations.readOnlyHint))
-  assert.deepEqual(visible.find(tool => tool.name === 'get_history')._meta.securitySchemes[0].scopes, ['messages:read'])
-  assert.equal((await current.call('get_history', { chat: 'picnic' })).structuredContent.messages.length, 2)
-  assert.equal((await current.call('propose_message')).structuredContent.error.code, 'insufficient_scope')
-  const old = await refresh(first.refresh_token)
-  assert.equal(old.status, 400)
-  assert.equal((await old.json()).error, 'invalid_grant')
-  assert.equal((await refresh(second.refresh_token)).status, 400)
-  assert.deepEqual(grants(), [])
-  const third = await issue()
-  const [active] = grants()
-  assert.equal(cli('--mode', 'demo', 'revoke', active.id).error.code, 'owner_required')
-  owner('revoke', active.id)
-  assert.deepEqual(grants(), [])
-  const access = () => fetch(resource, { headers: { Authorization: 'Bearer ' + third.access_token } })
-  assert.equal((await access()).status, 401)
-  await stopAgain()
-  await startIssuer(t, port)
-  assert.equal((await access()).status, 401)
-  assert.equal((await refresh(third.refresh_token)).status, 400)
-  const fourth = await issue()
-  const revoked = await fetch(meta.revocation_endpoint, {
-    method: 'POST', body: new URLSearchParams({ client_id: chatgpt.client_id,
-      token: fourth.refresh_token, token_type_hint: 'refresh_token' })
-  })
-  assert.equal(revoked.status, 200)
-  assert.equal((await refresh(fourth.refresh_token)).status, 400)
-  assert.deepEqual(grants(), [])
+const refresh = (box, client, refresh_token) => box.token({ client_id: client.client_id, grant_type: 'refresh_token', refresh_token })
+const opens = async ({ resource }, token) =>
+  (await fetch(resource, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status !== 401
+
+test('one address signs in Claude, Claude Code and ChatGPT, with a listed or a registered client', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const denied = await fetch(box.resource)
+  assert.equal(denied.status, 401)
+  const metadata = denied.headers.get('www-authenticate').match(/resource_metadata="([^"]+)"/)[1]
+  const { resource, authorization_servers } = await (await fetch(metadata)).json()
+  assert.deepEqual([resource, authorization_servers], [box.resource, [box.origin]])
+  assert.equal(box.meta.client_id_metadata_document_supported, true)
+  assert.equal(box.meta.authorization_response_iss_parameter_supported, true)
+  assert.ok(box.meta.token_endpoint_auth_methods_supported.includes('none'))
+  assert.deepEqual(box.meta.code_challenge_methods_supported, ['S256'])
+  const registered = async redirect_uri => {
+    const res = await box.register([redirect_uri])
+    assert.equal(res.status, 201)
+    return { client_id: (await res.json()).client_id, redirect_uri }
+  }
+  const clients = [
+    [claude, 'claude'], [chatgpt, 'chatgpt'],
+    [{ client_id: documents[1].client_id, redirect_uri: 'http://localhost:58421/callback' }, 'listed'],
+    [await registered('https://claude.ai/api/mcp/auth_callback'), 'claude-2'],
+    [await registered('https://chatgpt.com/connector/oauth/abc_123'), 'chatgpt-2'],
+    [await registered('http://127.0.0.1:6274/oauth/callback'), 'claude-3']
+  ]
+  for (const [client, name] of clients) {
+    const { access_token, refresh_token } = await signIn(box, client)
+    assert.ok(refresh_token)
+    const { call } = await connect(t, box.resource, access_token)
+    assert.equal((await call('get_status')).result.access, 'ask')
+    assert.ok(listAccess(box.provider.db).some(item => item.name === name), name)
+  }
+  assert.equal(listAccess(box.provider.db).length, clients.length)
 })
 
-test('JSON-only ChatGPT demo uses OAuth and no SSE for either client revision', { timeout: 30000 }, async t => {
-  isolate(t)
-  const port = await freePort()
-  const origin = `http://127.0.0.1:${port}`
-  const resource = origin + '/mcp'
-  await startIssuer(t, port, '--json-only')
-  const denied = await fetch(resource)
-  assert.equal(denied.status, 401)
-  assert.match(denied.headers.get('www-authenticate'), /oauth-protected-resource/)
-  const discovery = await (await fetch(origin + '/.well-known/oauth-protected-resource/mcp')).json()
-  assert.deepEqual(discovery.scopes_supported, ['messages:read'])
-  const meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json()
-  const { access_token } = await grant(meta, resource, 'openid messages:read', false, chatgpt)
-  const headers = { Authorization: `Bearer ${access_token}` }
-  const post = (body, type = 'application/json') => fetch(resource, {
-    method: 'POST', headers: { ...headers, 'Content-Type': type }, body
+test('the owner picks read, ask or send for each connection', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const draft = { to: 'picnic', text: 'hi' }
+  const outcome = async access => {
+    const { access_token, scope } = await signIn(box, claude, access)
+    const { client, call } = await connect(t, box.resource, access_token)
+    const { tools } = await client.listTools()
+    const { state, error } = (await call('send_message', draft)).result
+    return { scope, status: (await call('get_status')).result.access, sees: tools.some(tool => tool.name === 'send_message'), result: state ?? error.code }
+  }
+  assert.deepEqual(await outcome('read'), { scope: 'messages:read', status: 'read', sees: false, result: 'insufficient_scope' })
+  assert.deepEqual(await outcome('ask'), { scope: everything, status: 'ask', sees: true, result: 'needs_approval' })
+  assert.deepEqual(await outcome('send'), { scope: everything, status: 'send', sees: true, result: 'simulated' })
+  const { html, submit } = await visitConsent(box, claude, { scope: 'messages:read' })
+  assert.doesNotMatch(html, /value="send"/)
+  assert.equal((await submit({ code: await box.code(), access: 'send' })).status, 400)
+})
+
+test('a pairing code expires, works once, stops after a thousand wrong tries and cannot allow more than its limit', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { page, html, submit } = await visitConsent(box, claude)
+  assert.equal(page.status, 200)
+  assert.match(html, /claude\.ai/)
+  assert.match(page.headers.get('content-security-policy'), /default-src 'none'.*frame-ancestors 'none'/)
+  assert.equal((await submit({ access: 'ask' })).status, 403)
+  const limited = await box.code('ask')
+  assert.match((await submit({ code: limited, access: 'send' })).text, /allows &#34;ask&#34; at most/)
+  assert.equal((await submit({ code: limited, access: 'ask' }, 'https://other.invalid')).status, 403)
+  assert.equal((await submit({ code: limited, access: 'ask' }, 'null')).status, 403)
+  assert.equal((await submit({ code: limited.toLowerCase().replace('-', ' '), access: 'ask' })).status, 303)
+
+  const second = await visitConsent(box, claude)
+  assert.equal((await second.submit({ code: limited, access: 'ask' })).status, 403)
+  const guessed = await box.code()
+  for (let i = 0; i < 1000; i++) assert.equal((await second.submit({ code: 'AAAA-AAAA', access: 'ask' }, box.origin, `198.51.100.${i % 20}`)).status, 403)
+  assert.equal((await second.submit({ code: guessed, access: 'ask' })).status, 403)
+  const replaced = await box.code()
+  const latest = await box.code()
+  assert.equal((await second.submit({ code: replaced, access: 'ask' })).status, 403)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  t.mock.timers.tick(590000)
+  const third = await visitConsent(box, claude)
+  assert.equal((await third.submit({ code: latest, access: 'ask' })).status, 303)
+  const stale = await box.code()
+  t.mock.timers.tick(590000)
+  const fourth = await visitConsent(box, claude)
+  t.mock.timers.tick(20000)
+  assert.equal((await fourth.submit({ code: stale, access: 'ask' })).status, 403)
+})
+
+test('a browser that connected before must still give a code for the next connection', async t => {
+  const box = await start(t)
+  const { submit, visit, params } = await visitConsent(box, claude)
+  assert.equal((await submit({ code: await box.code(), access: 'send' })).status, 303)
+  for (const path of ['/auth', '/AUTH', '/auth/', '/Auth/']) {
+    const next = await visit(`${path}?${params}`)
+    assert.match(next.headers.get('location') ?? '', /^\/consent\//, path)
+    assert.equal((await visit(`${path}?${new URLSearchParams({ ...Object.fromEntries(params), resource: 'https://other.invalid/mcp' })}`)).status, 400)
+  }
+})
+
+test('cancel returns to the app without access, and an unknown page explains itself', async t => {
+  const box = await start(t)
+  const { submit } = await visitConsent(box, chatgpt)
+  assert.equal((await submit({ cancel: '1' })).error, 'access_denied')
+  assert.deepEqual(listAccess(box.provider.db), [])
+  const lost = await fetch(box.origin + '/consent/unknown')
+  assert.equal(lost.status, 410)
+  assert.match(await lost.text(), /connect again/)
+  const { refused } = await visitConsent(box, { ...chatgpt, client_id: 'forgotten' })
+  assert.equal(refused.status, 400)
+  assert.match(await refused.text(), /add it again/)
+})
+
+test('sign-in requires PKCE, the exact address and a known callback', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  for (const overrides of [{ redirect_uri: 'https://other.invalid/' }, { resource: 'https://other.invalid/mcp' },
+    { code_challenge_method: 'plain' }, { code_challenge: '' }, { response_type: 'token' },
+    { client_id: 'https://other.invalid/client.json' }]) {
+    const { refused } = await visitConsent(box, claude, overrides)
+    assert.ok(refused, JSON.stringify(overrides))
+    assert.ok(refused.status === 400 || /[?#&]error=/.test(refused.headers.get('location')), JSON.stringify(overrides))
+  }
+  assert.equal((await visitConsent(box, claude, { scope: 'openid' })).page.status, 403)
+  for (const change of [{ code_verifier: 'x'.repeat(43) }, { resource: 'https://other.invalid/mcp' }, { redirect_uri: chatgpt.redirect_uri },
+    { client_id: chatgpt.client_id }]) {
+    const { submit } = await visitConsent(box, claude)
+    const { exchange } = await submit({ code: await box.code(), access: 'ask' })
+    assert.equal((await box.token({ ...exchange, ...change })).status, 400, JSON.stringify(change))
+  }
+  const { exchange, access_token } = await signIn(box, claude)
+  assert.equal(await opens(box, access_token), true)
+  assert.equal((await box.token(exchange)).status, 400)
+  assert.equal(await opens(box, access_token), false)
+})
+
+test('registration accepts only Claude, ChatGPT and this computer', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  for (const uris of [['https://other.invalid/'], ['https://claude.ai/other'], ['https://claude.ai.other.invalid/api/mcp/auth_callback'],
+    ['http://example.invalid:3000/callback'], ['http://localhost.other.invalid/callback'], ['http://localhost:99999/callback'],
+    ['https://claude.ai/api/mcp/auth_callback', 'http://localhost:1/callback'], [], 'https://claude.ai/api/mcp/auth_callback']) {
+    assert.equal((await box.register(uris)).status, 400, String(uris))
+  }
+  assert.equal((await box.register([claude.redirect_uri], { grant_types: ['client_credentials'] })).status, 400)
+  const secret = await (await box.register([claude.redirect_uri], { token_endpoint_auth_method: 'client_secret_post' })).json()
+  assert.ok(secret.client_secret && !secret.registration_access_token)
+  const named = await (await box.register(['http://localhost:1/callback'], { client_name: '<img src=x>' })).json()
+  const { html } = await visitConsent(box, { client_id: named.client_id, redirect_uri: 'http://localhost:1/callback' })
+  assert.match(html, /&#60;img src=x&#62; on this computer/)
+  const statuses = []
+  for (let i = 0; i < 10; i++) statuses.push((await box.register(['https://other.invalid/'])).status)
+  assert.deepEqual([statuses[0], statuses.at(-1)], [400, 429])
+})
+
+test('connections survive a restart, rotate refresh tokens and end on replay, revocation or 90 idle days', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const first = await signIn(box, chatgpt)
+  const [grant] = listAccess(box.provider.db)
+  assert.deepEqual([grant.name, grant.type, grant.access, grant.state, grant.origin], ['chatgpt', 'app', 'ask', 'on', box.origin])
+  assert.ok(!JSON.stringify(grant).includes(first.refresh_token))
+  box.restart()
+  assert.equal(await opens(box, first.access_token), true)
+  const second = await (await refresh(box, chatgpt, first.refresh_token)).json()
+  assert.ok(second.refresh_token && second.refresh_token !== first.refresh_token)
+  const { client, call } = await connect(t, box.resource, second.access_token, 'auto')
+  assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28')
+  assert.equal((await call('read_chat', { chat: 'picnic' })).result.messages.length, 2)
+  assert.equal((await refresh(box, claude, second.refresh_token)).status, 400)
+  const pass = clock(t)
+  pass(61)
+  assert.equal(await opens(box, second.access_token), true)
+  const waiting = call('wait_for_messages', { timeout: 2 })
+  await sleep(300)
+  const replayed = await refresh(box, chatgpt, first.refresh_token)
+  assert.equal((await replayed.json()).error, 'invalid_grant')
+  assert.equal((await refresh(box, chatgpt, second.refresh_token)).status, 400)
+  assert.equal(await opens(box, second.access_token), false)
+  assert.equal((await waiting).result.error.code, 'access_ended')
+  assert.deepEqual(listAccess(box.provider.db), [])
+
+  const third = await signIn(box, chatgpt)
+  const other = await signIn(box, claude)
+  await change(box.provider.db, 'remove', 'ChatGPT')
+  assert.equal(await opens(box, third.access_token), false)
+  assert.equal((await refresh(box, chatgpt, third.refresh_token)).status, 400)
+  assert.equal(await opens(box, other.access_token), true)
+  const ended = await fetch(box.meta.revocation_endpoint, { method: 'POST', body: new URLSearchParams({
+    client_id: claude.client_id, token: other.refresh_token, token_type_hint: 'refresh_token' }) })
+  assert.equal(ended.status, 200)
+  assert.equal((await refresh(box, claude, other.refresh_token)).status, 400)
+  assert.deepEqual(listAccess(box.provider.db), [])
+
+  const { refresh_token } = await signIn(box, claude)
+  pass(idleLife - 60)
+  const later = await (await refresh(box, claude, refresh_token)).json()
+  assert.ok(later.refresh_token)
+  pass(idleLife - 60)
+  assert.equal(listAccess(box.provider.db).length, 1)
+  pass(120)
+  assert.equal((await refresh(box, claude, later.refresh_token)).status, 400)
+  assert.deepEqual(listAccess(box.provider.db), [])
+  await createKey(box.provider.db, { access: 'read' })
+  const { remaining } = box.provider.db.prepare("SELECT count(*) remaining FROM oauth_records WHERE model IN ('Grant', 'RefreshToken')").get()
+  assert.equal(remaining, 0)
+})
+
+test('an API key works as a bearer token or X-API-Key on the remote address only', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { db } = box.provider
+  const { key } = await createKey(db, { access: 'ask' })
+  assert.ok(!JSON.stringify([listAccess(db), db.prepare('SELECT * FROM remote_access').all()]).includes(key))
+  const open = headers => fetch(box.resource, { method: 'POST', headers }).then(res => res.status !== 401)
+  assert.equal(await open({ 'X-API-Key': key }), true)
+  assert.equal(await open({ Authorization: `Bearer ${key}` }), true)
+  assert.equal(await open({ 'X-API-Key': key, Authorization: `Bearer ${key}` }), false)
+  assert.equal(await open({ 'X-API-Key': 'fb_wrong' }), false)
+  assert.equal(await open({ 'X-API-Key': '' }), false)
+  const { call } = await connect(t, box.resource, 'unused', 'auto', (url, init) => {
+    const headers = new Headers(init.headers)
+    headers.delete('authorization')
+    headers.set('X-API-Key', key)
+    return fetch(url, { ...init, headers })
   })
-  assert.equal((await fetch(resource, { headers })).status, 405)
-  assert.equal((await fetch(resource, { headers: { ...headers, Origin: 'https://other.invalid' } })).status, 403)
+  assert.equal((await call('get_status')).result.access, 'ask')
+  assert.equal((await call('send_message', { to: 'picnic', text: 'hi' })).result.state, 'needs_approval')
+  assert.equal((await call('approve')).result.error.code, 'unknown_tool')
+  assert.equal((await call('send_message', { to: 'picnic', files: ['/etc/hostname'] })).result.error.code, 'invalid_input')
+  const local = await service(t, { shared: box.provider })
+  assert.equal(await opens(local, key), false)
+  const second = await createKey(db, { access: 'read' })
+  assert.deepEqual(listAccess(db).map(item => item.name), ['key', 'key-2'])
+  await change(db, 'remove', 'key')
+  assert.deepEqual([await opens(box, key), await opens(box, second.key)], [false, true])
+})
+
+test('the remote address answers JSON, only for its own Host, and limits refused calls', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { key } = await createKey(box.provider.db, { access: 'read' })
+  const send = (headers, path = '/mcp') => new Promise((resolve, reject) => {
+    request({ hostname: '127.0.0.1', port: box.port, path, headers }, async res => {
+      const chunks = []
+      for await (const chunk of res) chunks.push(chunk)
+      resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() })
+    }).on('error', reject).end()
+  })
+  const host = new URL(box.origin).host
+  assert.equal((await send({ Host: 'other.invalid', 'X-API-Key': key, 'X-Forwarded-Host': host })).status, 403)
+  assert.equal((await send({ Host: host, 'X-API-Key': key, Origin: 'https://other.invalid' })).status, 403)
+  const spoofed = await send({ Host: host, Forwarded: 'host=other.invalid', 'X-Forwarded-Host': 'other.invalid', 'X-Forwarded-Proto': 'https' },
+    '/.well-known/oauth-authorization-server')
+  assert.equal(JSON.parse(spoofed.body).issuer, box.origin)
+  const post = (body, type = 'application/json') => fetch(box.resource, { method: 'POST', body,
+    headers: { 'X-API-Key': key, 'Content-Type': type, Accept: 'application/json, text/event-stream' } })
+  assert.equal((await fetch(box.resource, { headers: { 'X-API-Key': key } })).status, 405)
   assert.equal((await post('{}', 'text/plain')).status, 415)
   assert.equal((await post('{')).status, 400)
   assert.equal((await post(JSON.stringify({ data: 'x'.repeat(131072) }))).status, 413)
-  const subscription = await post(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'subscriptions/listen' }))
-  assert.equal((await subscription.json()).error.code, -32601)
-  for (const revision of ['2025-11-25', '2026-07-28']) {
-    const seen = new Map()
-    const capture = async (url, init) => {
-      const response = await fetch(url, init)
-      if (init.body) {
-        const method = JSON.parse(init.body).method
-        if (response.status !== 202) assert.match(response.headers.get('content-type'), /^application\/json\b/)
-        seen.set(method, response.status)
-      }
-      return response
-    }
-    const modern = revision === '2026-07-28'
-    const { client, call } = await connect(t, resource, access_token, modern ? { pin: revision } : 'legacy', capture)
-    assert.equal(client.getNegotiatedProtocolVersion(), revision)
-    const tools = (await client.listTools()).tools
-    assert.equal(tools.length, 8)
-    assert.ok(tools.every(tool => tool.annotations.readOnlyHint))
-    assert.equal((await call('get_status')).structuredContent.writable, false)
-    assert.equal((await call('get_history', { chat: 'picnic' })).structuredContent.messages.length, 2)
-    const write = await call('propose_message', { request_id: 'practice-01', chat: 'picnic', text: 'No' })
-    assert.equal(write.isError, true)
-    assert.equal(write.structuredContent.error.code, 'insufficient_scope')
-    assert.equal((await call('get_request', { request_id: 'practice-01' })).structuredContent.error.code, 'unknown_request')
-    assert.equal((await call('list_chats', { limit: 101 })).structuredContent.error.code, 'invalid_input')
-    assert.equal((await call('authorize')).structuredContent.error.code, 'unknown_tool')
-    assert.equal(seen.get(modern ? 'server/discover' : 'initialize'), 200)
-    assert.equal(seen.get('tools/list'), 200)
-    assert.equal(seen.get('tools/call'), 200)
+  const listen = await post(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'subscriptions/listen' }))
+  assert.deepEqual([listen.status, (await listen.json()).error.code], [404, -32601])
+  for (const mode of ['legacy', 'auto']) {
+    const types = new Set()
+    const { client } = await connect(t, box.resource, key, mode, async (url, init) => {
+      const res = await fetch(url, init)
+      if (init.body && res.status === 200) types.add(res.headers.get('content-type').split(';')[0])
+      return res
+    })
+    assert.ok((await client.listTools()).tools.every(tool => tool.annotations.readOnlyHint))
+    assert.deepEqual([...types], ['application/json'])
   }
+  const statuses = new Set()
+  const from = address => fetch(box.resource, { headers: { 'CF-Connecting-IP': address } })
+  for (let i = 0; i < 130; i++) statuses.add((await from('198.51.100.1')).status)
+  assert.deepEqual([...statuses], [401, 429])
+  assert.equal((await from('192.0.2.1')).status, 401)
+  assert.equal((await post(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }))).status, 200)
+})
+
+test('MCP authorization and transport requirements', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  assert.deepEqual(box.meta.code_challenge_methods_supported, ['S256'])
+  assert.equal(box.meta.authorization_response_iss_parameter_supported, true)
+  const location = async overrides => (await visitConsent(box, claude, overrides)).refused
+  for (const overrides of [{ code_challenge: '', code_challenge_method: '' }, { code_challenge_method: 'plain' }]) {
+    const back = new URL((await location(overrides)).headers.get('location'))
+    assert.deepEqual([back.searchParams.get('error'), back.searchParams.get('iss')], ['invalid_request', box.origin])
+  }
+  const unknown = await location({ redirect_uri: 'https://other.invalid/callback' })
+  assert.deepEqual([unknown.status, unknown.headers.get('location')], [400, null])
+  const { access_token, refresh_token } = await signIn(box, claude)
+  const post = (headers, body = {}, token = access_token) => fetch(box.resource, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers } })
+  const { db } = box.provider
+  const row = db.prepare("SELECT rowid, payload FROM oauth_records WHERE model='AccessToken'").get()
+  const forOther = JSON.stringify({ ...JSON.parse(row.payload), aud: 'https://other.invalid/mcp' })
+  db.prepare('UPDATE oauth_records SET payload=? WHERE rowid=?').run(forOther, row.rowid)
+  assert.equal((await post({}, { method: 'ping' })).status, 401)
+  db.prepare('UPDATE oauth_records SET payload=? WHERE rowid=?').run(row.payload, row.rowid)
+  assert.equal((await post({}, { method: 'ping' })).status, 200)
+  assert.equal((await post({ Origin: 'https://other.invalid' }, { method: 'ping' })).status, 403)
+
+  const list = (header, version) => post({ ...(header && { 'MCP-Protocol-Version': header }), 'Mcp-Method': 'tools/list' }, { method: 'tools/list',
+    params: version ? { _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } } : {} })
+  assert.equal((await list('2026-07-28', '2026-07-28')).status, 200)
+  for (const version of ['1900-01-01', undefined]) {
+    const res = await list('1900-01-01', version)
+    const { error } = await res.json()
+    assert.deepEqual([res.status, error.code, error.data.requested], [400, -32022, '1900-01-01'])
+    assert.ok(error.data.supported.includes('2026-07-28') && error.data.supported.includes('2025-11-25'))
+  }
+  for (const header of ['2025-11-25', '1900-01-01', undefined]) {
+    const res = await list(header, '2026-07-28')
+    assert.deepEqual([res.status, (await res.json()).error.code], [400, -32020])
+  }
+
+  const renewed = await (await refresh(box, claude, refresh_token)).json()
+  clock(t)(61)
+  assert.equal((await post({}, { method: 'ping' }, renewed.access_token)).status, 200)
+  assert.equal((await (await refresh(box, claude, refresh_token)).json()).error, 'invalid_grant')
+  assert.equal((await post({}, { method: 'ping' })).status, 401)
+})
+
+test('a refresh whose answer was lost works again, until the new tokens are used', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const first = await signIn(box, claude)
+  assert.equal((await refresh(box, claude, first.refresh_token)).status, 200)
+  box.restart()
+  const retried = await (await refresh(box, claude, first.refresh_token)).json()
+  assert.ok(retried.refresh_token, JSON.stringify(retried))
+  const [one, two] = await Promise.all([1, 2].map(async () => (await refresh(box, claude, retried.refresh_token)).json()))
+  assert.ok(one.refresh_token && two.refresh_token)
+  assert.equal(await opens(box, one.access_token), true)
+  const late = await (await refresh(box, claude, retried.refresh_token)).json()
+  assert.ok(late.refresh_token, 'an app that refreshes twice at once keeps its connection')
+  const pass = clock(t)
+  pass(61)
+  assert.equal(await opens(box, late.access_token), true)
+  assert.equal((await (await refresh(box, claude, retried.refresh_token)).json()).error, 'invalid_grant')
+  assert.equal(await opens(box, late.access_token), false)
+
+  const again = await signIn(box, claude)
+  const [lost, kept] = [await (await refresh(box, claude, again.refresh_token)).json(), await (await refresh(box, claude, again.refresh_token)).json()]
+  pass(3600)
+  assert.equal((await refresh(box, claude, lost.refresh_token)).status, 200)
+  assert.equal((await refresh(box, claude, kept.refresh_token)).status, 200)
+  assert.equal((await refresh(box, claude, lost.refresh_token)).status, 200)
+})
+
+test('a refresh works while the pages that describe Claude and ChatGPT cannot be reached', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const [first, other] = [await signIn(box, claude), await signIn(box, chatgpt)]
+  const online = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (new URL(url).hostname === '127.0.0.1') return online(url, init)
+    if (String(url) === chatgpt.client_id) return new Response('busy', { status: 503 })
+    throw new TypeError('fetch failed')
+  }
+  box.restart()
+  assert.equal((await refresh(box, claude, first.refresh_token)).status, 200)
+  assert.equal((await refresh(box, chatgpt, other.refresh_token)).status, 200)
+})
+
+test('a wrong clock does not end a connection, even while a new app or key is added', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { db } = box.provider
+  const real = Date.now()
+  const online = globalThis.fetch
+  let certificates
+  globalThis.fetch = async (url, init) => {
+    if (!publicDns.test(url)) return online(url, init)
+    if (Math.abs(Date.now() - real) < 86400000) return Response.json({}, { headers: { date: new Date(real).toUTCString() } })
+    throw new TypeError('fetch failed', { cause: { code: certificates ? 'CERT_HAS_EXPIRED' : 'ENOTFOUND' } })
+  }
+  let { refresh_token } = await signIn(box, claude)
+  t.mock.timers.enable({ apis: ['Date'], now: real })
+  for (certificates of [true, false]) for (const days of [400, -2500]) {
+    t.mock.timers.setTime(real + days * 86400000)
+    await signIn(box, chatgpt)
+    await createKey(db, { access: 'read' })
+    assert.equal((await (await refresh(box, claude, refresh_token)).json()).error, 'server_error', `${days} days`)
+    t.mock.timers.setTime(real + 60000)
+    const renewed = await (await refresh(box, claude, refresh_token)).json()
+    assert.ok(renewed.refresh_token, `${days} days`)
+    assert.equal(await opens(box, renewed.access_token), true, `${days} days`)
+    refresh_token = renewed.refresh_token
+  }
+  assert.ok(findConnection(db, 'claude'))
+})
+
+test('pressing Connect twice connects once', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { page, visit } = await visitConsent(box, claude)
+  const answer = { code: await box.code(), access: 'ask' }
+  await visit(page.url, answer)
+  const second = await visit(page.url, answer)
+  assert.equal(second.status, 303)
+  const back = new URL((await visit(second.headers.get('location'))).headers.get('location'))
+  assert.ok(back.searchParams.get('code'))
+  assert.deepEqual(listAccess(box.provider.db).map(item => item.name), ['claude'])
+})
+
+test('a refresh waits for a long import, and other calls go on meanwhile', { timeout: 60000 }, async t => {
+  const box = await start(t)
+  const { access_token, refresh_token } = await signIn(box, claude)
+  const importer = openDatabase('demo')
+  t.after(() => importer.close())
+  importer.exec('BEGIN IMMEDIATE')
+  const began = performance.now()
+  const refreshed = refresh(box, claude, refresh_token)
+  await sleep(200)
+  assert.equal(await opens(box, access_token), true)
+  const answered = performance.now() - began
+  assert.ok(answered < 2000, `another call took ${Math.round(answered)} ms`)
+  await sleep(7000)
+  importer.exec('COMMIT')
+  const res = await refreshed
+  assert.equal(res.status, 200)
+  assert.equal(await opens(box, (await res.json()).access_token), true)
+})
+
+test('pause, resume, remove and expiry work the same for an app and a key', { timeout: 60000 }, async t => {
+  const box = await start(t)
+  const { db } = box.provider
+  const app = await signIn(box, claude, 'send')
+  const { key } = await createKey(db, { name: 'laptop', access: 'send', life: 3600 })
+  await assert.rejects(createKey(db, { name: 'Laptop', access: 'ask' }), { code: 'name_taken' })
+  await assert.rejects(createKey(db, { name: 'claude', access: 'ask' }), { code: 'name_taken' })
+  assert.throws(() => findConnection(db, 'nobody'), { code: 'unknown_name' })
+  for (const [name, token] of [['claude', app.access_token], ['laptop', key]]) {
+    const { client, call } = await connect(t, box.resource, token)
+    assert.equal((await call('get_status')).result.access, 'send')
+    assert.ok(listAccess(db).find(item => item.name === name).last_used)
+    const waiting = call('wait_for_messages', { timeout: 2 })
+    await sleep(300)
+    assert.equal((await change(db, 'pause', name.toUpperCase())).state, 'paused')
+    assert.match((await waiting).result.error.message, new RegExp(`remote resume ${name}`))
+    assert.equal((await call('read_chat', { chat: 'picnic' })).result.error.code, 'paused')
+    assert.equal((await call('send_message', { to: 'picnic', text: `paused ${name}` })).result.error.code, 'paused')
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === 'send_message'))
+    assert.equal((await change(db, 'resume', name)).state, 'on')
+    assert.equal((await call('read_chat', { chat: 'picnic' })).result.error, undefined)
+  }
+  assert.equal(db.prepare("SELECT count(*) sent FROM messages WHERE text LIKE 'paused %'").get().sent, 0)
+  await change(db, 'pause', 'claude')
+  const renewed = await (await refresh(box, claude, app.refresh_token)).json()
+  assert.ok(renewed.access_token)
+  await change(db, 'resume', 'claude')
+  const { call } = await connect(t, box.resource, renewed.access_token)
+  const waiting = call('wait_for_messages', { timeout: 2 })
+  await sleep(300)
+  await change(db, 'remove', 'claude')
+  assert.equal((await waiting).result.error.code, 'access_ended')
+  assert.equal(await opens(box, renewed.access_token), false)
+  assert.equal((await refresh(box, claude, renewed.refresh_token)).status, 400)
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 3600 * 1000 })
+  assert.equal(await opens(box, key), false)
+  assert.deepEqual(listAccess(db).map(item => [item.name, item.state]), [['laptop', 'expired']])
+  await assert.rejects(change(db, 'resume', 'laptop'), { code: 'expired' })
+  const again = await createKey(db, { name: 'laptop', access: 'read' })
+  assert.deepEqual([await opens(box, key), await opens(box, again.key)], [false, true])
+})
+
+test('limits go on working when the clock jumps back', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const status = async () => (await fetch(box.resource, { headers: { 'CF-Connecting-IP': '198.51.100.1' } })).status
+  for (let i = 0; i < 121; i++) await status()
+  assert.equal(await status(), 429)
+  const { now } = performance
+  t.after(() => { performance.now = now })
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 86400000 })
+  performance.now = () => now.call(performance) + 61000
+  assert.equal(await status(), 401)
 })

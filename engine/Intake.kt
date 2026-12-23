@@ -1,7 +1,10 @@
+import com.google.i18n.phonenumbers.NumberParseException
+import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.localob.messaging.backend.rust.*
 import org.json.JSONObject
 import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 
 internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? {
     val sender = sender ?: return null
@@ -20,7 +23,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
         is PushChatMessage.Edit -> mapOf("event" to "edit", "target" to body.v1.tuuid,
             "part" to body.v1.editPart.jsonNumber(), "parts" to body.v1.newParts.map { it.partJson() })
         is PushChatMessage.EnableMessagesIniCloud -> mapOf("event" to "enable_messages_ini_cloud", "enabled" to body.v1)
-        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1)
+        is PushChatMessage.EnableSmsActivation -> mapOf("event" to "enable_sms_activation", "enabled" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Error -> mapOf("event" to "error", "target" to body.v1.forUuid,
             "status" to body.v1.status.jsonNumber(), "reason" to body.v1.statusStr)
         is PushChatMessage.IconChange -> mapOf("event" to "icon_change", "removed" to (body.v1.file == null),
@@ -44,7 +48,8 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
                 is SetTranscriptBackgroundMessage.Set -> false
             })
         is PushChatMessage.ShareProfile -> mapOf("event" to "share_profile")
-        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1)
+        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1,
+            "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Typing -> mapOf("event" to "typing", "typing" to body.v1, "app" to body.v2?.bundleId)
         PushChatMessage.Unschedule -> mapOf("event" to "unschedule")
         is PushChatMessage.Unsend -> mapOf("event" to "unsend", "target" to body.v1.tuuid,
@@ -126,10 +131,17 @@ private fun MessageAttachment.attachmentJson(): Map<String, Any?> {
 private fun ULong.jsonNumber(): Number =
     if (this <= Long.MAX_VALUE.toULong()) toLong() else toString().toBigInteger()
 
-private fun JSONObject.stringOrNull(name: String): String? =
+internal fun JSONObject.stringOrNull(name: String): String? =
     if (isNull(name)) null else requireNotNull(opt(name) as? String)
 
-internal fun partFromJson(part: JSONObject): IndexedMessagePart {
+internal fun mmcsFromJson(file: JSONObject): MmcsFile {
+    val decoder = Base64.getDecoder()
+    return MmcsFile(decoder.decode(requireNotNull(file.stringOrNull("signature"))), requireNotNull(file.stringOrNull("object")),
+        requireNotNull(file.stringOrNull("url")), decoder.decode(requireNotNull(file.stringOrNull("key"))),
+        requireNotNull(requireNotNull(file.opt("size") as? Number).toString().toULongOrNull()))
+}
+
+internal fun partFromJson(part: JSONObject, uploads: (String) -> MessageAttachment? = { null }): IndexedMessagePart {
     val idx = if (part.isNull("idx")) null else {
         val number = requireNotNull(part.opt("idx") as? Number)
         requireNotNull(number.toString().toULongOrNull())
@@ -137,6 +149,10 @@ internal fun partFromJson(part: JSONObject): IndexedMessagePart {
     val body = when (part.opt("type")) {
         "text" -> MessagePart.Text(requireNotNull(part.stringOrNull("text")), part.textFormat())
         "mention" -> MessagePart.Mention(requireNotNull(part.stringOrNull("handle")), requireNotNull(part.stringOrNull("text")))
+        "attachment" -> {
+            val uploaded = requireNotNull(uploads(requireNotNull(part.stringOrNull("upload"))))
+            MessagePart.Attachment(if (idx == null) uploaded else uploaded.copy(part = idx))
+        }
         else -> throw IllegalArgumentException("Unsupported part type")
     }
     return IndexedMessagePart(body, idx, null)
@@ -156,22 +172,118 @@ private fun JSONObject.textFormat(): TextFormat {
     return TextFormat.Flags(TextFlags("bold" in flags, "italic" in flags, "underline" in flags, "strikethrough" in flags))
 }
 
+internal class Uploads(private val limit: Int = 64) {
+    private val held = object : LinkedHashMap<String, MessageAttachment>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MessageAttachment>) = size > limit
+    }
+
+    fun hold(attachment: MessageAttachment): String = UUID.randomUUID().toString().also { held[it] = attachment }
+
+    fun take(token: String): MessageAttachment? = held.remove(token)
+}
+
 internal fun pushParticipants(request: JSONObject): List<String> {
     val participants = requireNotNull(request.optJSONArray("participants"))
     return (0 until participants.length()).map { requireNotNull(participants.opt(it) as? String) }
 }
 
-internal fun pushMessage(request: JSONObject, participants: List<String> = pushParticipants(request)): PushChatMessage =
-    when (request.opt("kind")) {
+private val phones = PhoneNumberUtil.getInstance()
+
+private fun parsePhone(number: String, region: String?) =
+    try { phones.parse(number, region) } catch (_: NumberParseException) { null }
+
+// Contacts are often saved the way they are dialled at home, so the owner's own numbers say which country is meant, if they agree.
+internal fun phoneRegion(handles: List<String>): String? = handles.filter { it.startsWith("tel:") }
+    .mapNotNull { parsePhone(it.removePrefix("tel:"), null) }
+    .takeIf { own -> own.distinctBy { it.countryCode }.size == 1 }?.firstNotNullOfOrNull(phones::getRegionCodeForNumber)
+
+internal fun phoneHandle(number: String, region: String?): String? {
+    val parsed = parsePhone(number, region)?.takeIf(phones::isValidNumber)
+    val digits = parsed?.let { phones.format(it, PhoneNumberUtil.PhoneNumberFormat.E164) } ?: number.filter { it.isDigit() || it == '+' }
+    return digits.takeIf { it.isNotEmpty() }?.let { "tel:$it" }
+}
+
+private val groupId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+private fun JSONObject.service(): String = stringOrNull("service") ?: "imessage"
+
+private fun IndexedMessagePart.isPlainText(): Boolean {
+    val text = part as? MessagePart.Text ?: return false
+    val format = text.v2 as? TextFormat.Flags ?: return false
+    return !format.v1.bold && !format.v1.italic && !format.v1.underline && !format.v1.strikethrough
+}
+
+internal fun pushMessage(
+    request: JSONObject,
+    participants: List<String> = pushParticipants(request),
+    sender: String? = null,
+    uploads: (String) -> MessageAttachment? = { null }
+): PushChatMessage {
+    require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
+    return when (request.opt("kind")) {
         "message" -> {
-            require(participants.isNotEmpty() && participants.all { it.startsWith("tel:") || it.startsWith("mailto:") })
-            require((request.stringOrNull("service") ?: "imessage") == "imessage")
             val array = requireNotNull(request.optJSONArray("parts"))
-            val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it))) }
-            require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true })
+            val parts = (0 until array.length()).map { partFromJson(requireNotNull(array.optJSONObject(it)), uploads) }
+            require(parts.any { (it.part as? MessagePart.Text)?.v1?.isNotBlank() == true || it.part is MessagePart.Attachment })
+            val effect = request.stringOrNull("effect")
+            val replyGuid = request.stringOrNull("reply_to")
+            val subject = request.stringOrNull("subject")
+            val service = when (request.service()) {
+                "imessage" -> MessageType.IMessage
+                "sms" -> {
+                    require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() || it.part is MessagePart.Attachment })
+                    require(effect == null && replyGuid == null && subject == null)
+                    MessageType.Sms(false, requireNotNull(sender), null)
+                }
+                else -> throw IllegalArgumentException("Unsupported service")
+            }
             PushChatMessage.Message(NormalMessage(
-                parts, request.stringOrNull("effect"), request.stringOrNull("reply_to"), request.stringOrNull("reply_part"),
-                MessageType.IMessage, request.stringOrNull("subject"), null, null, false, null, null))
+                parts, effect, replyGuid, request.stringOrNull("reply_part"),
+                service, subject, null, null, false, null, null))
         }
+        "react" -> {
+            val part = if (request.isNull("part")) 0uL else
+                requireNotNull((request.opt("part") as? Number)?.toString()?.toULongOrNull())
+            val enable = if (request.isNull("enable")) true else requireNotNull(request.opt("enable") as? Boolean)
+            val emoji = request.stringOrNull("emoji")
+            val reaction = when (request.stringOrNull("reaction")) {
+                "heart" -> Reaction.Heart
+                "like" -> Reaction.Like
+                "dislike" -> Reaction.Dislike
+                "laugh" -> Reaction.Laugh
+                "emphasize" -> Reaction.Emphasize
+                "question" -> Reaction.Question
+                "emoji" -> Reaction.Emoji(requireNotNull(emoji?.takeIf { it.isNotBlank() }))
+                else -> throw IllegalArgumentException("Unsupported reaction")
+            }
+            require(emoji == null || reaction is Reaction.Emoji)
+            PushChatMessage.React(ReactMessage(requireNotNull(request.stringOrNull("target")?.takeIf { it.isNotEmpty() }),
+                part, ReactMessageType.React(reaction, enable), request.stringOrNull("text") ?: "", null))
+        }
+        "read" -> {
+            require(!request.stringOrNull("target").isNullOrEmpty())
+            PushChatMessage.Read
+        }
+        "typing" -> PushChatMessage.Typing(requireNotNull(request.opt("typing") as? Boolean), null)
         else -> throw IllegalArgumentException("Unsupported push kind")
     }
+}
+
+internal fun PushChatMessage.awaitsConfirmation(): Boolean = this is PushChatMessage.Message || this is PushChatMessage.React
+
+internal fun pushId(request: JSONObject, message: PushChatMessage): String =
+    if (message is PushChatMessage.Read) requireNotNull(request.stringOrNull("target"))
+    else request.stringOrNull("uuid")?.uppercase()?.takeIf { groupId.matches(it.lowercase()) } ?: UUID.randomUUID().toString().uppercase()
+
+internal fun pushConversation(request: JSONObject, participants: List<String>, handles: List<String>, sender: String): ConversationData {
+    val name = request.stringOrNull("group_name")?.trim()?.takeIf { it.isNotEmpty() }
+    val id = request.stringOrNull("group_id")
+    require(id == null || groupId.matches(id))
+    if (participants.size == 1 && name == null && id == null) return ConversationData(participants, null, null, null)
+    require(participants.distinct().size == participants.size && participants.none { it in handles })
+    if (request.service() == "sms") {
+        require(name == null && id == null)
+        return ConversationData(participants + sender, null, null, null)
+    }
+    return ConversationData(participants + sender, name, id ?: UUID.randomUUID().toString(), null)
+}

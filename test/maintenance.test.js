@@ -39,14 +39,14 @@ test('doctor distinguishes WSL1 from WSL2 even when both set WSL_DISTRO_NAME', t
   assert.equal(fixture(t, '5.15.153.1-microsoft-standard-WSL2').cli('doctor').wsl2, true)
 })
 
-test('the receiver has a restart budget for permanent failures', t => {
+test('systemd restarts the receiver however often it fails, and lets it finish a send first', t => {
   const { home, units, cli } = fixture(t)
   mkdirSync(join(home, 'openbubbles'))
   writeFileSync(join(home, 'openbubbles/session.json'), '{}')
   assert.equal(cli('service', 'install').enabled, true)
   const unit = readFileSync(join(units, 'freebubbles.service'), 'utf8')
-  assert.match(unit, /StartLimitIntervalSec=300/)
-  assert.match(unit, /StartLimitBurst=5/)
+  assert.match(unit, /StartLimitIntervalSec=0/)
+  assert.match(unit, /KillMode=mixed/)
 })
 
 test('update replaces a stale receiver executable without switching the stored account', t => {
@@ -60,7 +60,7 @@ test('update replaces a stale receiver executable without switching the stored a
   const unit = readFileSync(file, 'utf8')
   assert.doesNotMatch(unit, /removed\/bin/)
   assert.ok(unit.includes(saved))
-  assert.match(unit, /--mode live watch --follow --json/)
+  assert.match(unit, /--mode live wait --follow --json/)
 })
 
 test('service preserves the install symlink, stable node path and absolute data directories', t => {
@@ -120,7 +120,7 @@ test('service install uses a private user unit and never sends message text to t
   assert.equal(cli('service', 'install').enabled, true)
   const file = join(units, 'freebubbles.service')
   const body = readFileSync(file, 'utf8')
-  assert.match(body, /--mode live watch --follow/)
+  assert.match(body, /--mode live wait --follow/)
   assert.match(body, /StandardOutput=null/)
   assert.match(body, /Restart=always/)
   assert.match(readFileSync(calls, 'utf8'), /--user enable --now freebubbles.service/)

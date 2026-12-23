@@ -78,6 +78,12 @@ fun main() {
         """{"event":"icon_change","removed":true,"group_version":4}""")
     assertFrame(PushChatMessage.Typing(false, TypingApp("invalid.example.app", byteArrayOf(99))),
         """{"event":"typing","typing":false,"app":"invalid.example.app"}""")
+    assertFrame(PushChatMessage.EnableSmsActivation(true), """{"event":"enable_sms_activation","enabled":true}""")
+    check(receipt.copy(message = PushChatMessage.EnableSmsActivation(true), verificationFailed = true)
+        .intakeFrame(listOf(ME))?.get("verification_failed") == true)
+    assertFrame(PushChatMessage.SmsConfirmSent(false), """{"event":"sms_confirm_sent","ok":false}""")
+    check(receipt.copy(message = PushChatMessage.SmsConfirmSent(true), verificationFailed = true)
+        .intakeFrame(listOf(ME))?.get("verification_failed") == true)
     assertFrame(PushChatMessage.Delivered, """{"event":"delivered"}""")
     assertFrame(PushChatMessage.Read, """{"event":"read"}""")
     assertFrame(PushChatMessage.MessageReadOnDevice, """{"event":"message_read_on_device"}""")
@@ -116,11 +122,101 @@ fun main() {
     check(sentFrame.getString("service") == "imessage")
     check(listOf("sms", "app", "voice", "scheduled", "verification_failed").none { sentFrame.has(it) })
 
+    val uploaded = MessageAttachment(AttachmentType.Mmcs(listOf(mmcs[0])), 0u, "public.png", "image/png", "map.png", false)
+    val withFile = JSONObject("""
+        {"kind":"message","participants":["$PEER"],
+         "parts":[{"type":"attachment","idx":0,"upload":"TOKEN"},{"type":"text","idx":1,"text":"See attached"}]}
+    """.trimIndent())
+    val delivered = (pushMessage(withFile, pushParticipants(withFile)) { if (it == "TOKEN") uploaded else null }
+        as PushChatMessage.Message).v1
+    val attachmentPart = delivered.parts[0].part as MessagePart.Attachment
+    check(attachmentPart.v1.name == "map.png" && attachmentPart.v1.mime == "image/png" && attachmentPart.v1.part == 0uL)
+    check(attachmentPart.v1.aType is AttachmentType.Mmcs)
+    val onlyFile = JSONObject(withFile.toString()).apply { getJSONArray("parts").remove(1) }
+    check(pushMessage(onlyFile, pushParticipants(onlyFile)) { uploaded } is PushChatMessage.Message)
+    check(runCatching { pushMessage(withFile) }.exceptionOrNull() is IllegalArgumentException)
+    val uploads = Uploads()
+    val abandoned = (1..200).map { uploads.hold(uploaded) }
+    val fresh = (1..10).map { uploads.hold(uploaded) }
+    check(abandoned.count { uploads.take(it) != null } == 54)
+    check(fresh.all { uploads.take(it) == uploaded } && fresh.all { uploads.take(it) == null })
+    val roundTrip = mmcsFromJson(JSONObject(
+        """{"signature":"AQI=","object":"one","url":"https://example.invalid/one","key":"Aw==","size":5}"""))
+    check(roundTrip.signature.contentEquals(byteArrayOf(1, 2)) && roundTrip.key.contentEquals(byteArrayOf(3)) && roundTrip.size == 5uL)
+
+    val home = phoneRegion(listOf(ME, "tel:+14165550199"))
+    check(home == "CA" && phoneRegion(listOf(ME)) == null)
+    check(listOf("(416) 555-0123", "1 416 555 0123", "+1 416-555-0123", "011 1 416 555 0123").all { phoneHandle(it, home) == "tel:+14165550123" })
+    check(phoneRegion(listOf("tel:+447400123456", "tel:+14165550199")) == null)
+    check(phoneRegion(listOf("tel:+14165550199", "tel:+12079460958")) == "CA")
+    check(phoneHandle("0171 1234567", phoneRegion(listOf("tel:+491711234567"))) == "tel:+491711234567")
+    check(phoneHandle("+49 171 1234567", home) == "tel:+491711234567")
+    check(phoneHandle("(416) 555-0123", null) == "tel:4165550123")
+    check(phoneHandle("72345", home) == "tel:72345" && phoneHandle("555-0123", home) == "tel:5550123" && phoneHandle("n/a", home) == null)
+
+    val smsRequest = JSONObject("""
+        {"kind":"message","service":"sms","participants":["$PHONE"],"parts":[{"type":"text","idx":0,"text":"Plain"}]}
+    """.trimIndent())
+    val smsSent = (pushMessage(smsRequest, sender = ME) as PushChatMessage.Message).v1
+    val smsType = smsSent.service as MessageType.Sms
+    check(!smsType.isPhone && smsType.usingNumber == ME && smsType.fromHandle == null)
+    val smsFrame = JSONObject(checkNotNull(self.copy(message = PushChatMessage.Message(smsSent), verificationFailed = false)
+        .intakeFrame(listOf(ME))))
+    check(smsFrame.getString("service") == "sms" && !smsFrame.getJSONObject("sms").getBoolean("is_phone"))
+    fun rejectsSms(edit: JSONObject.() -> Unit, sender: String? = ME) {
+        val invalid = JSONObject(smsRequest.toString()).apply(edit)
+        check(runCatching { pushMessage(invalid, sender = sender) }.exceptionOrNull() is IllegalArgumentException)
+    }
+    rejectsSms({}, sender = null)
+    for (numbers in listOf(listOf(PHONE), listOf(PHONE, "tel:+15550100002"))) {
+        val mms = JSONObject(withFile.toString()).put("service", "sms").put("participants", numbers)
+        val photo = (pushMessage(mms, pushParticipants(mms), PHONE) { uploaded } as PushChatMessage.Message).v1
+        check(photo.service is MessageType.Sms && (photo.parts[0].part as MessagePart.Attachment).v1.aType is AttachmentType.Mmcs)
+    }
+    rejectsSms({ put("participants", listOf(PEER)) })
+    rejectsSms({ put("participants", listOf(PHONE, PEER)) })
+    rejectsSms({ put("effect", "raw-effect") })
+    rejectsSms({ put("subject", "Subject") })
+    rejectsSms({ put("reply_to", "REPLY") })
+    rejectsSms({ getJSONArray("parts").getJSONObject(0).put("format", listOf("bold")) })
+    rejectsSms({ getJSONArray("parts").getJSONObject(0).put("animation", "bloom") })
+    rejectsSms({ put("parts", listOf(JSONObject("""{"type":"mention","idx":0,"handle":"$PHONE","text":"x"}"""))) })
+
+    val direct = pushConversation(JSONObject("""{"participants":["$PEER"]}"""), listOf(PEER), listOf(ME), ME)
+    check(direct.participants == listOf(PEER) && direct.cvName == null && direct.senderGuid == null && !direct.isGroupChat())
+    val groupJson = JSONObject("""{"group_name":" Team ","group_id":"0a1b2c3d-0000-4000-8000-000000000001"}""")
+    val group = pushConversation(groupJson, listOf(PHONE, PEER), listOf(ME), ME)
+    check(group.participants == listOf(PHONE, PEER, ME) && group.cvName == "Team")
+    check(group.senderGuid == "0a1b2c3d-0000-4000-8000-000000000001" && group.isGroupChat())
+    val groupFrame = JSONObject(checkNotNull(self.copy(conversation = group,
+        message = PushChatMessage.Message(sent), verificationFailed = false).intakeFrame(listOf(ME))))
+    check(groupFrame.getString("sender") == "me" && groupFrame.getBoolean("isGroup") &&
+        groupFrame.getString("title") == "Team" && groupFrame.getString("conversation") == group.senderGuid)
+    check(groupFrame.getJSONArray("members").toList() == listOf(PEER, PHONE))
+    val unnamed = pushConversation(JSONObject("""{}"""), listOf(PHONE, PEER), listOf(ME), ME)
+    check(unnamed.cvName == null && unnamed.senderGuid != null && unnamed.participants.size == 3)
+    check(pushConversation(JSONObject("""{}"""), listOf(PHONE, PEER), listOf(ME), ME).senderGuid != unnamed.senderGuid)
+    val named = pushConversation(JSONObject("""{"group_name":"Solo"}"""), listOf(PEER), listOf(ME), ME)
+    check(named.participants == listOf(PEER, ME) && named.cvName == "Solo" && named.isGroupChat())
+    val smsGroup = pushConversation(JSONObject("""{"service":"sms"}"""), listOf(PHONE, "tel:+15550100002"), listOf(ME), ME)
+    check(smsGroup.participants.size == 3 && smsGroup.cvName == null && smsGroup.senderGuid == null)
+    fun rejectsConversation(json: String, participants: List<String>) {
+        check(runCatching { pushConversation(JSONObject(json), participants, listOf(ME), ME) }
+            .exceptionOrNull() is IllegalArgumentException)
+    }
+    rejectsConversation("{}", listOf(PHONE, ME))
+    rejectsConversation("{}", listOf(PHONE, PHONE))
+    rejectsConversation("""{"group_id":"not-a-guid"}""", listOf(PHONE, PEER))
+    rejectsConversation("""{"service":"sms","group_name":"Name"}""", listOf(PHONE, PEER))
+    rejectsConversation("""{"service":"sms","group_id":"0a1b2c3d-0000-4000-8000-000000000001"}""", listOf(PHONE, PEER))
+
     fun rejects(edit: JSONObject.() -> Unit) {
         val invalid = JSONObject(requestJson).apply(edit)
         check(runCatching { pushMessage(invalid) }.exceptionOrNull() is IllegalArgumentException)
     }
     rejects { put("kind", "react") }
+    rejects { put("kind", "read") }
+    rejects { put("kind", "typing") }
     rejects { put("service", "sms") }
     rejects { put("participants", listOf("bad@example.invalid")) }
     rejects { put("participants", emptyList<String>()) }
@@ -128,4 +224,38 @@ fun main() {
     rejects { getJSONArray("parts").getJSONObject(0).put("text", " "); getJSONArray("parts").getJSONObject(2).put("text", "") }
     rejects { getJSONArray("parts").getJSONObject(1).put("type", "attachment") }
     rejects { getJSONArray("parts").getJSONObject(0).put("text", 27) }
+
+    fun push(json: String) = JSONObject("""{"participants":["$PEER"],$json}""")
+    val heart = pushMessage(push(""""kind":"react","target":"T","part":1,"reaction":"heart","text":"Hello"""")) as PushChatMessage.React
+    check(heart.v1.toUuid == "T" && heart.v1.toPart == 1uL && heart.v1.toText == "Hello")
+    check((heart.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Heart && it.enable })
+    val removal = pushMessage(push(""""kind":"react","target":"T","reaction":"emoji","emoji":"🎉","enable":false""")) as PushChatMessage.React
+    check(removal.v1.toPart == 0uL && removal.v1.toText == "")
+    check((removal.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Emoji("🎉") && !it.enable })
+    for (kind in listOf("like", "dislike", "laugh", "emphasize", "question")) {
+        check(pushMessage(push(""""kind":"react","target":"T","reaction":"$kind"""")) is PushChatMessage.React)
+    }
+    check(pushMessage(push(""""kind":"read","target":"T"""")) == PushChatMessage.Read)
+    check(pushId(push(""""kind":"read","target":"T""""), PushChatMessage.Read) == "T")
+    val chosen = "0F8FAD5B-D9CB-469F-A165-70867728950E"
+    for (uuid in listOf(chosen, chosen.lowercase())) {
+        check(pushId(push(""""kind":"typing","typing":true,"uuid":"$uuid""""), PushChatMessage.Typing(true, null)) == chosen)
+    }
+    val replaced = pushId(push(""""kind":"typing","typing":true,"uuid":"not-a-uuid""""), PushChatMessage.Typing(true, null))
+    check(replaced != "NOT-A-UUID" && java.util.UUID.fromString(replaced).toString().uppercase() == replaced)
+    check(pushId(push(""""kind":"read","target":"T","uuid":"$chosen""""), PushChatMessage.Read) == "T")
+    val typing = pushMessage(push(""""kind":"typing","typing":false""")) as PushChatMessage.Typing
+    check(!typing.v1 && typing.v2 == null)
+    check(PushChatMessage.React(heart.v1).awaitsConfirmation() && PushChatMessage.Message(sent).awaitsConfirmation())
+    check(!PushChatMessage.Read.awaitsConfirmation() && !typing.awaitsConfirmation())
+    for (bad in listOf(
+        """"kind":"react","reaction":"heart"""", """"kind":"react","target":"T"""", """"kind":"react","target":"T","reaction":"sticker"""",
+        """"kind":"react","target":"T","reaction":"emoji"""", """"kind":"react","target":"T","reaction":"emoji","emoji":" """",
+        """"kind":"react","target":"T","reaction":"heart","emoji":"x"""", """"kind":"react","target":"T","reaction":"heart","part":-1""",
+        """"kind":"react","target":"T","reaction":"heart","enable":"no"""", """"kind":"read"""", """"kind":"typing"""",
+        """"kind":"typing","typing":"yes"""")) {
+        check(runCatching { pushMessage(push(bad)) }.exceptionOrNull() is IllegalArgumentException) { bad }
+    }
+    check(runCatching { pushMessage(JSONObject("""{"kind":"read","target":"T","participants":["nobody"]}""")) }
+        .exceptionOrNull() is IllegalArgumentException)
 }
