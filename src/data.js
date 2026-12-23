@@ -132,7 +132,7 @@ export const frame = z.looseObject({
   event: identifier.nullish(), ack: identifier.nullish(), id: identifier,
   sender: identifier, members: handles, time: z.iso.datetime(),
   title: string.nullish(), isGroup: z.boolean().nullish(), conversation: string.nullish(),
-  target: identifier.nullish()
+  target: identifier.nullish(), own: identifier.nullish()
 })
 
 export const effects = new Map(Object.entries({
@@ -294,7 +294,7 @@ export function openDatabase(mode) {
       message TEXT, part INTEGER, name TEXT, mime TEXT, uti TEXT, size INTEGER, source TEXT,
       PRIMARY KEY (message, part)
     );
-    CREATE TABLE IF NOT EXISTS live_groups (chat TEXT PRIMARY KEY, group_id TEXT, seen TEXT);
+    CREATE TABLE IF NOT EXISTS routes (chat TEXT PRIMARY KEY, group_id TEXT, own TEXT, seen TEXT);
     CREATE TABLE IF NOT EXISTS contacts (handle TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, action TEXT, expires INTEGER, state TEXT, result TEXT

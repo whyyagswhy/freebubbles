@@ -19,7 +19,7 @@ async function* requestLines() {
 }
 const message = {
   event: 'message', id: 'first', sender: 'mailto:friend@example.invalid',
-  members: ['mailto:friend@example.invalid'], service: 'imessage', isGroup: false,
+  members: ['mailto:friend@example.invalid'], service: 'imessage', isGroup: false, own: handles[0],
   parts: [{ type: 'text', idx: 0, text: 'Test 100%' }], time: '2026-01-01T00:00:00Z'
 }
 const { FAKE_EVENTS, FAKE_JOURNAL, FAKE_REQUESTS } = process.env

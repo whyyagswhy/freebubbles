@@ -24,6 +24,7 @@ internal fun CloudChat.historyChat(handles: List<String>): Map<String, Any?>? {
     if (members.isEmpty()) return null
     val id = if (group) "group:${groupId.ifBlank { chatIdentifier }.lowercase()}" else members.single()
     return mapOf("id" to id, "members" to members, "title" to displayName, "service" to service(serviceName),
+        "group_id" to groupId.takeIf { group && groupIdShape.matches(it.lowercase()) }, "own" to address(lastAddressedHandle),
         "keys" to listOf(chatIdentifier, guid, groupId, originalGroupId).filter { it.isNotBlank() }.distinct())
 }
 

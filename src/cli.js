@@ -64,11 +64,14 @@ async function question(provider, { action }) {
   const who = name === members ? name : `${name} (${members})`
   const label = reaction === 'emoji' ? emoji : reaction
   const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => JSON.stringify(file.name))].join(' and ')
-  return printable({
-    tapback: remove ? `Remove ${label} from ${quoted} in the chat with ${who}?` : `React with ${label} to ${quoted} in the chat with ${who}?`,
-    read: `Mark the chat with ${who} as read?`,
-    typing: stop ? `Stop showing ${who} that a reply is being typed?` : `Show ${who} that a reply is being typed?`
-  }[kind] ?? `Send ${what} to ${who}${service === 'sms' ? ' by SMS' : ''}${quoted ? `, as a reply to ${quoted}` : ''}?`).replace(/[\r\n\t]+/g, ' ')
+  const sender = provider.unusualSender?.(action)
+  const from = sender ? `, from ${bare(sender)}` : ''
+  const ask = {
+    tapback: remove ? `Remove ${label} from ${quoted} in the chat with ${who}` : `React with ${label} to ${quoted} in the chat with ${who}`,
+    read: `Mark the chat with ${who} as read`,
+    typing: stop ? `Stop showing ${who} that a reply is being typed` : `Show ${who} that a reply is being typed`
+  }[kind] ?? `Send ${what} to ${who}${service === 'sms' ? ' by SMS' : ''}${quoted ? `, as a reply to ${quoted}` : ''}`
+  return printable(`${ask}${from}?`).replace(/[\r\n\t]+/g, ' ')
 }
 
 async function main() {

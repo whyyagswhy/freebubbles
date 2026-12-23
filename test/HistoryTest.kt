@@ -13,6 +13,10 @@ fun main() {
     val chat = checkNotNull(group.historyChat(listOf(me)))
     check(chat["id"] == "group:team")
     check((chat["members"] as List<*>).size == 2)
+    check(chat["own"] == me && chat["group_id"] == null)
+    val exact = "0A1B2C3D-0000-4000-8000-000000000009"
+    val numbered = group.copy(groupId = exact, lastAddressedHandle = "+15550100009").historyChat(listOf(me))!!
+    check(numbered["id"] == "group:${exact.lowercase()}" && numbered["group_id"] == exact && numbered["own"] == "tel:+15550100009")
     check(ConversationData(listOf(me, peer, "other"), null, "group", null).isGroupChat())
     check(ConversationData(listOf(me, peer), "Title", "group", null).isGroupChat())
     check(!ConversationData(listOf(me, peer), null, "direct", null).isGroupChat())
