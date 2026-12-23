@@ -14,7 +14,7 @@ class Freebubbles < Formula
   end
 
   test do
-    assert_match "freebubbles [", shell_output("#{bin}/freebubbles --help")
+    assert_match "freebubbles COMMAND", shell_output("#{bin}/freebubbles --help")
     assert_match version.to_s, shell_output("#{bin}/freebubbles --version")
     assert_path_exists libexec/"engine/daemon.jar"
     assert_path_exists libexec/"src/mac-hardware.mjs"
