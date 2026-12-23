@@ -11,7 +11,7 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
     val participants = conversation?.participants.orEmpty()
     val peers = (participants + sender).distinct().filterNot { it in handles }.sorted()
     val members = peers.ifEmpty { listOf(participants.firstOrNull() ?: sender) }
-    val time = Instant.ofEpochMilli((sentTimestamp / 1_000_000uL).toLong())
+    val time = Instant.ofEpochMilli(sentTimestamp.toLong())
     val envelope = mapOf(
         "id" to id, "members" to members, "sender" to if (sender in handles) "me" else sender,
         "time" to time.toString(), "title" to conversation?.cvName,
@@ -278,7 +278,7 @@ internal fun pushId(request: JSONObject, message: PushChatMessage): String =
 internal fun pushConversation(request: JSONObject, participants: List<String>, handles: List<String>, sender: String): ConversationData {
     val name = request.stringOrNull("group_name")?.trim()?.takeIf { it.isNotEmpty() }
     val id = request.stringOrNull("group_id")
-    require(id == null || groupId.matches(id))
+    require(id == null || groupId.matches(id.lowercase()))
     if (participants.size == 1 && name == null && id == null) return ConversationData(participants, null, null, null)
     require(participants.distinct().size == participants.size && participants.none { it in handles })
     if (request.service() == "sms") {

@@ -14,6 +14,7 @@ import { act, sendNow } from '../src/send.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
+const me = 'mailto:me@example.invalid'
 const frame = id => ({ event: 'message', id, sender: friend, members: [friend], service: 'imessage',
   parts: [{ type: 'text', idx: 0, text: id }], time: new Date().toISOString() })
 const lines = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean) : []
@@ -438,4 +439,71 @@ test('the receiver reads contacts again when earlier ones have no country code',
   await provider.connect()
   await provider.repairContacts()
   assert.equal(requests().filter(({ method }) => method === 'contacts-sync').length, 1)
+})
+
+const guid = '0A1B2C3D-0000-4000-8000-000000000009'
+const team = `group:${guid.toLowerCase()}`
+const [ann, bo, cy, di] = [1, 2, 3, 4].map(n => `tel:+1555010000${n}`)
+const minutesAgo = n => new Date(Date.now() - n * 60000).toISOString()
+const inTeam = (id, minutes, members, data = {}) => ({ ...frame(id), sender: ann, members, isGroup: true, conversation: guid,
+  title: 'Team', time: minutesAgo(minutes), ack: `ack-${id}`, ...data })
+const inCloud = (id, minutes, data = {}) => ({ kind: 'message', id, chat: 'team-key', sender: ann, time: minutesAgo(minutes), text: id, ...data })
+
+function cloud(home, members, messages) {
+  process.env.FAKE_ICLOUD = join(home, 'icloud.json')
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: team, keys: ['team-key'], members, title: 'Team' }], messages }))
+}
+
+test('a group send goes to the people of the newest live message, and stops when only iCloud says who they are', { timeout: 40000 }, async t => {
+  const home = box(t)
+  cloud(home, [ann, bo, cy], [inCloud('both', 50)])
+  const provider = open(t)
+  await provider.connect()
+  const context = () => ({ provider, people: new People(provider.db, provider.handles), level: () => 'send' })
+  const members = () => provider.chat(team).members
+  const refused = async () => {
+    for (const [command, args] of [['send', { to: team, text: `refused ${pushes().length}` }], ['react', { chat: team, message: 'both', reaction: 'laugh' }], ['typing', { chat: team }]]) {
+      await assert.rejects(act(context(), command, args), { code: 'members_unknown' }, command)
+    }
+  }
+  await provider.syncHistory()
+  await refused()
+
+  provider.record(inTeam('both', 50, [ann, bo, cy, di]))
+  assert.deepEqual(members(), [ann, bo, cy, di])
+  provider.record(inTeam('older', 60, [ann, bo]))
+  assert.deepEqual(members(), [ann, bo, cy, di], 'an older message changes nothing')
+  assert.equal((await act(context(), 'react', { chat: team, message: 'both', reaction: 'love' })).state, 'sent')
+  await act(context(), 'typing', { chat: team })
+  assert.equal((await act(context(), 'send', { to: team, text: 'hi' })).state, 'sent')
+  for (const push of pushes()) assert.deepEqual([push.participants, push.group_id, push.group_name], [[ann, bo, cy, di], guid, 'Team'])
+
+  await provider.syncHistory()
+  assert.deepEqual(members(), [ann, bo, cy, di], 'an import that brings nothing new changes nothing')
+  assert.equal((await act(context(), 'send', { to: team, text: 'again' })).state, 'sent')
+  cloud(home, [ann, bo, cy], [inCloud('missed', 1, { time: new Date(Date.now() + 1000).toISOString() })])
+  await provider.syncHistory()
+  await refused()
+
+  provider.record(inTeam('left', -1, [ann, bo, cy, di], { event: 'change_participants', parts: undefined, participants: [ann, cy, di, me], group_version: 2 }))
+  assert.deepEqual(members(), [ann, cy, di])
+  assert.equal((await act(context(), 'send', { to: team, text: 'three' })).state, 'sent')
+  assert.deepEqual(pushes().at(-1).participants, [ann, cy, di])
+})
+
+test('dates that an earlier version stored in 1970 are repaired, and an import brings the exact time', { timeout: 20000 }, async t => {
+  const home = box(t)
+  const provider = open(t)
+  append(provider.db, { chats: [{ id: friend, title: friend, members: [friend] }], messages: [
+    { id: 'wrong', chat: friend, sender: friend, time: '1970-01-01T00:29:57.889Z', text: 'late', content: {} },
+    { id: 'right', chat: friend, sender: friend, time: '2026-12-20T10:00:00.5Z', text: 'early', content: {} }] })
+  cloud(home, [ann, bo], [{ kind: 'message', id: 'wrong', chat: friend, direct: friend, sender: friend, time: '2026-12-21T21:41:07.250Z', text: 'late' }])
+  provider.db.exec("UPDATE messages SET read='1970-01-01T00:29:57.890Z' WHERE id='wrong'")
+  await provider.connect()
+  const times = () => ({ ...provider.db.prepare("SELECT time, read FROM messages WHERE id='wrong'").get() })
+  assert.deepEqual(times(), { time: '2026-12-21T21:36:40Z', read: '2026-12-21T21:53:20Z' })
+  assert.equal(provider.db.prepare("SELECT time FROM messages WHERE id='right'").get().time, '2026-12-20T10:00:00.5Z')
+  assert.equal(new People(provider.db).last(friend), times().time)
+  await provider.syncHistory()
+  assert.equal(times().time, '2026-12-21T21:41:07.250Z')
 })

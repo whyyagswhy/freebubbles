@@ -8,10 +8,10 @@ private const val PHONE = "tel:+15550100001"
 fun main() {
     val conversation = ConversationData(listOf(PHONE, ME, PEER, PHONE), "Team", "GROUP", null)
     val receipt = MessageInst("TARGET", PEER, conversation, PushChatMessage.Delivered,
-        1_234_567_890uL, null, false, false, null)
+        1_797_889_000_123uL, null, false, false, null)
     val envelope = JSONObject("""
         {"id":"TARGET","sender":"$PEER","members":["$PEER","$PHONE"],"title":"Team",
-         "isGroup":true,"conversation":"GROUP","time":"1970-01-01T00:00:01.234Z"}
+         "isGroup":true,"conversation":"GROUP","time":"2026-12-21T21:36:40.123Z"}
     """.trimIndent())
     fun assertFrame(message: PushChatMessage, expected: String) {
         val payload = JSONObject(expected)
@@ -188,6 +188,8 @@ fun main() {
     val group = pushConversation(groupJson, listOf(PHONE, PEER), listOf(ME), ME)
     check(group.participants == listOf(PHONE, PEER, ME) && group.cvName == "Team")
     check(group.senderGuid == "0a1b2c3d-0000-4000-8000-000000000001" && group.isGroupChat())
+    val exact = "0A1B2C3D-0000-4000-8000-000000000001"
+    check(pushConversation(JSONObject(mapOf("group_id" to exact)), listOf(PHONE, PEER), listOf(ME), ME).senderGuid == exact)
     val groupFrame = JSONObject(checkNotNull(self.copy(conversation = group,
         message = PushChatMessage.Message(sent), verificationFailed = false).intakeFrame(listOf(ME))))
     check(groupFrame.getString("sender") == "me" && groupFrame.getBoolean("isGroup") &&

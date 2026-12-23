@@ -155,7 +155,7 @@ test('an existing iMessage group keeps its ID and name, and an unnamed one sends
   assert.equal(plain.result.chat, 'group:0a1b2c3d-0000-4000-8000-000000000002')
   assert.deepEqual(pushes(), [
     { method: 'push', kind: 'message', participants: [friend, neighbor].toSorted(), sender: me, parts: [text('To the team')],
-      group_name: 'Team', group_id: gid },
+      group_name: 'Team', group_id: gid.toUpperCase() },
     { method: 'push', kind: 'message', participants: [friend, neighbor, guest].toSorted(), sender: me, parts: [text('To everyone')],
       group_id: '0a1b2c3d-0000-4000-8000-000000000002' }
   ])

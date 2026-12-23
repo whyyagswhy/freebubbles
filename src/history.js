@@ -113,6 +113,10 @@ function publish(db, since) {
     UPDATE temp.history SET chat=resolved`)
   if (since) db.prepare('DELETE FROM temp.history WHERE julianday(time) < julianday(?)').run(since)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
+  // A message or change that never arrived live may have come with other people than the ones we know.
+  db.exec(`DELETE FROM live_groups AS g WHERE EXISTS (SELECT 1 FROM temp.history h WHERE h.chat=g.chat AND h.time > g.seen
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)
+    AND (h.event='change_participants' OR (SELECT i.members FROM import_chats i WHERE i.id=g.chat) IS NOT (SELECT c.members FROM chats c WHERE c.id=g.chat)))`)
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
   let imported_chats = 0
   const chats = [
@@ -134,6 +138,8 @@ function publish(db, since) {
     SELECT id, chat, sender, time, text, reply_to, ${files}, reaction, service,
       iif(kind='reaction', json_object('part', json_extract(data,'$.part'), 'imported', json('true')), NULL) FROM temp.history h
     WHERE kind IN ('message','reaction') ORDER BY time, id`).run().changes
+  db.exec(`UPDATE messages AS m SET time=h.time FROM temp.history h
+    WHERE h.id=m.id AND m.time LIKE '%:%:__Z' AND unixepoch(m.time)%1000=0 AND abs(unixepoch(h.time)-unixepoch(m.time)) <= 1000`)
   const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
