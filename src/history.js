@@ -129,17 +129,17 @@ function routeFromCloud(db, missed) {
     if (members !== known) rename.run(members, title || (shown === names(known) ? names(members) : shown), chat)
   }
   // Without a list of members from iCloud, a new message from someone else still shows that the list here is out of date.
+  // So does one that only a proof put here, whatever iCloud's list says.
   const stranger = db.prepare(`UPDATE routes SET group_id=NULL WHERE chat=? AND EXISTS (SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat
-    WHERE m.chat=routes.chat AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members)))`)
+    WHERE m.chat=routes.chat AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members))
+      AND (? OR m.id IN (SELECT id FROM import_loose)))`)
   for (const { chat, changed } of missed) {
     const row = cloud.get(chat)
-    if (!row) {
-      stranger.run(chat)
-      continue
+    if (row && row.members !== row.known) {
+      if (changed) use(row)
+      else db.prepare('UPDATE routes SET group_id=NULL WHERE chat=?').run(chat)
     }
-    if (row.members === row.known) continue
-    if (changed) use(row)
-    else db.prepare('UPDATE routes SET group_id=NULL WHERE chat=?').run(chat)
+    stranger.run(chat, row ? 0 : 1)
   }
   db.exec(`INSERT INTO routes SELECT id, group_id, own, NULL FROM import_chats WHERE true ON CONFLICT(chat) DO UPDATE SET
     own=iif(seen IS NULL, coalesce(excluded.own, own), iif(excluded.group_id < group_id, NULL, own)),
@@ -154,7 +154,7 @@ function publish(db, since) {
   db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
-    CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, coalesce(p.chat, i.direct) resolved FROM import_items i
+    CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat IN (SELECT key FROM import_keys) exact, coalesce(p.chat, i.direct) resolved FROM import_items i
       JOIN places p ON p.key=i.chat;
     ALTER TABLE temp.history ADD COLUMN loose INTEGER;
     UPDATE temp.history SET loose=resolved IS NULL, chat=coalesce(resolved, 'history:' || key)`)
@@ -170,7 +170,8 @@ function publish(db, since) {
   const chats = [
     ...db.prepare('SELECT id, title, members FROM import_chats ORDER BY rowid').all(),
     ...db.prepare(`SELECT DISTINCT chat id, NULL title, iif(chat GLOB 'history:*', '[]', json_array(chat)) members FROM temp.history
-      WHERE chat NOT IN (SELECT id FROM import_chats UNION SELECT id FROM chats) ORDER BY chat`).all()
+      WHERE chat NOT IN (SELECT id FROM import_chats UNION SELECT id FROM chats)
+        AND (chat NOT GLOB 'history:*' OR id IN (SELECT id FROM temp.fresh)) ORDER BY chat`).all()
   ]
   for (const { id, title, members } of chats) {
     const list = JSON.parse(members)
@@ -197,7 +198,7 @@ function publish(db, since) {
   // What came before the chat record is compared with its list of members later.
   db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
     CREATE TEMP TABLE newer AS SELECT f.id, r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
-      UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
+      UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') AND f.id IN (SELECT id FROM temp.history WHERE exact) FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
         JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
     DELETE FROM import_unchecked;
     INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)

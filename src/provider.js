@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
-import { countUnplaced, isUnplaced, liveHome, looseItem, maybeFrom, settleLoose, writersOf } from './unplaced.js'
+import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -122,6 +122,7 @@ export class Archive {
     const newer = this.db.prepare(`SELECT count(*) unread FROM messages WHERE chat=? AND ${unreadRow}
       AND (${messageTime}, seq) > (?,?)`)
     return chat => {
+      if (isUnplaced(chat)) return 0
       const seen = lastSeen.get(chat)
       return newer.get(chat, seen?.instant ?? '', seen?.seq ?? 0).unread
     }
@@ -204,7 +205,7 @@ export class Archive {
     const { content, ...fields } = row
     const active = new Map()
     for (const reaction of this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
-      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL ORDER BY seq`).iterate(chat, target)) {
+      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL ORDER BY unixepoch(time,'subsec'), seq`).iterate(chat, target)) {
       const part = reaction.part ?? 0
       const key = JSON.stringify([reaction.sender, part])
       active.delete(key)
@@ -469,10 +470,18 @@ function saveChat(db, { group_id, own, ...chat }, { time, echo }) {
 }
 
 // Whether the joins and leaves after `since` contradict this list of people. The owner counts as `me`.
+// Loose ones may be from another group, so they can add a contradiction but not take one away.
 function disputed(db, chat, members, since, own) {
+  const events = db.prepare(`SELECT e.kind, e.sender, e.data, iif(e.chat=$chat AND l.live, NULL, l.key) key
+    FROM events e LEFT JOIN import_loose l ON l.id=e.id
+    WHERE e.kind IN ('change_participants','group_action') AND e.time > $since AND (e.chat=$chat OR (l.key IS NOT NULL AND l.key IN (${maybeKeys})))
+    ORDER BY e.time, e.seq`).all({ $chat: chat, $since: since ?? '' })
+  return [null, ...new Set(events.map(({ key }) => key).filter(Boolean))]
+    .some(key => contradicts(events.filter(event => event.key === null || event.key === key), members, own))
+}
+
+function contradicts(events, members, own) {
   const present = new Map()
-  const events = db.prepare(`SELECT kind, sender, data FROM events WHERE (chat=$chat OR chat IN (${maybeFrom}))
-    AND kind IN ('change_participants','group_action') AND time > $since ORDER BY time, seq`).all({ $chat: chat, $since: since ?? '' })
   for (const { kind, sender, data } of events) {
     const { added = [], removed = [], code, handle } = JSON.parse(data) ?? {}
     if (kind === 'group_action') {
@@ -516,11 +525,15 @@ function storeAttachments(db, message, parts) {
   }
 }
 
-function insertMessage(db, { id, sender, time, echo }, chat, body) {
+function openChat(db, chat, { time, echo }) {
   saveChat(db, chat, { time, echo })
-  append(db, { chats: [], messages: [{ id, chat: chat.id, sender, time, ...body }] })
   const put = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
   for (const member of chat.members) put.run(member, member)
+}
+
+function insertMessage(db, { id, sender, time, echo }, chat, body) {
+  openChat(db, chat, { time, echo })
+  append(db, { chats: [], messages: [{ id, chat: chat.id, sender, time, ...body }] })
   if (sender === 'me') settleSend(db, id, { chat: chat.id, ...(body.service === 'sms' && { sms: 'pending' }) })
 }
 
@@ -540,7 +553,14 @@ function recordConfirm(db, { uuid, ok }) {
     text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
     files: files?.map(({ name, size }, part) => ({ name, mime: typeOf(name).mime, size, part }))
   })
+  const loose = looseItem(db, uuid)
+  if (loose && !loose.live) moveLoose(db, uuid, loose.key, id)
   return true
+}
+
+function moveLoose(db, id, key, chat) {
+  db.prepare('UPDATE messages SET chat=? WHERE id=?').run(chat, id)
+  settleLoose(db, id, key, chat, true)
 }
 
 // The iPhone passes on the SMS it receives, so the engine names the owner as sender. Who wrote it is in `from_handle`,
@@ -880,9 +900,8 @@ export class OpenBubbles extends Reviewed {
   }
 
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
-  // An edit can come before its message.
-  takeImported(id, edited) {
-    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND (${edited ? 'TRUE' : `NOT (${this.arrived})`}) RETURNING chat, read, delivered`).get(id)
+  takeImported(id) {
+    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived}) RETURNING chat, read, delivered`).get(id)
   }
 
   replaceImported(id, { read, delivered }) {
@@ -900,12 +919,13 @@ export class OpenBubbles extends Reviewed {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const loose = known && looseItem(this.db, id)
-      const imported = known && table === 'messages' && this.takeImported(id, loose && !loose.live)
-      const replaced = loose && table === 'events' && this.db.prepare('DELETE FROM events WHERE id=?').run(id)
-      if (known && !imported && !replaced) return false
+      const waiting = loose && !loose.live
+      const imported = known && table === 'messages' && this.takeImported(id)
+      if (known && !imported && !waiting) return false
       const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
-      const home = !imported ? found.id : loose ? liveHome(imported.chat, found.id) : imported.chat
-      const chat = home !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
+      if (waiting && !imported && (table === 'messages' || isHash(found.id))) return this.settleWaiting(event, table, apply, loose, found)
+      if (waiting && !imported) this.db.prepare('DELETE FROM events WHERE id=?').run(id)
+      const chat = imported && !loose && imported.chat !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
       const result = apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
@@ -913,6 +933,18 @@ export class OpenBubbles extends Reviewed {
       if (loose) settleLoose(this.db, id, loose.key, chat.id, Boolean(imported))
       return true
     })
+  }
+
+  // An edit that came before its message stays, and the message only goes to its chat.
+  // A join or leave without a group ID stays where it is, because it still says something about that group.
+  settleWaiting(event, table, apply, { key }, chat) {
+    if (table === 'events') {
+      apply(this.db, event, chat, this.handles ?? [])
+      return true
+    }
+    openChat(this.db, chat, event)
+    moveLoose(this.db, event.id, key, chat.id)
+    return true
   }
 
   async checked() {

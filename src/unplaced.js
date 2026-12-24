@@ -7,23 +7,19 @@ export const isUnplaced = chat => Boolean(chat?.startsWith('history:'))
 // A group without an ID is stored under a hash of its members until iCloud names it, so it proves nothing.
 const named = column => `${column} GLOB 'group:*' AND length(${column})<>70`
 const isNamed = chat => chat.startsWith('group:') && chat.length !== 70
-const live = row => `(${row}.content IS NOT NULL AND json_extract(${row}.content,'$.imported') IS NULL)`
 
 export const currentChat = key => `coalesce((SELECT chat FROM import_keys WHERE key=${key}),
   (SELECT min(chat) FROM import_keys WHERE lower(key)=lower(${key}) HAVING count(DISTINCT chat)=1))`
 
-// Only live events say what was there before.
-const liveEvent = "(json_type(e.data,'$.members') IS NOT NULL OR json_type(e.data,'$.previous') IS NOT NULL)"
-
-// Takes the loose items of temp.history, which has the columns id, key, chat, kind and loose. A live copy says itself where it belongs.
+// Takes the loose items of temp.history, which has the columns id, key, chat, kind and loose.
+// What came live, or was in a chat before iCloud stopped naming its key, stays there and shows where the key belongs.
 export function noteLoose(db) {
-  db.exec(`CREATE TEMP TABLE copies AS SELECT h.id, h.key, m.chat FROM temp.history h JOIN messages m ON m.id=h.id
-      WHERE h.loose AND ${live('m')} AND m.id NOT IN (SELECT id FROM import_loose WHERE live IS NULL)
-      UNION SELECT h.id, h.key, e.chat FROM temp.history h JOIN events e ON e.id=h.id WHERE h.loose AND h.kind='event' AND ${liveEvent};
+  db.exec(`CREATE TEMP TABLE copies AS SELECT h.id, h.key, m.chat FROM temp.history h JOIN messages m ON m.id=h.id WHERE h.loose
+      UNION SELECT h.id, h.key, e.chat FROM temp.history h JOIN events e ON e.id=h.id WHERE h.loose;
+    DELETE FROM copies WHERE id IN (SELECT id FROM import_loose WHERE live IS NULL);
     INSERT OR IGNORE INTO import_links SELECT key, chat FROM copies WHERE ${named('chat')};
     INSERT INTO import_loose SELECT h.id, h.key, iif(h.id IN (SELECT id FROM copies), 1, NULL) FROM temp.history h
       WHERE h.loose AND h.id NOT IN (SELECT id FROM copies WHERE ${named('chat')})
-        AND (h.kind<>'event' OR h.id IN (SELECT id FROM import_loose) OR NOT EXISTS (SELECT 1 FROM events WHERE id=h.id))
       ON CONFLICT(id) DO UPDATE SET key=excluded.key;
     DROP TABLE copies`)
 }
@@ -46,7 +42,7 @@ function move(db) {
 }
 
 // First come items that iCloud names a chat for by now. They are loose no longer, so they can prove where others belong.
-// A live message leaves its chat only for a group that iCloud names, or from a hash of members.
+// A live copy leaves its chat only for one that iCloud names.
 export function placeHistory(db) {
   if (!db.prepare('SELECT 1 FROM import_loose LIMIT 1').get()) return
   db.exec(`CREATE TEMP TABLE settled (id TEXT PRIMARY KEY, chat TEXT);
@@ -68,8 +64,8 @@ export function placeHistory(db) {
       FROM (SELECT DISTINCT key FROM import_loose) l;
     INSERT OR IGNORE INTO chats SELECT chat, '', '[]' FROM homes WHERE chat ${unplaced};
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN messages m ON m.id=l.id
-      WHERE m.chat<>h.chat AND (l.live IS NULL OR (h.chat NOT ${unplaced} AND m.chat GLOB 'group:*' AND length(m.chat)=70))
-      UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat;
+      WHERE m.chat<>h.chat AND l.live IS NULL
+      UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat AND l.live IS NULL;
     DROP TABLE proofs; DROP TABLE homes`)
   move(db)
   db.exec(`UPDATE chats SET title=coalesce((SELECT json_extract(data,'$.name') FROM events
@@ -78,18 +74,23 @@ export function placeHistory(db) {
 
 export const looseItem = (db, id) => db.prepare('SELECT key, live FROM import_loose WHERE id=?').get(id)
 
-// The live copy replaces an imported one. If its group has no ID yet, the key still leads the message there later.
+// A live copy settles where the item belongs. If its group has no ID yet, the key still leads the message there later.
 export function settleLoose(db, id, key, chat, message) {
+  pruneHistory(db, 'history:' + key)
   if (isNamed(chat)) db.prepare('INSERT OR IGNORE INTO import_links VALUES (?,?)').run(key, chat)
   if (isNamed(chat) || !message) db.prepare('DELETE FROM import_loose WHERE id=?').run(id)
   else db.prepare('UPDATE import_loose SET live=1 WHERE id=?').run(id)
 }
 
-const isHash = chat => chat.startsWith('group:') && !isNamed(chat)
-export const liveHome = (imported, found) => isHash(found) && !isUnplaced(imported) ? imported : found
+export const isHash = chat => chat.startsWith('group:') && !isNamed(chat)
 
-// The history chats that may be from this group, but may also be from another one.
-export const maybeFrom = `SELECT 'history:' || key FROM import_links WHERE chat=$chat UNION SELECT 'history:' || substr($chat,7)`
+const pruneHistory = (db, chat) => db.prepare(`DELETE FROM chats WHERE id=? AND id ${unplaced}
+  AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=chats.id) AND NOT EXISTS (SELECT 1 FROM events WHERE chat=chats.id)`).run(chat)
+
+// The keys whose loose items may be from this group, but may also be from another one.
+export const maybeKeys = `SELECT key FROM import_links WHERE chat=$chat UNION SELECT substr($chat,7)
+  UNION SELECT l.key FROM import_loose l JOIN messages m ON m.id=l.id WHERE m.chat=$chat
+  UNION SELECT l.key FROM import_loose l JOIN events o ON o.id=l.id WHERE o.chat=$chat`
 
 export function countUnplaced(db) {
   const { chats, items } = db.prepare(`SELECT (SELECT count(*) FROM chats WHERE id ${unplaced}) chats,
