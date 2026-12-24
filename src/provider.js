@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
-import { countUnplaced, isUnplaced, liveHome, looseKey, settleLoose, writersOf } from './unplaced.js'
+import { countUnplaced, isUnplaced, liveHome, looseItem, maybeFrom, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -471,8 +471,8 @@ function saveChat(db, { group_id, own, ...chat }, { time, echo }) {
 // Whether the joins and leaves after `since` contradict this list of people. The owner counts as `me`.
 function disputed(db, chat, members, since, own) {
   const present = new Map()
-  const events = db.prepare(`SELECT kind, sender, data FROM events WHERE chat=? AND kind IN ('change_participants','group_action')
-    AND time > ? ORDER BY time, seq`).all(chat, since ?? '')
+  const events = db.prepare(`SELECT kind, sender, data FROM events WHERE (chat=$chat OR chat IN (${maybeFrom}))
+    AND kind IN ('change_participants','group_action') AND time > $since ORDER BY time, seq`).all({ $chat: chat, $since: since ?? '' })
   for (const { kind, sender, data } of events) {
     const { added = [], removed = [], code, handle } = JSON.parse(data) ?? {}
     if (kind === 'group_action') {
@@ -862,8 +862,9 @@ export class OpenBubbles extends Reviewed {
   }
 
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
-  takeImported(id) {
-    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived}) RETURNING chat, read, delivered`).get(id)
+  // An edit can come before its message.
+  takeImported(id, edited) {
+    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND (${edited ? 'TRUE' : `NOT (${this.arrived})`}) RETURNING chat, read, delivered`).get(id)
   }
 
   replaceImported(id, { read, delivered }) {
@@ -880,8 +881,8 @@ export class OpenBubbles extends Reviewed {
     return transaction(this.db, () => {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
-      const imported = known && table === 'messages' && this.takeImported(id)
-      const loose = known && looseKey(this.db, id)
+      const loose = known && looseItem(this.db, id)
+      const imported = known && table === 'messages' && this.takeImported(id, loose && !loose.live)
       const replaced = loose && table === 'events' && this.db.prepare('DELETE FROM events WHERE id=?').run(id)
       if (known && !imported && !replaced) return false
       const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
@@ -891,7 +892,7 @@ export class OpenBubbles extends Reviewed {
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
       if (imported) this.replaceImported(id, imported)
-      if (loose) settleLoose(this.db, id, loose, chat.id, Boolean(imported))
+      if (loose) settleLoose(this.db, id, loose.key, chat.id, Boolean(imported))
       return true
     })
   }

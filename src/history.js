@@ -45,9 +45,7 @@ function prepareStore(db) {
   missing('attachments', 'path', 'state')
   // Up to version 0.6 the current and the earlier IDs of a chat were not told apart.
   const mixed = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_unchecked'").get()
-  if (mixed) db.exec(`CREATE TABLE import_unchecked (id TEXT PRIMARY KEY);
-    INSERT OR IGNORE INTO import_links SELECT lower(key), chat FROM import_keys WHERE chat GLOB 'group:*';
-    DELETE FROM import_keys`)
+  if (mixed) db.exec('CREATE TABLE import_unchecked (id TEXT PRIMARY KEY); DELETE FROM import_keys')
   if (missing('import_chats', 'group_id', 'own').length || mixed) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
@@ -232,7 +230,7 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
-  const chat = db.prepare(`INSERT INTO import_chats (id,title,members,group_id,own) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+  const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
