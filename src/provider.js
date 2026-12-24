@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
-import { countUnplaced, isUnplaced, linkMessage, writersOf } from './unplaced.js'
+import { countUnplaced, isUnplaced, liveHome, looseKey, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
 
 function decode(row) {
@@ -881,15 +881,17 @@ export class OpenBubbles extends Reviewed {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const imported = known && table === 'messages' && this.takeImported(id)
-      if (known && !imported) return false
+      const loose = known && looseKey(this.db, id)
+      const replaced = loose && table === 'events' && this.db.prepare('DELETE FROM events WHERE id=?').run(id)
+      if (known && !imported && !replaced) return false
       const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
-      const unplaced = imported && isUnplaced(imported.chat)
-      const chat = imported && !unplaced && imported.chat !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
+      const home = !imported ? found.id : loose ? liveHome(imported.chat, found.id) : imported.chat
+      const chat = home !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
       const result = apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
       if (imported) this.replaceImported(id, imported)
-      if (unplaced) linkMessage(this.db, imported.chat, chat.id)
+      if (loose) settleLoose(this.db, id, loose, chat.id, Boolean(imported))
       return true
     })
   }
@@ -1000,7 +1002,7 @@ export class OpenBubbles extends Reviewed {
     const destination = kind === 'direct' ? { members: [handleOf(address)] }
       : kind === 'groupsend' ? { members: members.map(handleOf).toSorted(), ...(title && { title }) }
       : this.chat(chat)
-    check(!destination.id || !isUnplaced(destination.id), 'history_only',
+    check(!isUnplaced(destination.id), 'history_only',
       'Nothing was sent. This chat only holds old messages. iCloud does not say which group they are from, so nobody knows who would get it. Use the current chat with these people instead.')
     const peers = destination.members
     const group = isGroup(kind, destination)

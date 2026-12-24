@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
 import { check, handles, memberGroup, retryBusy, transaction } from './data.js'
-import { linkCopies, placeHistory, placeOf, prepareLinks, unplacedChat } from './unplaced.js'
+import { currentChat, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
 const part = z.int().nonnegative()
@@ -33,7 +33,8 @@ const cloudFile = z.object({
 function prepareStore(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS import_state (phase TEXT PRIMARY KEY, token TEXT, done INTEGER, stalled INTEGER);
     CREATE TABLE IF NOT EXISTS import_chats (id TEXT PRIMARY KEY, title TEXT, members TEXT, group_id TEXT, own TEXT);
-    CREATE TABLE IF NOT EXISTS import_keys (key TEXT PRIMARY KEY, chat TEXT, old INTEGER);
+    CREATE TABLE IF NOT EXISTS import_keys (key TEXT PRIMARY KEY, chat TEXT);
+    CREATE INDEX IF NOT EXISTS import_keys_lower ON import_keys(lower(key));
     CREATE TABLE IF NOT EXISTS import_items (id TEXT PRIMARY KEY, chat TEXT, direct TEXT, kind TEXT, sender TEXT,
       time TEXT, service TEXT, text TEXT, reply_to TEXT, reaction TEXT, files TEXT, event TEXT, target TEXT, data TEXT);
     CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER)`)
@@ -42,9 +43,12 @@ function prepareStore(db) {
     return names.filter(name => !columns.includes(name)).map(name => db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`))
   }
   missing('attachments', 'path', 'state')
-  const added = [...missing('import_chats', 'group_id', 'own'), ...missing('import_keys', 'old')]
-  if (added.length) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
-  prepareLinks(db)
+  // Up to version 0.6 the current and the earlier IDs of a chat were not told apart.
+  const mixed = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_unchecked'").get()
+  if (mixed) db.exec(`CREATE TABLE import_unchecked (id TEXT PRIMARY KEY);
+    INSERT OR IGNORE INTO import_links SELECT lower(key), chat FROM import_keys WHERE chat GLOB 'group:*';
+    DELETE FROM import_keys`)
+  if (missing('import_chats', 'group_id', 'own').length || mixed) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
 const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
@@ -126,9 +130,15 @@ function routeFromCloud(db, missed) {
     const names = list => JSON.parse(list).join(', ')
     if (members !== known) rename.run(members, title || (shown === names(known) ? names(members) : shown), chat)
   }
+  // Without a list of members from iCloud, a new message from someone else still shows that the list here is out of date.
+  const stranger = db.prepare(`UPDATE routes SET group_id=NULL WHERE chat=? AND EXISTS (SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat
+    WHERE m.chat=routes.chat AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members)))`)
   for (const { chat, changed } of missed) {
     const row = cloud.get(chat)
-    if (!row) continue
+    if (!row) {
+      stranger.run(chat)
+      continue
+    }
     if (row.members === row.known) continue
     if (changed) use(row)
     else db.prepare('UPDATE routes SET group_id=NULL WHERE chat=?').run(chat)
@@ -145,17 +155,17 @@ function routeFromCloud(db, missed) {
 function publish(db, since) {
   db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
-    INSERT INTO places SELECT key, ${placeOf('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
-    CREATE TEMP TABLE history AS SELECT i.*, coalesce(p.chat, i.direct, ${unplacedChat('i.chat')}) resolved FROM import_items i
+    INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
+    CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, coalesce(p.chat, i.direct) resolved FROM import_items i
       JOIN places p ON p.key=i.chat;
-    UPDATE temp.history SET chat=resolved`)
+    ALTER TABLE temp.history ADD COLUMN loose INTEGER;
+    UPDATE temp.history SET loose=resolved IS NULL, chat=coalesce(resolved, 'history:' || key)`)
   if (since) db.prepare(`DELETE FROM temp.history WHERE julianday(time) < julianday(?)
     AND coalesce(event,'') NOT IN ('change_participants','group_action')`).run(since)
   db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY);
     INSERT INTO fresh SELECT id FROM temp.history h
-      WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id);
-    INSERT OR IGNORE INTO fresh SELECT id FROM messages WHERE chat GLOB 'history:*' UNION SELECT id FROM events WHERE chat GLOB 'history:*'`)
-  linkCopies(db, 'temp.history')
+      WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)`)
+  noteLoose(db)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
   let imported_chats = 0
@@ -186,10 +196,14 @@ function publish(db, since) {
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
   placeHistory(db)
   db.exec("INSERT OR IGNORE INTO contacts SELECT DISTINCT sender, sender FROM messages WHERE chat GLOB 'history:*' AND sender<>'me'")
-  const missed = db.prepare(`SELECT chat, max(changed) changed FROM (
-      SELECT r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
-      UNION ALL SELECT r.chat, e.kind IN ('change_participants','group_action') FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
-        JOIN routes r ON r.chat=e.chat AND e.time > r.seen) GROUP BY chat`).all()
+  // What came before the chat record is compared with its list of members later.
+  db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
+    CREATE TEMP TABLE newer AS SELECT f.id, r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
+      UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
+        JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
+    DELETE FROM import_unchecked;
+    INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)
+  const missed = db.prepare('SELECT chat, max(changed) changed FROM temp.newer GROUP BY chat').all()
   routeFromCloud(db, missed)
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
     SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
@@ -199,7 +213,7 @@ function publish(db, since) {
   // An item whose file has not arrived yet waits for the next import.
   db.prepare(`DELETE FROM import_items AS i WHERE julianday(time) < julianday(?) OR
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
-  db.exec(`DROP TABLE temp.history; DROP TABLE temp.places; DROP TABLE temp.fresh;
+  db.exec(`DROP TABLE temp.history; DROP TABLE temp.places; DROP TABLE temp.fresh; DROP TABLE temp.newer;
     UPDATE import_state SET done=0, stalled=0;
     DELETE FROM import_state WHERE phase='changes'`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
@@ -218,13 +232,11 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
-  const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+  const chat = db.prepare(`INSERT INTO import_chats (id,title,members,group_id,own) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
-  const key = db.prepare('INSERT OR REPLACE INTO import_keys (key, chat, old) VALUES (?,?,0)')
-  // An earlier ID counts only while no chat has it now and no other chat had it before.
-  const oldKey = db.prepare(`INSERT INTO import_keys (key, chat, old) VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET
-    chat=iif(chat=excluded.chat, chat, NULL), old=1 WHERE old IS NOT 0`)
+  const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
+  const oldKey = db.prepare('INSERT OR IGNORE INTO import_links VALUES (lower(?),?)')
   await stage(db, 'history-chats', cloudChat, ({ id, keys, old_keys, members, title, service, group_id, own }) => {
     chat.run(id, title ?? null, JSON.stringify(members), group_id ?? null, service === 'sms' ? null : own ?? null)
     for (const name of keys) key.run(name, id)

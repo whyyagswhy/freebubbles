@@ -32,8 +32,12 @@ async function open(t) {
   writeFileSync(process.env.FAKE_EVENTS, '[]')
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
   saveAccess('openbubbles', 'send')
+  return connect(t)
+}
+
+async function connect(t) {
   const provider = new OpenBubbles()
-  t.after(() => { provider.engine.close(); provider.db.close() })
+  t.after(() => { provider.engine.close(); if (provider.db.isOpen) provider.db.close() })
   await provider.connect()
   return provider
 }
@@ -82,10 +86,10 @@ test('old messages join the group that our own data proves, and catch-ups change
     item('live in 6', 'copied', 30), item('beside the copy', 'copied', 90),
     item('in 3', 'chat3', 90), item('answer', 'answered', 80, { reply_to: 'in 3' }), item('beside the answer', 'answered', 95),
     item('in the past', 'reacted', 95), item('like', 'chat4', 80, { kind: 'reaction', reaction: 'like', reply_to: 'in the past' }),
-    item('answer to a placed one', 'chain', 70, { reply_to: 'in the past' }), event('left', 'chain', 60, { event: 'group_action', data: {} })
+    event('left', 'answered', 60, { event: 'group_action', data: {} })
   ])
   const proven = { 'letter case': group(1), 'old ID': group(2), 'older ID': group(2), 'live ID': group(5), 'live in 5': group(5), 'live in 6': group(6), 'beside the copy': group(6),
-    'in 3': group(3), answer: group(3), 'beside the answer': group(3), 'in the past': group(4), like: group(4), 'answer to a placed one': group(4), left: group(4) }
+    'in 3': group(3), answer: group(3), 'beside the answer': group(3), 'in the past': group(4), like: group(4), left: group(3) }
   const check = () => {
     assert.deepEqual(places(provider), Object.fromEntries(Object.entries(proven).sort(([a], [b]) => a < b ? -1 : 1)))
     assert.equal(provider.status().unplaced_items, undefined)
@@ -126,19 +130,25 @@ test('a store that 0.6.0 imported shows its waiting messages at the next catch-u
   const provider = await open(t)
   icloud([record(1)], [item('known', 'chat1', 90)])
   await provider.syncHistory()
-  provider.db.exec(`DROP TABLE IF EXISTS import_links; CREATE TABLE before (key TEXT PRIMARY KEY, chat TEXT);
-    INSERT INTO before SELECT key, chat FROM import_keys; DROP TABLE import_keys; ALTER TABLE before RENAME TO import_keys`)
+  provider.db.exec(`DROP TABLE IF EXISTS import_links; DROP TABLE IF EXISTS import_loose; DROP TABLE IF EXISTS import_unchecked;
+    CREATE TABLE keys (key TEXT PRIMARY KEY, chat TEXT); INSERT INTO keys SELECT key, chat FROM import_keys;
+    DROP TABLE import_keys; ALTER TABLE keys RENAME TO import_keys;
+    CREATE TABLE before (id TEXT PRIMARY KEY, title TEXT, members TEXT, group_id TEXT, own TEXT);
+    INSERT INTO before SELECT id, title, members, group_id, own FROM import_chats; DROP TABLE import_chats; ALTER TABLE before RENAME TO import_chats`)
   const wait = provider.db.prepare(`INSERT INTO import_items (id, chat, kind, sender, time, text, files, data) VALUES (?,?,'message',?,?,'waiting','[]','{}')`)
   wait.run('was here', 'former', ann, minutesAgo(80))
   wait.run('lost', 'gone', ann, minutesAgo(80))
   icloud([record(1, { old_keys: ['former'] })], [item('known', 'chat1', 90)])
   const before = lines(process.env.FAKE_LOG).length
-  const result = await update(provider)
+  provider.engine.close()
+  provider.db.close()
+  const updated = await connect(t)
+  const result = await update(updated)
   assert.equal(result.imported_messages, 2)
-  assert.deepEqual(places(provider), { known: group(1), lost: 'history:gone', 'was here': group(1) })
+  assert.deepEqual(places(updated), { known: group(1), lost: 'history:gone', 'was here': group(1) })
   assert.deepEqual(lines(process.env.FAKE_LOG).slice(before).map(line => line.trim()).filter(line => line.startsWith('history-')), ['history-chats', 'history-messages 1', 'history-attachments'])
-  assert.equal((await update(provider)).imported_messages, 0)
-  assert.equal(provider.db.prepare('SELECT count(*) items FROM import_items').get().items, 0)
+  assert.equal((await update(updated)).imported_messages, 0)
+  assert.equal(updated.db.prepare('SELECT count(*) items FROM import_items').get().items, 0)
 })
 
 test('history moves to its group when the chat record or a live message comes later', { timeout: 40000 }, async t => {
@@ -183,4 +193,92 @@ test('a group whose record names nobody is shown, and can be answered after a li
   await update(provider)
   assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
   assert.deepEqual(pushes().map(push => push.participants), [[ann, bo]])
+})
+
+test('the order in which proofs arrive changes nothing, and a later contradiction takes the messages out again', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const second = record(2, { members: [ann, cy] })
+  const first = [item('in 1', 'chat1', 90), item('in 2', 'chat2', 90), item('to 1', 'shared', 80, { reply_to: 'in 1' }), item('beside it', 'shared', 70), item('claimed', 'former', 60)]
+  const all = [...first, item('to 2', 'shared', 40, { reply_to: 'in 2' }), item('claimed later', 'former', 30)]
+  const known = { 'in 1': group(1), 'in 2': group(2) }
+  icloud([record(1, { old_keys: ['former'] }), second], first)
+  await provider.syncHistory()
+  assert.deepEqual(places(provider), { ...known, 'to 1': group(1), 'beside it': group(1), claimed: group(1) })
+  icloud([record(1, { old_keys: ['former'] }), { ...second, old_keys: ['FORMER'] }], all)
+  const apart = { ...known, 'to 1': 'history:shared', 'to 2': 'history:shared', 'beside it': 'history:shared', claimed: 'history:former', 'claimed later': 'history:former' }
+  for (const run of [update, update, box => box.syncHistory()]) {
+    await run(provider)
+    assert.deepEqual(places(provider), apart)
+  }
+  await assert.rejects(act(context(provider), 'send', { to: provider.locate('to 2').chat, text: 'no', reply_to: 'to 2' }), { code: 'history_only' })
+  provider.record(live('to 2', 2, 40, { members: [ann, cy] }))
+  await update(provider)
+  assert.deepEqual(places(provider), { ...apart, 'to 2': group(2) })
+  const other = await open(t)
+  icloud([record(1, { old_keys: ['former'] }), { ...second, old_keys: ['FORMER'] }], all)
+  await other.syncHistory()
+  assert.deepEqual(places(other), apart, 'a new store gets the same result')
+})
+
+test('a current ID counts before an earlier one of another group, whatever the letter case', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([record(1), record(2, { old_keys: [guid(1).toLowerCase()] })], [item('upper', guid(1), 90), item('lower', guid(1).toLowerCase(), 80)])
+  await provider.syncHistory()
+  assert.deepEqual(places(provider), { upper: group(1), lower: group(1) })
+})
+
+test('a removal that iCloud brought first still changes who gets a send once it arrives live', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('before', 1, 30, { members: [ann, bo, cy] }))
+  icloud([], [item('earlier', 'lost', 60), event('removed', 'lost', 20, { event: 'change_participants', data: { removed: [bo] } })])
+  await provider.syncHistory()
+  assert.equal(provider.record(live('removed', 1, 20, { event: 'change_participants', parts: undefined, members: [ann, bo, cy], participants: [ann, cy, me], group_version: 2 })), true)
+  assert.equal(provider.record(live('removed', 1, 20, { event: 'change_participants', parts: undefined, members: [ann, bo, cy], participants: [ann, cy, me], group_version: 2 })), false)
+  await update(provider)
+  assert.deepEqual(places(provider), { before: group(1), earlier: group(1), removed: group(1) })
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
+  assert.deepEqual(pushes().map(push => push.participants), [[ann, cy]])
+})
+
+test('a send stops when a message in iCloud came from someone who is not known to be in the group', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  const newer = [item('from someone else', guid(1), 20, { sender: cy })]
+  icloud([], newer)
+  await provider.syncHistory()
+  const refused = () => assert.rejects(act(context(provider), 'send', { to: group(1), text: crypto.randomUUID() }), { code: 'members_unknown' })
+  await refused()
+  provider.record(live('live again', 1, 10, { members: [ann, bo, cy] }))
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
+  icloud([record(1, { members: [ann, cy] })], [...newer, item('newest', guid(1), 5)])
+  await update(provider)
+  await refused()
+})
+
+test('a chat record that comes after its messages is compared with the live members', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  const messages = [item('newer', guid(1), 20)]
+  icloud([], messages)
+  await provider.syncHistory()
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
+  icloud([record(1, { members: [ann, cy] })], messages)
+  await update(provider)
+  await assert.rejects(act(context(provider), 'send', { to: group(1), text: 'hi again' }), { code: 'members_unknown' })
+})
+
+test('history does not join a group that is only stored under its members, and all of it follows once iCloud names the group', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('copy', 1, 30, { conversation: undefined, service: 'sms' }))
+  const messages = [item('copy', 'chat1', 30), item('earlier', 'chat1', 60), event('removed', 'chat1', 20, { event: 'change_participants', data: { removed: [bo] } })]
+  icloud([], messages)
+  await provider.syncHistory()
+  assert.match(places(provider).copy, /^group:[0-9a-f]{64}$/)
+  assert.equal(places(provider).earlier, 'history:chat1')
+  icloud([record(1)], messages)
+  for (const run of [update, box => box.syncHistory()]) {
+    await run(provider)
+    assert.deepEqual(places(provider), { copy: group(1), earlier: group(1), removed: group(1) })
+  }
+  assert.deepEqual(provider.db.prepare("SELECT id FROM chats WHERE id GLOB 'group:*'").all().map(({ id }) => id), [group(1)])
 })
