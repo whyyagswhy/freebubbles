@@ -290,7 +290,10 @@ test('a live edit in a group that is not stored yet does not stop the import', {
   await provider.syncHistory()
   await update(provider)
   assert.deepEqual(places(provider), { 'beside it': 'history:former', edit: group(1), edited: 'history:former', elsewhere: bo })
-  assert.equal(provider.record(live('edited', 1, 20)), true, 'the message itself is still new')
+  const after = provider.latest()
+  provider.record(live('edited', 1, 20))
+  assert.deepEqual(provider.arrivals({ after, limit: 10 }).messages.map(({ id }) => id), ['edited'], 'the message itself is still new')
+  assert.deepEqual(cli('search', 'text edited').messages.map(({ id }) => id), ['edited'])
   await update(provider)
   assert.deepEqual(places(provider), { 'beside it': group(1), edit: group(1), edited: group(1), elsewhere: bo })
 })
@@ -517,4 +520,16 @@ test('a chat of old messages never counts as unread, because it cannot be marked
   provider.record(live('edit', 1, 19, { event: 'edit', target: 'edited', part: 0 }))
   const unread = options => provider.listChats({ limit: 9, offset: 0, ...options }).chats.filter(({ id, unread }) => id === 'history:former' && unread)
   assert.deepEqual([unread({}), unread({ unread: true })], [[], []])
+})
+
+test('a join that came before the chat record explains why the record names more people', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  const messages = [event('joined', 'chat1', 20, { event: 'change_participants', data: { added: [cy] } })]
+  icloud([], messages)
+  await provider.syncHistory()
+  icloud([record(1, { members: [ann, bo, cy] })], messages)
+  await update(provider)
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
+  assert.deepEqual(pushes().map(push => push.participants), [[ann, bo, cy]])
 })

@@ -943,8 +943,16 @@ export class OpenBubbles extends Reviewed {
       return true
     }
     openChat(this.db, chat, event)
+    const { text, chat: source } = this.db.prepare('SELECT text, chat FROM messages WHERE id=?').get(event.id)
     moveLoose(this.db, event.id, key, chat.id)
+    if (isUnplaced(source)) this.markNew(event.id, text)
     return true
+  }
+
+  // A message from a history chat is new to whoever waits for messages. The search index follows a change of its text.
+  markNew(id, text) {
+    this.db.prepare('UPDATE messages SET text=NULL WHERE id=?').run(id)
+    this.db.prepare('UPDATE messages SET seq=(SELECT max(seq)+1 FROM messages), text=? WHERE id=?').run(text, id)
   }
 
   async checked() {
