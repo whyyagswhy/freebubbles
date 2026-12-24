@@ -380,3 +380,141 @@ test('a send stops when the record that names the chat of placed messages lists 
   await update(provider)
   await assert.rejects(act(context(provider), 'send', { to: group(1), text: 'hi' }), { code: 'members_unknown' })
 })
+
+const refused = provider => assert.rejects(act(context(provider), 'send', { to: group(1), text: crypto.randomUUID() }), { code: 'members_unknown' })
+const removal = (id, chat, minutes) => event(id, chat, minutes, { event: 'change_participants', data: { removed: [bo] } })
+
+test('a join that may be from another group does not cancel a known removal', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60, { members: [ann, bo, cy] }))
+  const messages = [removal('removed', 'chat1', 20), event('joined', 'shared', 10, { event: 'change_participants', data: { added: [bo] } })]
+  icloud([record(1, { members: [ann, bo, cy], old_keys: ['shared'] }), record(2, { members: [ann, cy], old_keys: ['shared'] })], messages)
+  await provider.syncHistory()
+  assert.equal(places(provider).joined, 'history:shared')
+  await refused(provider)
+})
+
+test('a live message without a group ID keeps its own list of people', { timeout: 40000 }, async t => {
+  for (const early of [true, false]) {
+    const provider = await open(t)
+    const copy = live('copy', 1, 30, { members: [ann, cy], conversation: undefined })
+    icloud([record(1, { old_keys: ['former'] })], [item('copy', 'former', 30)])
+    if (early) provider.record(copy)
+    await provider.syncHistory()
+    if (!early) provider.record(copy)
+    await update(provider)
+    const { chat } = provider.locate('copy')
+    assert.match(chat, /^group:[0-9a-f]{64}$/)
+    assert.deepEqual(provider.chat(chat).members, [ann, cy])
+  }
+})
+
+test('a removal that arrives live without a group ID still stops sends', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const members = [ann, bo, cy]
+  provider.record(live('live', 1, 60, { members }))
+  icloud([record(1, { members, old_keys: ['former'] })], [removal('removed', 'former', 20)])
+  await provider.syncHistory()
+  await refused(provider)
+  provider.record(live('removed', 1, 20, { event: 'change_participants', parts: undefined, conversation: undefined, members, participants: [ann, cy, me], group_version: 2 }))
+  await update(provider)
+  await refused(provider)
+})
+
+test('history that only a proof put in a group stops sends, but does not change who gets them', { timeout: 40000 }, async t => {
+  for (const [key, people] of [['former', [ann, bo]], ['CHAT1', [ann, bo]], ['former', [ann, cy]]]) {
+    const provider = await open(t)
+    icloud([record(1, { members: people, old_keys: ['former'] })], [])
+    await provider.syncHistory()
+    provider.record(live('live', 1, 60, { members: [ann, cy] }))
+    icloud([], [event('joined', key, 20, { event: 'change_participants', data: { added: ['tel:+15550100004'] } }), item('newer', 'chat1', 10)])
+    await update(provider)
+    assert.equal(places(provider).joined, group(1))
+    assert.deepEqual(provider.chat(group(1)).members, [ann, cy])
+    await refused(provider)
+  }
+})
+
+test('a send stops when a placed message is from someone whom no list names', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([record(1)], [item('question', 'chat1', 90)])
+  await provider.syncHistory()
+  provider.record(live('live', 1, 60))
+  icloud([], [item('question', 'chat1', 90), item('answer', 'former', 10, { sender: cy, reply_to: 'question' })])
+  await update(provider)
+  assert.equal(places(provider).answer, group(1))
+  await refused(provider)
+})
+
+test('a message that arrives after its own edit or unsend does not bring the old text back', { timeout: 40000 }, async t => {
+  for (const [kind, parts, text] of [['edit', [{ type: 'text', idx: 0, text: 'revised' }], 'revised'], ['unsend', undefined, null]]) {
+    const provider = await open(t)
+    const after = provider.latest()
+    icloud([record(1, { old_keys: ['former'] })], [item('original', 'former', 20)])
+    await provider.syncHistory()
+    provider.record(live('change', 1, 19, { event: kind, target: 'original', part: 0, parts }))
+    const first = provider.arrivals({ after, limit: 10 })
+    provider.record(live('original', 1, 20))
+    await update(provider)
+    await provider.syncHistory()
+    assert.equal(provider.message(provider.locate('original')).text, text)
+    assert.deepEqual([first, provider.arrivals({ after: first.cursor, limit: 10 })].map(({ messages }) => messages.map(({ id }) => id)), [['original'], []])
+  }
+})
+
+test('a reaction that was taken back stays away, whatever order iCloud brings the two in', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const reaction = (id, minutes, name) => item(id, 'chat1', minutes, { kind: 'reaction', sender: bo, reaction: name, reply_to: 'liked' })
+  const messages = [item('liked', 'chat1', 70), reaction('taken back', 40, '-like')]
+  icloud([], messages)
+  await provider.syncHistory()
+  icloud([record(1)], [...messages, reaction('like', 50, 'like')])
+  await update(provider)
+  assert.deepEqual(provider.message(provider.locate('liked')).reactions, [])
+})
+
+test('a chat of old messages goes away with its last message', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([], [item('only', 'former', 20)])
+  await provider.syncHistory()
+  provider.record(live('only', 1, 20))
+  for (const run of [() => {}, update, box => box.syncHistory()]) {
+    await run(provider)
+    assert.deepEqual(provider.db.prepare("SELECT id FROM chats WHERE id GLOB 'history:*'").all(), [])
+  }
+})
+
+test('messages stay in their group when iCloud no longer has its chat record', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const messages = [item('old', 'chat1', 90), removal('removed', 'chat1', 80), item('to one person', 'person', 70)]
+  icloud([record(1), { id: ann, keys: ['person'], members: [ann] }], messages)
+  await provider.syncHistory()
+  icloud([], [...messages, item('next', 'chat1', 10)])
+  for (const run of [box => box.syncHistory(), update]) {
+    await run(provider)
+    assert.deepEqual(places(provider), { next: group(1), old: group(1), removed: group(1), 'to one person': ann })
+  }
+})
+
+test('a send that is confirmed after the import brought it goes to its group, and shows where its key belongs', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  provider.db.prepare("INSERT INTO proposals (id, action, expires, state, result) VALUES ('request', ?, ?, 'unknown', ?)").run(
+    JSON.stringify({ kind: 'send', chat: group(1), text: 'text sent', sender: me, destination: { id: group(1), title: 'Group', members: [ann, bo] } }),
+    Date.now() + 300000, JSON.stringify({ message: 'sent', chat: group(1) }))
+  icloud([], [item('sent', 'former', 1, { sender: 'me' }), item('beside it', 'former', 5)])
+  await provider.syncHistory()
+  assert.equal(places(provider).sent, 'history:former')
+  provider.record({ event: 'send_confirm', uuid: 'sent', ok: true })
+  await update(provider)
+  assert.deepEqual(places(provider), { 'beside it': group(1), live: group(1), sent: group(1) })
+})
+
+test('a chat of old messages never counts as unread, because it cannot be marked as read', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([], [item('edited', 'former', 20)])
+  await provider.syncHistory()
+  provider.record(live('edit', 1, 19, { event: 'edit', target: 'edited', part: 0 }))
+  const unread = options => provider.listChats({ limit: 9, offset: 0, ...options }).chats.filter(({ id, unread }) => id === 'history:former' && unread)
+  assert.deepEqual([unread({}), unread({ unread: true })], [[], []])
+})
