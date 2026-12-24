@@ -6,6 +6,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { append } from '../src/data.js'
 import { formatOutput } from '../src/output.js'
 import { People } from '../src/people.js'
 import { openProvider } from '../src/provider.js'
@@ -229,6 +230,64 @@ test('an iMessage group takes files and replies, and SMS replies are refused bef
 
 const texted = (id, n, data) => history(id, n, { service: 'sms', conversation: undefined, sender: neighbor, members: [neighbor],
   isGroup: false, sms: { is_phone: false, using_number: phone, from_handle: neighbor }, ...data })
+
+// The iPhone passes on what it receives, so the engine names the owner as sender and the writer in from_handle, without tel: in 2.0.
+const forwarded = (id, n, data) => texted(id, n, { sender: 'me', sms: { is_phone: false, using_number: phone, from_handle: neighbor.slice(4) }, ...data })
+const senders = provider => Object.fromEntries(provider.db.prepare('SELECT id, sender FROM messages').all().map(row => [row.id, row.sender]))
+
+test('a text the iPhone forwards is from who wrote it, and only what the owner wrote there is from me', async t => {
+  const provider = await live(t)
+  const members = [neighbor, guest]
+  const photo = { type: 'attachment', idx: 0, name: 'a.jpg', mime: 'image/jpeg', uti: 'public.jpeg', size: 3, source: { inline: 'BwgJ' } }
+  const by = from_handle => ({ is_phone: false, using_number: phone, from_handle })
+  await provider.receive(forwarded('text', 1))
+  await provider.receive(forwarded('prefixed', 2, { sms: by(neighbor) }))
+  await provider.receive(forwarded('photo', 3, { parts: [photo] }))
+  await provider.receive(forwarded('group', 4, { members, isGroup: true, sms: by(guest.slice(4)) }))
+  await provider.receive(forwarded('group photo', 5, { members, isGroup: true, parts: [photo] }))
+  await provider.receive(forwarded('bank', 6, { members: ['tel:55501'], sms: by('55501') }))
+  await provider.receive(forwarded('typed on the iPhone', 7, { sms: by(undefined) }))
+  await provider.receive(forwarded('typed in the group', 8, { members, isGroup: true, sms: by(null) }))
+  await provider.receive(forwarded('to myself', 9, { members: [phone], sms: by(phone.slice(4)) }))
+  await provider.receive(forwarded('stranger', 10, { sender: friend, members: [friend, neighbor] }))
+  const { first, ...found } = senders(provider)
+  assert.deepEqual(found, { text: neighbor, prefixed: neighbor, photo: neighbor, group: guest, 'group photo': neighbor, bank: 'tel:55501',
+    'typed on the iPhone': 'me', 'typed in the group': 'me', 'to myself': 'me', stranger: friend })
+  assert.equal(provider.locate('text').chat, neighbor)
+})
+
+test('a forwarded text is unread, wakes whoever waits, and can be marked read', async t => {
+  const provider = await live(t)
+  const unread = () => provider.listChats({ unread: true, limit: 9, offset: 0 }).chats.map(({ id, unread }) => [id, unread]).filter(([id]) => id === neighbor)
+  const after = provider.latest()
+  await provider.receive(forwarded('one', 1))
+  await provider.receive(forwarded('two', 2))
+  assert.deepEqual(unread(), [[neighbor, 2]])
+  const item = provider.propose('send', { chat: friend, text: 'Same words', request_id: 'same-words' })
+  provider.claim(item, 'sending')
+  await provider.receive(forwarded('three', 3, { parts: [text('Same words')] }))
+  const { messages } = await provider.waitForMessages({ after, timeout: 0 })
+  assert.deepEqual(messages.map(({ id, sender }) => [id, sender]), [['one', neighbor], ['two', neighbor], ['three', neighbor]])
+  assert.equal((await send(provider, 'read', { chat: neighbor })).result.marked, 3)
+  assert.deepEqual([unread(), pushes().at(-1).target], [[], 'three'])
+  assert.equal(provider.propose('send', { chat: neighbor, text: 'x', service: 'sms', request_id: 'answer' }).action.sender, phone)
+})
+
+test('received texts that 0.6.0 stored as sent by the owner are repaired where the row names the writer', async t => {
+  const provider = await live(t)
+  const sms = (from_handle, data) => ({ service: 'sms', content: { sms: { is_phone: false, using_number: phone, from_handle }, ...data } })
+  const row = (id, data) => ({ id, chat: neighbor, sender: 'me', time: at(1), text: id, ...data })
+  append(provider.db, { chats: [{ id: neighbor, title: neighbor, members: [neighbor] }], messages: [
+    row('received', sms(neighbor.slice(4))), row('prefixed', sms(neighbor)), row('sent', sms(undefined)), row('to myself', sms(phone.slice(4))),
+    row('unproven', sms(neighbor.slice(4), { verification_failed: true })), row('imported', { service: 'sms' }), row('blue', { service: 'imessage', content: {} })
+  ] })
+  provider.engine.close()
+  const updated = openProvider('live')
+  t.after(() => { updated.engine.close(); updated.db.close() })
+  await updated.connect()
+  const { first, ...found } = senders(updated)
+  assert.deepEqual(found, { received: neighbor, prefixed: neighbor, sent: 'me', 'to myself': 'me', unproven: 'me', imported: 'me', blue: 'me' })
+})
 
 test('photos go out as MMS to one number and to a group of numbers', async t => {
   const provider = await live(t)
