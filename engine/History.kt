@@ -12,20 +12,25 @@ private fun address(value: String?): String? {
     }
 }
 
+// Businesses and some SMS senders have neither a phone number nor an email.
+private fun addressOrName(value: String): String? = address(value) ?: value.trim().takeIf { it.isNotEmpty() }
+
 private fun service(vararg names: String?): String? =
     names.firstOrNull { !it.isNullOrBlank() && it != "any" }?.lowercase()
 
 internal fun CloudChat.historyChat(handles: List<String>): Map<String, Any?>? {
-    if (chatIdentifier.isBlank()) return null
-    val peers = participants.mapNotNull { address(it.uri) }.distinct().sorted()
     val group = style == 43L || chatIdentifier.startsWith("chat") && '@' !in chatIdentifier
+    val name = if (group) groupId.ifBlank { chatIdentifier } else chatIdentifier
+    if (name.isBlank()) return null
+    val peers = participants.mapNotNull { address(it.uri) }.distinct().sorted()
     val members = if (group) peers.filterNot { it in handles }
-        else listOf(address(chatIdentifier) ?: peers.singleOrNull() ?: return null)
-    if (members.isEmpty()) return null
-    val id = if (group) "group:${groupId.ifBlank { chatIdentifier }.lowercase()}" else members.single()
+        else listOf(address(chatIdentifier) ?: peers.singleOrNull() ?: chatIdentifier)
+    val id = if (group) "group:${name.lowercase()}" else members.single()
+    val keys = listOf(chatIdentifier, guid, groupId).filter { it.isNotBlank() }.distinct()
+    val old = listOf(originalGroupId) + properties?.legacyGroupIdentifiers.orEmpty()
     return mapOf("id" to id, "members" to members, "title" to displayName, "service" to service(serviceName),
         "group_id" to groupId.takeIf { group && groupIdShape.matches(it.lowercase()) }, "own" to address(lastAddressedHandle),
-        "keys" to listOf(chatIdentifier, guid, groupId, originalGroupId).filter { it.isNotBlank() }.distinct())
+        "keys" to keys, "old_keys" to old.filter { it.isNotBlank() && it !in keys }.distinct())
 }
 
 private fun AttributedBody.plainText() = buildString {
@@ -86,7 +91,7 @@ internal fun CloudMessage.historyMessage(): Map<String, Any?>? {
     if (guid.isBlank() || guid.startsWith("temp-")) return null
     val parts = chatId.split(';', limit = 3)
     val key = parts.last().ifBlank { return null }
-    val from = if (flags and 4L != 0L) "me" else address(sender) ?: return null
+    val from = if (flags and 4L != 0L) "me" else addressOrName(sender) ?: return null
     val sent = Instant.ofEpochMilli(978307200000L + time / 1_000_000L)
     val direct = if (parts.size == 3 && parts[1] == "-") address(key) else null
     val body = message

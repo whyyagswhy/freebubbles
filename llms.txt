@@ -28,7 +28,7 @@ The MCP tools appear in your next session. Until then, use the shell commands. T
 
 ## Old messages
 
-They import in the background after setup. A long history can take hours. In `freebubbles status`, `history` shows the state and `history_next` says what to do, if anything.
+They import in the background after setup. A long history can take hours. In `freebubbles status`, `history` shows the state and `history_next` says what to do, if anything. `unplaced_items` counts old messages whose group iCloud does not name. They are in chats with `history_only`, which can be read and searched but not answered.
 
 If `keychain` is `needs_unlock`, old messages are locked, even when `next` says "Ready". `keychain_reason` says why, if known. If the owner wants them, ask the owner to run `freebubbles history unlock` in a terminal. Then run `freebubbles history import`. Unlocking asks for the passcode of one of their Apple devices, not the Apple ID password or a verification code.
 

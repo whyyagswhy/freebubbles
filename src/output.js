@@ -44,11 +44,12 @@ function formatStatus(command, result) {
   return lines.join('\n')
 }
 
-function formatHistory({ keychain, keychain_reason, history, history_next }) {
-  if (!history) return []
+function formatHistory({ keychain, keychain_reason, history, history_next, unplaced_items, unplaced_chats }) {
+  const unplaced = unplaced_items ? [`Not placed: ${unplaced_items} old messages, reactions and events. iCloud does not say which group they are from. You can read and search them in ${unplaced_chats} ${unplaced_chats === 1 ? 'chat' : 'chats'} marked "old messages, members unknown".`] : []
+  if (!history) return unplaced
   const reason = keychain_reason ? `, reason: ${clean(keychain_reason)}` : ''
   return [`Old messages: ${clean(history)}${keychain && keychain !== 'joined' ? ` (iCloud Keychain ${clean(keychain)}${reason})` : ''}`,
-    ...(history_next ? [clean(history_next)] : [])]
+    ...(history_next ? [clean(history_next)] : []), ...unplaced]
 }
 
 function formatLeft({ tell_owner, next }) {
