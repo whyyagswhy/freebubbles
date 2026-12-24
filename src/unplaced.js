@@ -33,7 +33,7 @@ const answers = `SELECT l.key, m.chat FROM import_loose l JOIN messages o ON o.i
 // Applies temp.moves (id, source, chat). What joins a group goes to temp.fresh.
 function move(db) {
   db.exec(`CREATE INDEX temp.moves_id ON moves(id);
-    INSERT OR IGNORE INTO temp.fresh SELECT id FROM moves WHERE chat NOT ${unplaced};
+    INSERT OR IGNORE INTO temp.fresh SELECT id, 0 FROM moves WHERE chat NOT ${unplaced};
     UPDATE messages SET chat=v.chat FROM moves v WHERE messages.id=v.id AND messages.chat=v.source;
     UPDATE events SET chat=v.chat FROM moves v WHERE events.id=v.id AND events.chat=v.source;
     DELETE FROM chats WHERE (id ${unplaced} OR id IN (SELECT source FROM moves WHERE length(source)=70))
@@ -50,7 +50,7 @@ export function placeHistory(db) {
     INSERT OR IGNORE INTO settled SELECT l.id, k.chat FROM import_loose l
       JOIN (SELECT key, ${currentChat('d.key')} chat FROM (SELECT DISTINCT key FROM import_loose) d) k ON k.key=l.key
       WHERE k.chat IN (SELECT id FROM chats);
-    INSERT OR IGNORE INTO temp.fresh SELECT id FROM settled;
+    INSERT OR IGNORE INTO temp.fresh SELECT id, 1 FROM settled;
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
       UNION SELECT e.id, e.chat, s.chat FROM settled s JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
   move(db)
