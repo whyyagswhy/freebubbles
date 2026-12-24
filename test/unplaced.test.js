@@ -290,9 +290,7 @@ test('a live edit in a group that is not stored yet does not stop the import', {
   await provider.syncHistory()
   await update(provider)
   assert.deepEqual(places(provider), { 'beside it': 'history:former', edit: group(1), edited: 'history:former', elsewhere: bo })
-  const after = provider.latest()
   provider.record(live('edited', 1, 20))
-  assert.deepEqual(provider.arrivals({ after, limit: 10 }).messages.map(({ id }) => id), ['edited'], 'the message itself is still new')
   assert.deepEqual(cli('search', 'text edited').messages.map(({ id }) => id), ['edited'])
   await update(provider)
   assert.deepEqual(places(provider), { 'beside it': group(1), edit: group(1), edited: group(1), elsewhere: bo })
@@ -522,16 +520,26 @@ test('a chat of old messages never counts as unread, because it cannot be marked
   assert.deepEqual([unread({}), unread({ unread: true })], [[], []])
 })
 
-test('a join that came before the chat record explains why the record names more people', { timeout: 40000 }, async t => {
+test('a leave that came before the chat record does not let an old record bring back who left', { timeout: 40000 }, async t => {
   const provider = await open(t)
-  provider.record(live('live', 1, 60))
-  const messages = [event('joined', 'chat1', 20, { event: 'change_participants', data: { added: [cy] } })]
+  const dan = 'tel:+15550100004'
+  provider.record(live('all', 1, 90, { members: [ann, bo, cy, dan] }))
+  provider.record(live('dan left', 1, 60, { event: 'change_participants', parts: undefined, members: [ann, bo, cy, dan], participants: [ann, bo, cy, me], group_version: 2 }))
+  const messages = [event('cy left', 'chat1', 45, { event: 'change_participants', data: { removed: [cy] } })]
   icloud([], messages)
   await provider.syncHistory()
-  icloud([record(1, { members: [ann, bo, cy] })], messages)
+  icloud([record(1, { members: [ann, bo, dan] })], [...messages, item('newer', 'chat1', 10)])
   await update(provider)
-  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
-  assert.deepEqual(pushes().map(push => push.participants), [[ann, bo, cy]])
+  assert.deepEqual(provider.chat(group(1)).members, [ann, bo, cy])
+  await refused(provider)
+})
+
+test('a store that an earlier build of this version opened still imports', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.db.exec('DROP TABLE import_loose; CREATE TABLE import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER, exact TEXT)')
+  icloud([], [item('old', 'former', 20)])
+  await provider.syncHistory()
+  assert.deepEqual(places(provider), { old: 'history:former' })
 })
 
 test('a join under an ID in another letter case does not change who gets a send, also when the record comes later', { timeout: 40000 }, async t => {

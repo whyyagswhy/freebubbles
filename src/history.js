@@ -156,14 +156,14 @@ function publish(db, since) {
   db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
-    CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat exact, coalesce(p.chat, i.direct) resolved FROM import_items i
+    CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat IN (SELECT key FROM import_keys) exact, coalesce(p.chat, i.direct) resolved FROM import_items i
       JOIN places p ON p.key=i.chat;
     ALTER TABLE temp.history ADD COLUMN loose INTEGER;
     UPDATE temp.history SET loose=resolved IS NULL, chat=coalesce(resolved, 'history:' || key)`)
   if (since) db.prepare(`DELETE FROM temp.history WHERE julianday(time) < julianday(?)
     AND coalesce(event,'') NOT IN ('change_participants','group_action')`).run(since)
-  db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY, named INTEGER);
-    INSERT INTO fresh SELECT id, exact IN (SELECT key FROM import_keys) FROM temp.history h
+  db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY);
+    INSERT INTO fresh SELECT id FROM temp.history h
       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)`)
   noteLoose(db)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
@@ -198,9 +198,9 @@ function publish(db, since) {
   placeHistory(db)
   db.exec("INSERT OR IGNORE INTO contacts SELECT DISTINCT sender, sender FROM messages WHERE chat GLOB 'history:*' AND sender<>'me'")
   // What came before the chat record is compared with its list of members later.
-  db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id, 0 FROM import_unchecked;
+  db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
     CREATE TEMP TABLE newer AS SELECT f.id, r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
-      UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') AND f.named FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
+      UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') AND f.id IN (SELECT id FROM temp.history WHERE exact) FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
         JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
     DELETE FROM import_unchecked;
     INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)
