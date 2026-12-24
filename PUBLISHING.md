@@ -4,6 +4,13 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 
 ## Published releases
 
+### [v0.6.2](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.2)
+
+- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/6c8b0af5c88e9a10864afd9f7af04fb877222de6): `6c8b0af`
+- [freebubbles-0.6.2.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.2/freebubbles-0.6.2.tar.gz) SHA-256: `c89646c1b1726d772dd0338efe71174c88059cb6ba62d911c3999f106f1f174f`
+- npm tarball `freebubbles-0.6.2.tgz`, inspected before publishing, SHA-256: `e382f44edc6f589f6880fd50c5301da7f7c6efb94d7f247b7665606e1718f944`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/main/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+
 ### [v0.6.1](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.1)
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/f87a3fb900fc090ae6be0562507d92e31b76b18c): `f87a3fb`
