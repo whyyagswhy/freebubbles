@@ -542,16 +542,25 @@ function recordConfirm(db, { uuid, ok }) {
   return true
 }
 
-function recordMessage(db, event, chat) {
+// The iPhone passes on the SMS it receives, so the engine names the owner as sender. Who wrote it is in `from_handle`,
+// which is empty when the owner wrote it. The engine leaves out the `tel:` that its participants have.
+function smsAuthor(from_handle, own) {
+  const author = 'tel:' + from_handle.replace(/^tel:/, '')
+  return own.includes(author) ? 'me' : author
+}
+
+function recordMessage(db, event, chat, own) {
   if (event.legacy) return insertMessage(db, event, chat, { ...payloads.legacy.parse(event.data), content: {} })
   const { reply_to, service, parts: received, effect, ...details } = payloads.message.parse(event.data)
   const parts = receivedParts(received, service)
   const content = Object.fromEntries(Object.entries({
     parts: publicParts(parts), effect: effects.get(effect) ?? effect, ...details
   }).filter(([, value]) => value != null))
-  insertMessage(db, event, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
+  const writer = details.sms?.from_handle
+  const sender = event.sender === 'me' && writer ? smsAuthor(writer, own) : event.sender
+  insertMessage(db, { ...event, sender }, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
   storeAttachments(db, event.id, parts)
-  if (details.sms?.from_handle && !details.verification_failed) noteForwarding(db, true, event.time)
+  if (writer && !details.verification_failed) noteForwarding(db, true, event.time)
 }
 
 function recordReaction(db, event, chat) {
@@ -634,6 +643,14 @@ function repairTimes(db) {
     db.exec(`UPDATE ${table} SET ${name}=strftime('%Y-%m-%dT%H:%M:%SZ', round(unixepoch(${name},'subsec')*1000)*1000, 'unixepoch')
       WHERE ${name} < '1971'`)
   }
+}
+
+// Version 0.6.0 stored every SMS that the iPhone passed on as sent by the owner.
+function repairSmsSenders(db, own) {
+  const wrong = db.prepare(`SELECT id, json_extract(content,'$.sms.from_handle') writer FROM messages WHERE sender='me' AND service='sms'
+    AND json_extract(content,'$.sms.from_handle')<>'' AND json_extract(content,'$.verification_failed') IS NULL`).all()
+  const put = db.prepare('UPDATE messages SET sender=? WHERE id=?')
+  for (const { id, writer } of wrong) put.run(smsAuthor(writer, own), id)
 }
 
 function noteForwarding(db, enabled, time) {
@@ -745,6 +762,7 @@ export class OpenBubbles extends Reviewed {
       if (engine.child) await this.write(() => transaction(this.db, () => repairTimes(this.db)))
       this.handles = handles.parse(status.handles)
       this.account = await this.write(() => bindAccount(this.db, this.handles))
+      if (engine.child) await this.write(() => transaction(this.db, () => repairSmsSenders(this.db, this.handles)))
       if (this.stays) await engine.share(this.handles)
     } catch (error) {
       ready.resolve(false)
