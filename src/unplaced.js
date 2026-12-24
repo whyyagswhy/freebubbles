@@ -11,16 +11,16 @@ const isNamed = chat => chat.startsWith('group:') && chat.length !== 70
 export const currentChat = key => `coalesce((SELECT chat FROM import_keys WHERE key=${key}),
   (SELECT min(chat) FROM import_keys WHERE lower(key)=lower(${key}) HAVING count(DISTINCT chat)=1))`
 
-// Takes the loose items of temp.history, which has the columns id, key, chat, kind and loose.
+// Takes the loose items of temp.history, which has the columns id, key, exact, chat, kind and loose. `key` is `exact` in lower case.
 // What came live, or was in a chat before iCloud stopped naming its key, stays there and shows where the key belongs.
 export function noteLoose(db) {
   db.exec(`CREATE TEMP TABLE copies AS SELECT h.id, h.key, m.chat FROM temp.history h JOIN messages m ON m.id=h.id WHERE h.loose
       UNION SELECT h.id, h.key, e.chat FROM temp.history h JOIN events e ON e.id=h.id WHERE h.loose;
     DELETE FROM copies WHERE id IN (SELECT id FROM import_loose WHERE live IS NULL);
     INSERT OR IGNORE INTO import_links SELECT key, chat FROM copies WHERE ${named('chat')};
-    INSERT INTO import_loose SELECT h.id, h.key, iif(h.id IN (SELECT id FROM copies), 1, NULL) FROM temp.history h
+    INSERT INTO import_loose SELECT h.id, h.key, iif(h.id IN (SELECT id FROM copies), 1, NULL), h.exact FROM temp.history h
       WHERE h.loose AND h.id NOT IN (SELECT id FROM copies WHERE ${named('chat')})
-      ON CONFLICT(id) DO UPDATE SET key=excluded.key;
+      ON CONFLICT(id) DO UPDATE SET key=excluded.key, exact=excluded.exact;
     DROP TABLE copies`)
 }
 
@@ -50,7 +50,7 @@ export function placeHistory(db) {
     INSERT OR IGNORE INTO settled SELECT l.id, k.chat FROM import_loose l
       JOIN (SELECT key, ${currentChat('d.key')} chat FROM (SELECT DISTINCT key FROM import_loose) d) k ON k.key=l.key
       WHERE k.chat IN (SELECT id FROM chats);
-    INSERT OR IGNORE INTO temp.fresh SELECT id, 1 FROM settled;
+    INSERT OR IGNORE INTO temp.fresh SELECT id, exact IN (SELECT key FROM import_keys) FROM import_loose WHERE id IN (SELECT id FROM settled);
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
       UNION SELECT e.id, e.chat, s.chat FROM settled s JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
   move(db)

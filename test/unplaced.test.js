@@ -533,3 +533,16 @@ test('a join that came before the chat record explains why the record names more
   assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hi' })).state, 'sent')
   assert.deepEqual(pushes().map(push => push.participants), [[ann, bo, cy]])
 })
+
+test('a join under an ID in another letter case does not change who gets a send, also when the record comes later', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60, { members: [ann, cy] }))
+  const messages = [event('joined', 'CHAT1', 20, { event: 'change_participants', data: { added: [bo], removed: [cy] } })]
+  icloud([], messages)
+  await provider.syncHistory()
+  icloud([record(1)], messages)
+  await update(provider)
+  assert.equal(places(provider).joined, group(1))
+  assert.deepEqual(provider.chat(group(1)).members, [ann, cy])
+  await refused(provider)
+})
