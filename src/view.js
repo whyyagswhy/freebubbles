@@ -1,4 +1,5 @@
 import { bare } from './people.js'
+import { isUnplaced } from './unplaced.js'
 
 const isoSeconds = time => time?.replace(/\.\d+(?=Z|[+-])/, '')
 const compact = fields => Object.fromEntries(Object.entries(fields)
@@ -35,7 +36,7 @@ export function chatView(row, people) {
   return compact({
     chat: row.id, name: people.title(row),
     members: group && row.members.slice(0, 20).map(member => people.name(member)),
-    unread: row.unread || null,
+    history_only: isUnplaced(row.id), unread: row.unread || null,
     last: last && { from: last.from, time: last.time, text: last.text ?? (last.reacted ? `reacted ${last.reacted}`
       : last.files ? `[${last.files.map(file => file.name).join(', ')}]` : '') }
   })

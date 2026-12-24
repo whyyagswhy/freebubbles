@@ -1,4 +1,5 @@
 import { check, messageTime, Problem } from './data.js'
+import { isUnplaced, writersOf } from './unplaced.js'
 
 const email = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
 const fold = text => text.normalize('NFKD').toLowerCase().replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC')
@@ -39,10 +40,15 @@ export class People {
   }
 
   title(chat) {
+    if (isUnplaced(chat.id)) return `${chat.title || this.list(writersOf(this.db, chat.id)) || 'Old group'} (old messages, members unknown)`
     const named = chat.title && ![chat.id, chat.members.join(', ')].includes(chat.title)
     if (named && (this.isGroup(chat) || !this.names.has(chat.members[0]))) return chat.title
-    const names = chat.members.map(member => this.name(member))
-    return names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ') || chat.id
+    return this.list(chat.members) || (chat.id?.startsWith('group:') ? 'Group, members unknown' : chat.id)
+  }
+
+  list(handles) {
+    const names = handles.map(handle => this.name(handle))
+    return names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ')
   }
 
   chat(id) {

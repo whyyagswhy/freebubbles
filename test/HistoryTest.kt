@@ -17,6 +17,15 @@ fun main() {
     val exact = "0A1B2C3D-0000-4000-8000-000000000009"
     val numbered = group.copy(groupId = exact, lastAddressedHandle = "+15550100009").historyChat(listOf(me))!!
     check(numbered["id"] == "group:${exact.lowercase()}" && numbered["group_id"] == exact && numbered["own"] == "tel:+15550100009")
+    val renumbered = group.copy(groupId = exact, originalGroupId = "first", properties = CloudChatProperties(null, null, null, null, null, null,
+        listOf("second", exact, "first", ""), null, null)).historyChat(listOf(me))!!
+    check(renumbered["keys"] == listOf("chat42", "groupGuid", exact) && renumbered["old_keys"] == listOf("first", "second"))
+    val alone = group.copy(chatIdentifier = "", participants = listOf(CloudParticipant(me))).historyChat(listOf(me))!!
+    check(alone["id"] == "group:team" && alone["members"] == emptyList<String>())
+    check(group.copy(chatIdentifier = "", groupId = "").historyChat(listOf(me)) == null)
+    val business = "urn:biz:0a1b2c3d"
+    val shop = group.copy(style = 45, chatIdentifier = business, participants = listOf(CloudParticipant(business))).historyChat(listOf(me))!!
+    check(shop["id"] == business && shop["members"] == listOf(business) && business in shop["keys"] as List<*>)
     check(ConversationData(listOf(me, peer, "other"), null, "group", null).isGroupChat())
     check(ConversationData(listOf(me, peer), "Title", "group", null).isGroupChat())
     check(!ConversationData(listOf(me, peer), null, "direct", null).isGroupChat())
@@ -29,6 +38,8 @@ fun main() {
     check(row.historyMessage()!!["time"] == "2001-01-01T00:00:00Z")
     check(row.historyMessage()!!["sender"] == "me")
     check(row.historyMessage()!!["service"] == "imessage")
+    check(row.copy(chatId = "iMessage;-;$business", sender = business, flags = 0).historyMessage()!!["sender"] == business)
+    check(row.copy(sender = "", flags = 0).historyMessage() == null)
     check(row.historyMessage()!!["kind"] == "message")
     check(row.copy(service = "SMS").historyMessage()!!["service"] == "sms")
     check(row.copy(service = "", chatId = "SMS;-;$peer").historyMessage()!!["service"] == "sms")

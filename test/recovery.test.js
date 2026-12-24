@@ -659,13 +659,15 @@ test('an update from iCloud brings only what is new, also when it comes in piece
   cloud(home, [ann, bo], all)
   await provider.syncHistory({ changes: true })
   assert.equal(asked(), 'history-messages 2', 'a failed update does not start over')
-  assert.deepEqual(ids(), ['old', 'photo'], 'what the owner left out stays out')
+  assert.deepEqual(ids(), ['old', 'photo', 'lost'], 'what the owner left out stays out')
+  assert.equal(provider.locate('lost').chat, 'history:new-key')
 
   writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ messages: all, files: [{ record: 'record-1', id: 'at_0_photo', name: 'a.jpeg' }],
     chats: [{ id: team, keys: ['team-key'], members: [ann, bo], title: 'Team' }, { id: 'group:new', keys: ['new-key'], members: [ann, cy], title: 'New' }] }))
   await provider.syncHistory({ changes: true })
   assert.equal(asked(), 'history-messages 5')
   assert.deepEqual(ids(), ['old', 'photo', 'lost'])
+  assert.equal(provider.locate('lost').chat, 'group:new')
   assert.equal(provider.db.prepare("SELECT name FROM attachments WHERE message='photo'").get().name, 'a.jpeg')
   assert.equal(JSON.parse(provider.db.prepare("SELECT files FROM messages WHERE id='photo'").get().files)[0].name, 'a.jpeg')
 
