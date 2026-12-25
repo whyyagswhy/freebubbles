@@ -191,6 +191,25 @@ test('two agents sending the same message at once send it once', { timeout: 3000
   }
 })
 
+test('a repeat while the engine is busy shares the automatic send and never asks for approval', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  await live.connect()
+  const tool = tools.find(tool => tool.name === 'send_message')
+  const send = to => invoke(live, tool, { to, text: 'Once' }, { access: 'send', mcp: true })
+  live.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const first = send(friend)
+  await sleep(0)
+  assert.deepEqual(live.waiting(), [])
+  live.engine.pending.delete(-1)
+  const recipients = live.stillNewest ? [friend, 'Ann Lee'] : [friend]
+  const [sent, ...repeats] = await Promise.all([first, ...recipients.map(send)])
+  assert.equal(pushes().length, 1)
+  assert.equal(sent.state, 'sent')
+  for (const repeat of repeats) {
+    assert.deepEqual([repeat.request_id, repeat.state, repeat.repeated], [sent.request_id, 'unconfirmed', true])
+  }
+})
+
 test('a repeat reports what happened to the first one, and an unconfirmed send stays blocked after 5 minutes', { timeout: 30000 }, async t => {
   const { home, live } = await box(t)
   const { call, client } = await stdio(t)
