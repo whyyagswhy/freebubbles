@@ -51,8 +51,8 @@ function prepareStore(db) {
   if (missing('import_chats', 'group_id', 'own').length || mixed) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
-const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
-const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
+const staging = { 'history-chats': ['import_chats', 'import_keys'], 'history-messages': ['import_items'], 'history-attachments': ['import_files'] }
+const discard = (db, tables = ['import_state', ...Object.values(staging).flat()]) => db.exec(tables.map(table => `DELETE FROM ${table};`).join(''))
 const lastImport = db => db.prepare("SELECT token since FROM import_state WHERE phase='changes'").get()
 
 async function request(method, params) {
@@ -61,39 +61,32 @@ async function request(method, params) {
   return result
 }
 
-// iCloud can refuse an old token for good, and the engine reports that like a broken connection. So after a failed attempt
-// a list first asks for its first page without the token. If that fails too, the connection is broken and nothing counts.
-// After `limit` attempts in a row in which only the token failed, the list goes on from that first page.
-async function stage(db, method, limit, schema, save) {
+async function stage(db, method, limit, schema, save, refresh = false) {
   const state = db.prepare('SELECT token, done, coalesce(stalled, 0) stalled FROM import_state WHERE phase=?')
   const record = db.prepare(`INSERT INTO import_state VALUES (?,?,?,?)
     ON CONFLICT(phase) DO UPDATE SET token=excluded.token, done=excluded.done, stalled=excluded.stalled`)
-  // The other tokens are often refused too. One more failed attempt is enough for them.
-  const doubtOthers = db.prepare(`UPDATE import_state SET stalled=max(coalesce(stalled, 0), ?)
-    WHERE phase<>? AND phase GLOB 'history-*' AND done=0 AND token IS NOT NULL`)
   const resumed = state.get(method)
-  if (resumed?.done) return
-  const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish() })
-  const ask = async params => page.parse(await request(method, params))
+  if (resumed?.done && !refresh) return
+  const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish(), restarted: z.boolean().optional() })
   let token = resumed?.token ?? undefined
-  const proof = token && resumed.stalled ? await ask({ proof: true }) : undefined
-  let first = resumed?.stalled >= limit ? proof : undefined
-  const restarted = Boolean(first)
-  if (restarted) token = undefined
-  else if (token) await retryBusy(db, () => record.run(method, token, 0, resumed.stalled + 1), { worker: true })
+  let checkToken = token && resumed.stalled >= limit
+  if (token && !checkToken) await retryBusy(db, () => record.run(method, token, 0, resumed.stalled + 1), { worker: true })
+  let replaying = false
   do {
-    const { items, next, token: latest } = first ?? await ask({ token })
+    const { items, next, token: latest, restarted } = page.parse(await request(method, { token, checkToken }))
     check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
     await retryBusy(db, () => transaction(db, () => {
+      if (restarted) discard(db, staging[method])
       for (const item of items) {
         const parsed = schema.safeParse(item)
         if (parsed.success) save(parsed.data)
       }
       record.run(method, next ?? latest ?? null, next === null ? 1 : 0, 0)
-      if (first) doubtOthers.run(limit - 1, method)
     }), { worker: true })
-    first = undefined
-    if (!restarted || next === null) parentPort.postMessage({ advanced: true })
+    checkToken = false
+    replaying ||= restarted
+    const advanced = next === null ? items.length > 0 || latest !== token : !replaying
+    if (advanced) parentPort.postMessage({ advanced: true })
     token = next
   } while (token)
 }
@@ -253,7 +246,7 @@ async function importHistory(db, { since, attachments, changes }) {
   await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
     const last = lastImport(db)
-    limit = last ? 6 : 2
+    limit = last ? 6 : 1
     if (last && changes) since = last.since ?? undefined
     if (last && !changes) discard(db)
   }), { worker: true })
@@ -262,11 +255,13 @@ async function importHistory(db, { since, attachments, changes }) {
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
   const oldKey = db.prepare('INSERT OR IGNORE INTO import_links VALUES (lower(?),?)')
-  await stage(db, 'history-chats', limit, cloudChat, ({ id, keys, old_keys, members, title, service, group_id, own }) => {
+  const refreshChats = Boolean(db.prepare("SELECT 1 FROM import_state WHERE phase='history-chats' AND done=1 AND token IS NOT NULL").get())
+  const chats = () => stage(db, 'history-chats', limit, cloudChat, ({ id, keys, old_keys, members, title, service, group_id, own }) => {
     chat.run(id, title ?? null, JSON.stringify(members), group_id ?? null, service === 'sms' ? null : own ?? null)
     for (const name of keys) key.run(name, id)
     for (const name of old_keys) oldKey.run(name, id)
-  })
+  }, refreshChats)
+  if (!refreshChats) await chats()
   const item = db.prepare('INSERT OR IGNORE INTO import_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
   await stage(db, 'history-messages', limit, cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
     new Date(m.time).toISOString(), m.service ?? null, m.text ?? null, m.reply_to ?? null, m.reaction ?? null,
@@ -275,6 +270,7 @@ async function importHistory(db, { since, attachments, changes }) {
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
   await stage(db, 'history-attachments', limit, cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
     f.uti ?? null, f.size ?? null))
+  if (refreshChats) await chats()
   const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result

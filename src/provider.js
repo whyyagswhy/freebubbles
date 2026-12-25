@@ -1013,9 +1013,7 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  // Asks again for a page that failed, because the next attempt comes a minute or more later.
-  // A send cannot start during a request, so the pause lasts at least as long as the request did.
-  async historyPage(method, { proof, ...params }, patience) {
+  async historyPage(method, { checkToken, ...params }, patience) {
     const { engine } = this
     const start = performance.now()
     let failed
@@ -1026,9 +1024,20 @@ export class OpenBubbles extends Reviewed {
       } catch (error) {
         const now = performance.now()
         failed ??= now
-        if (error.code !== 'history_failed' || !(params.token || proof) || now - start >= patience) throw Object.assign(error, { waited: now - failed })
+        if (error.code !== 'history_failed' || !params.token || now - start >= patience) {
+          if (checkToken && error.code === 'history_failed') break
+          throw Object.assign(error, { waited: now - failed })
+        }
         await changeOrTimeout(engine.closed.promise, Math.max(pause, now - asked))
       }
+    }
+    let first
+    try {
+      first = await engine.call(method, {})
+      return await engine.call(method, params)
+    } catch (error) {
+      if (first && error.code === 'history_failed') return { ...first, restarted: true }
+      throw Object.assign(error, { waited: performance.now() - failed })
     }
   }
 

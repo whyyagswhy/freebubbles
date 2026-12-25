@@ -747,7 +747,7 @@ test('while a page waits to be asked for again, a send goes out and a stop is qu
 
 test('time spent on asking again for a page never puts the next attempt off', { timeout: 30000 }, async t => {
   box(t)
-  const attempts = async (choice, spent) => {
+  const attempts = async (choice, spent, progressAt) => {
     saveHistory(choice)
     t.mock.timers.enable({ apis: ['setTimeout'] })
     syncBuiltinESMExports()
@@ -756,7 +756,7 @@ test('time spent on asking again for a page never puts the next attempt off', { 
     const provider = { online() {}, engine: {}, async syncHistory({ patience }) {
       minutes.push(Math.round(now / 60000))
       if (patience) now += spent
-      throw Object.assign(new Problem('history_failed', 'The line is down.'), patience && { waited: spent })
+      throw Object.assign(new Problem('history_failed', 'The line is down.'), { advanced: minutes.at(-1) === progressAt }, patience && { waited: spent })
     } }
     const following = followHistory(provider)
     while (now < 250 * 60000) {
@@ -775,6 +775,7 @@ test('time spent on asking again for a page never puts the next attempt off', { 
   assert.deepEqual(await attempts('imported', 423000), today)
   assert.deepEqual(await attempts('wanted', 0), today)
   assert.deepEqual(await attempts('wanted', 423000), [0, 15, 31, 63, 123, 183, 243])
+  assert.deepEqual(await attempts('imported', 0, 63), [0, 1, 3, 7, 15, 31, 63, 64, 66, 70, 78, 94, 126, 186, 246])
 })
 
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {

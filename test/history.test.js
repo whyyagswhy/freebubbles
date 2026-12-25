@@ -118,12 +118,11 @@ test('an interrupted import resumes from its token, and starts a list over only 
   assert.equal(cli('history', 'import').error.code, 'history_failed')
   assert.equal(cli('status').messages, 1)
   assert.match(cli('history', 'import').error.message, /resume/)
-  assert.equal(cli('history', 'import').error.code, 'history_failed')
   delete process.env.FAKE_FAILURE
   const log = requests(home).length
   assert.equal(cli('history', 'import').imported_messages, 2)
   assert.deepEqual(requests(home).slice(log).filter(line => line.startsWith('history-')),
-    ['history-messages ', 'history-messages page2', 'history-attachments'])
+    ['history-messages page2', 'history-attachments'])
 
   process.env.FAKE_FAILURE = 'history_failed'
   assert.equal(cli('history', 'import').error.code, 'history_failed')

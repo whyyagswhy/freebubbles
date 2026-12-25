@@ -8,7 +8,6 @@ const lists = ['history-chats', 'history-messages', 'history-attachments']
 const ann = 'tel:+15550100001'
 const message = n => ({ kind: 'message', id: `m${n}`, chat: ann.slice(4), direct: ann, sender: ann, time: `2026-02-01T00:00:0${n}.000Z`, text: `text ${n}` })
 
-// iCloud with two items in a page. `refused` holds lists whose tokens it refuses, `broken` says which requests fail.
 async function open(t) {
   liveFixture(t)
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
@@ -33,7 +32,7 @@ async function open(t) {
   }
   const update = () => run({ changes: true })
   const ids = () => provider.db.prepare("SELECT id FROM messages WHERE id GLOB 'm*' ORDER BY id").all().map(({ id }) => id)
-  return { cloud, run, update, ids }
+  return { cloud, run, update, ids, locate: id => provider.locate(id).chat }
 }
 
 const failed = { new: undefined, code: 'history_failed', advanced: false }
@@ -43,44 +42,45 @@ test('after a finished import, no number of failed tries makes a list start over
   assert.equal((await run()).new, 3)
   cloud.broken = () => true
   assert.deepEqual(await update(), { ...failed, asked: ['chats 0:0'] })
-  for (let i = 0; i < 12; i++) assert.deepEqual(await update(), { ...failed, asked: ['chats -'] })
+  for (let i = 0; i < 5; i++) assert.deepEqual(await update(), { ...failed, asked: ['chats 0:0'] })
+  for (let i = 0; i < 7; i++) assert.deepEqual(await update(), { ...failed, asked: ['chats 0:0', 'chats -'] })
   cloud.broken = () => false
   cloud.items['history-messages'].push(message(4))
-  assert.deepEqual(await update(), { new: 1, code: undefined, advanced: undefined, asked: ['chats -', 'chats 0:0', 'messages 0:3', 'attachments 0:0'] })
+  assert.deepEqual(await update(), { new: 1, code: undefined, advanced: undefined, asked: ['chats 0:0', 'messages 0:3', 'attachments 0:0'] })
   assert.deepEqual(await update(), { new: 0, code: undefined, advanced: undefined, asked: ['chats 0:0', 'messages 0:4', 'attachments 0:0'] })
   assert.deepEqual(ids(), ['m1', 'm2', 'm3', 'm4'])
 })
 
 test('a list whose token iCloud refuses starts over after six tries, and only that list', { timeout: 40000 }, async t => {
-  const { cloud, run, update, ids } = await open(t)
+  const { cloud, run, update, ids, locate } = await open(t)
   await run()
   cloud.age = 1
   cloud.refused.add('history-messages')
-  cloud.items['history-messages'].push(message(4))
-  assert.deepEqual(await update(), { ...failed, advanced: true, asked: ['chats 0:0', 'messages 0:3'] })
-  for (let i = 0; i < 5; i++) {
-    assert.deepEqual(await update(), { ...failed, asked: ['messages -', 'messages 0:3'] })
-    cloud.broken = () => true
-    assert.deepEqual(await update(), { ...failed, asked: ['messages -'] })
-    cloud.broken = () => false
-  }
+  assert.deepEqual(await update(), { ...failed, asked: ['chats 0:0', 'messages 0:3'] })
+  for (let i = 0; i < 5; i++) assert.deepEqual(await update(), { ...failed, asked: ['messages 0:3'] })
+  cloud.items['history-chats'].push({ id: 'group:new', keys: ['new'], members: [ann] })
+  cloud.items['history-messages'].push({ ...message(4), chat: 'new', direct: undefined })
   cloud.broken = (method, token) => token === '1:2'
-  assert.deepEqual(await update(), { ...failed, asked: ['messages -', 'messages 1:2'] })
+  assert.deepEqual(await update(), { ...failed, asked: ['messages 0:3', 'messages -', 'messages 0:3', 'messages 1:2'] })
   cloud.broken = () => false
-  assert.deepEqual(await update(), { new: 1, code: undefined, advanced: undefined, asked: ['messages 1:2', 'attachments -', 'attachments 0:0'] }, 'it goes on from its first page')
+  const resumed = await update()
+  assert.equal(locate('m4'), 'group:new')
+  assert.deepEqual(resumed, { new: 1, code: undefined, advanced: undefined, asked: ['messages 1:2', 'attachments 0:0', 'chats 0:0'] })
   assert.deepEqual(ids(), ['m1', 'm2', 'm3', 'm4'])
-  assert.deepEqual((await update()).asked, ['chats 0:0', 'messages 1:4', 'attachments 0:0'])
+  assert.deepEqual((await update()).asked, ['chats 0:1', 'messages 1:4', 'attachments 0:0'])
 })
 
-test('once iCloud refused one list, one more try is enough for the others', { timeout: 40000 }, async t => {
+test('a refusal on one list does not count against another, and a token that works on recheck wins', { timeout: 40000 }, async t => {
   const { cloud, run, update, ids } = await open(t)
   await run()
   cloud.age = 1
-  for (const list of lists) cloud.refused.add(list)
+  cloud.refused.add('history-chats')
+  let failures = 7
+  cloud.broken = (method, token) => method === 'history-messages' && token && failures-- > 0
   cloud.items['history-messages'].push(message(4))
   for (let i = 0; i < 6; i++) assert.deepEqual([(await update()).code, cloud.asked.at(-1)], ['history_failed', 'chats 0:0'])
-  assert.deepEqual(await update(), { ...failed, advanced: true, asked: ['chats -', 'messages -', 'messages 0:3'] })
-  assert.deepEqual(await update(), { ...failed, advanced: true, asked: ['messages -', 'messages 1:2', 'attachments -', 'attachments 0:0'] })
-  assert.deepEqual(await update(), { new: 1, code: undefined, advanced: undefined, asked: ['attachments -'] })
+  assert.deepEqual(await update(), { ...failed, advanced: true, asked: ['chats 0:0', 'chats -', 'chats 0:0', 'messages 0:3'] })
+  for (let i = 0; i < 5; i++) assert.deepEqual(await update(), { ...failed, asked: ['messages 0:3'] })
+  assert.deepEqual(await update(), { new: 1, code: undefined, advanced: undefined, asked: ['messages 0:3', 'messages -', 'messages 0:3', 'attachments 0:0', 'chats 1:0'] })
   assert.deepEqual(ids(), ['m1', 'm2', 'm3', 'm4'])
 })
