@@ -31,7 +31,6 @@ function find(db, id, owner) {
   return row
 }
 
-// Only an open task can change. Whoever ends it first decides the result, and everyone reads the same one.
 const change = (db, id, fields) => retryBusy(db, () => db.prepare(`UPDATE tasks
   SET ${Object.keys(fields).map(name => `${name}=:${name}`)} WHERE id=:id AND state='working'`).run({ id, ...fields }))
 
@@ -49,7 +48,6 @@ async function start(context, { name, later }, args, owner) {
   return { resultType: 'task', ...view(row) }
 }
 
-// Holds the question open until the task ends, so that the client hears of it at once.
 async function follow(session, id, owner, options) {
   const until = performance.now() + holdMs
   let input
@@ -59,7 +57,9 @@ async function follow(session, id, owner, options) {
     const news = provider.engine?.failure ? undefined : provider.engine?.nextChange()
     const row = find(provider.db, id, owner)
     if (row.state !== 'working') return row
-    const { later, ...tool } = tools.find(item => item.name === row.tool)
+    const tool = tools.find(item => item.name === row.tool)
+    if (!tool?.later) throw new ProtocolError(-32602, 'This version cannot follow that task.')
+    const { later } = tool
     const seen = later.look(prepare(provider, tool, options), input ?? JSON.parse(row.input), Date.now() >= row.ends)
     if (seen.result) {
       await change(provider.db, id, { state: 'completed', note: null, changed: Date.now(), result: JSON.stringify(tidy(provider, seen.result)) })
@@ -81,7 +81,6 @@ export function serveTasks(server, session, { owner, guard, shown, ...options })
     const input = request.params?.arguments ?? {}
     if (!tool) return next(request, context)
     if (!takesTasks(context)) {
-      // Claude Code can list the tools as a client that takes tasks and then make calls that cannot become one.
       const shorter = shown.tasks && tool.later.shorten?.(input)
       return next(shorter ? { ...request, params: { ...request.params, arguments: shorter } } : request, context)
     }
@@ -103,7 +102,7 @@ export function serveTasks(server, session, { owner, guard, shown, ...options })
       throw error instanceof Problem ? new ProtocolError(-32603, error.message) : error
     }
   })
-  serve('tasks/get', async (id, { signal }) => view(await follow(session, id, owner, { ...options, signal })))
+  serve('tasks/get', async (id, { signal }) => ({ resultType: 'complete', ...view(await follow(session, id, owner, { ...options, signal })) }))
   serve('tasks/update', id => {
     find(session.provider.db, id, owner)
     return {}

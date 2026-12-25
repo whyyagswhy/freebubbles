@@ -125,8 +125,8 @@ export const tools = [
       return { messages: messages.map(m => messageView(m, now)), cursor }
     },
     later: {
-      schema: { timeout: z.int().min(0).max(longestTask).default(longestTask).describe(`Seconds to wait, up to ${longestTask}, which is a day and the default. If it returns empty sooner, call again with after`) },
-      shorten: input => input.timeout > longestWait && input.timeout <= longestTask ? { ...input, timeout: longestWait } : input,
+      schema: { timeout: z.int().min(0).max(longestTask).default(longestTask).describe('Seconds. Default: one day. If empty, retry with after') },
+      shorten: ({ timeout, ...rest }) => Number.isInteger(timeout) && timeout > longestWait && timeout <= longestTask && { ...rest, timeout: longestWait },
       start: ({ provider, people }, { chat, after, timeout }) =>
         ({ input: { chat: chat && people.findChat(chat).id, after: after ?? provider.latest() }, seconds: timeout, note: 'Waiting for a message' }),
       look({ provider, people }, { chat, after }, over) {

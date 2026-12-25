@@ -145,7 +145,7 @@ export function localApplication(provider, origin, write) {
   const access = tokenAccess(provider.storage, write)
   return serveMcp(base(origin), provider, ({ bearer }) => {
     const level = bearer && access(bearer)
-    return level && { access: () => level === 'read' || readAccess(provider.storage) === 'read' ? 'read' : 'ask' }
+    return level && { owner: keySecret(bearer), access: () => level === 'read' || readAccess(provider.storage) === 'read' ? 'read' : 'ask' }
   }, { denied: (req, res) => res.set('WWW-Authenticate', 'Bearer realm="freebubbles"').sendStatus(401) })
 }
 

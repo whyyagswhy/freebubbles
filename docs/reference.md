@@ -23,6 +23,12 @@
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
+## Wait in an MCP client
+
+`wait_for_messages` can run as a [task](https://modelcontextprotocol.io/extensions/tasks/overview) if the client supports it. The default and maximum wait are then one day. A message already in the store returns at once. Without tasks, the default is 30 seconds and the maximum is 45.
+
+Keep the receiver running. A client that reconnects with the same access can use `tasks/get` with the task ID until one day after the wait's deadline. Reading the same completed task returns the same result. To continue, pass its `cursor` as `after`. If the task expired, use the last cursor you saved before the wait. Stopping a task stops only the wait.
+
 ## SMS
 
 SMS and MMS go through your iPhone, with text, photos and files.

@@ -46,7 +46,7 @@ export function createServer(session, { access = 'read', guard = () => {}, local
     (!tool.write || level() !== 'read'))
   const shown = { tasks: false }
   server.setRequestHandler('tools/list', (request, context) => {
-    shown.tasks = takesTasks(context)
+    shown.tasks = era === 'modern' && takesTasks(context)
     return { tools: tools.filter(offered).map(tool => describe(tool, { local, origin, tasks: shown.tasks })) }
   })
   if (era === 'modern') serveTasks(server, session, { owner, guard, shown, local, access: allowed })

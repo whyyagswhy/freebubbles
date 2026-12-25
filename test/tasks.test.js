@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { z } from 'zod'
-import { Client } from '@modelcontextprotocol/client'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { OpenBubbles } from '../src/provider.js'
-import { cli, liveFixture } from './support.js'
+import { cli, isolate, liveFixture, service } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
 const other = 'tel:+15550100001'
@@ -71,7 +72,9 @@ test('a client without tasks sees what it saw before', { timeout: 30000 }, async
   const offered = async ({ client }) => (await client.listTools()).tools
   assert.deepEqual(await offered(plain), await offered(old))
   const longest = tools => tools.find(tool => tool.name === 'wait_for_messages').inputSchema.properties.timeout.maximum
-  assert.deepEqual([longest(await offered(old)), longest(await offered(able))], [45, 86400])
+  const extended = await offered(able)
+  assert.ok(Buffer.byteLength(JSON.stringify({ tools: extended })) < 12000)
+  assert.deepEqual([longest(await offered(old)), longest(extended)], [45, 86400])
   for (const { call } of [old, plain]) {
     assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
     assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
@@ -79,6 +82,39 @@ test('a client without tasks sees what it saw before', { timeout: 30000 }, async
   const { taskId } = await able.call('wait_for_messages')
   await assert.rejects(plain.get(taskId), { code: -32021 })
   await assert.rejects(old.client.request({ method: 'tasks/get', params: { taskId } }, anything))
+})
+
+test('HTTP keeps the old limits without tasks and separates local tokens', async t => {
+  const home = isolate(t)
+  const { resource } = await service(t)
+  let resultType
+  const open = async (access, options) => {
+    const token = await readFile(join(home, 'demo', `${access}.token`), 'utf8')
+    const transport = new StreamableHTTPClientTransport(new URL(resource), {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      fetch: async (url, init) => {
+        const response = await fetch(url, init)
+        if (init.body && JSON.parse(init.body).method === 'tasks/get') resultType = (await response.clone().json()).result?.resultType
+        return response
+      }
+    })
+    return agent(t, { transport, ...options })
+  }
+  const old = await open('read', { tasks: false, mode: 'legacy' })
+  const plain = await open('read', { tasks: false })
+  assert.deepEqual((await old.client.listTools()).tools, (await plain.client.listTools()).tools)
+  for (const { call } of [old, plain]) {
+    assert.deepEqual((await call('wait_for_messages', { timeout: 0 })).messages, [])
+    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+  }
+  const writer = await open('write')
+  const reader = await open('read')
+  const { taskId } = await writer.call('wait_for_messages')
+  await assert.rejects(reader.get(taskId), { code: -32602 })
+  await assert.rejects(reader.ask('tasks/cancel', { taskId }), { code: -32602 })
+  await writer.ask('tasks/cancel', { taskId })
+  assert.equal((await writer.get(taskId)).status, 'cancelled')
+  assert.equal(resultType, 'complete')
 })
 
 test('a call that cannot become a task may still ask for the long wait that the list offered', { timeout: 30000 }, async t => {
@@ -99,6 +135,7 @@ test('a wait becomes a task that ends once, as soon as the message arrives', { t
   box(t)
   const { receive } = await receiver(t)
   const { call, ask, get, finish } = await agent(t)
+  assert.equal((await call('get_status')).connected, true)
   const started = performance.now()
   const task = await call('wait_for_messages', { chat: friend })
   assert.ok(performance.now() - started < 2000)
@@ -146,7 +183,7 @@ test('a wait outlives the client, the server and the engine, and loses and repea
 
 test('a wait that ran out, was stopped or is too old says so', { timeout: 30000 }, async t => {
   box(t)
-  const { live } = await receiver(t)
+  const { live, receive } = await receiver(t)
   const { ask, call, get, finish } = await agent(t)
   const short = await call('wait_for_messages', { timeout: 1 })
   const { answer } = await finish(short.taskId)
@@ -154,8 +191,14 @@ test('a wait that ran out, was stopped or is too old says so', { timeout: 30000 
   const stopped = await call('wait_for_messages')
   await ask('tasks/cancel', { taskId: stopped.taskId })
   assert.equal((await get(stopped.taskId)).status, 'cancelled')
-  live.db.prepare('UPDATE tasks SET ends=? WHERE id=?').run(Date.now() - 86400001, short.taskId)
-  await assert.rejects(get(short.taskId), { code: -32602 })
+  const lost = await call('wait_for_messages', { after: answer.cursor })
+  receive('while away')
+  await live.engine.call('status')
+  live.db.prepare('UPDATE tasks SET ends=? WHERE id=?').run(Date.now() - 86400001, lost.taskId)
+  await assert.rejects(get(lost.taskId), { code: -32602 })
+  const recovered = await call('wait_for_messages', { after: answer.cursor, timeout: 0 })
+  assert.deepEqual(recovered.messages.map(message => message.id), ['while away'])
+  assert.deepEqual((await call('wait_for_messages', { after: recovered.cursor, timeout: 0 })).messages, [])
   await assert.rejects(get('made-up'), { code: -32602 })
 })
 
