@@ -115,6 +115,8 @@ private class Session(
                 emit("event" to "send_confirm", "uuid" to event.uuid, "ok" to ok, "ack" to id)
                 confirmations[event.uuid]?.complete(ok)
             }
+            // Not confirmed to Apple. It can be a second copy of a message that did arrive, so Node looks for the ID.
+            is PushEvent.FailedDecryption -> emit("event" to "not_decrypted", "message" to event.guid, "ack" to id)
             else -> acknowledger.ack(id)
         }
     }
@@ -379,7 +381,7 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
             try { continueWithoutFacetime(stateDir, list) } catch (_: Throwable) {}
         }
         val handle = try {
-            startSession(stateDir, config, connection, client, account0, list, identity0, circle, pipeline)
+            startSession(stateDir, config, connection, client, account0, list, registered.identity, circle, pipeline)
         } catch (_: Throwable) {
             return mapOf("state" to "session_error")
         }
@@ -564,7 +566,14 @@ fun main(args: Array<String>) {
         val (state, lockPath) = args
         RandomAccessFile(lockPath, "rw").use { file ->
             val lock = file.channel.tryLock() ?: return emit("error" to "engine_busy")
-            lock.use { runBlocking { serve(state) } }
+            lock.use {
+                try {
+                    keepOldState(File(state).toPath().toAbsolutePath())
+                } catch (_: Exception) {
+                    return emit("error" to "state_not_kept")
+                }
+                runBlocking { serve(state) }
+            }
         }
     } catch (_: Throwable) {
         emit("error" to "engine_error")

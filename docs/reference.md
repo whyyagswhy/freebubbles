@@ -9,6 +9,7 @@
 - `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again.
 - `freebubbles setup --contacts --no-history` imports only contacts.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
+- `undecrypted_messages` in `freebubbles status` counts messages of the last 30 days that Apple delivered but this machine could not decrypt. iCloud can still bring them.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
 
 | Error | Fix |
@@ -65,9 +66,33 @@ freebubbles --mode offline search "map"
 ## Where data lives
 
 - `~/.freebubbles/state` holds the Apple session. Anyone who copies it can send as you.
+- `~/.freebubbles/state-before-209` is the session as version 0.6.3 or older left it. Versions up to 0.6.3 cannot read the current one. Delete the copy when you do not want to go back.
 - `~/.local/share/freebubbles` holds the messages in plain text. `FREEBUBBLES_HOME` changes the location.
 
 For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `freebubbles setup --state PATH`.
+
+## Go back to version 0.6.3
+
+**Going back can lose messages without warning.** The newer engine registers with Apple and can receive messages in a format (`pair-tetra`) that 0.6.3 does not appear to support. Restoring the files does not undo that registration. Keep the newer state until you have checked delivery both ways. You may need to sign in again.
+
+1. Turn off daily updates with `freebubbles update --no-auto`. Stop the background service and every other freebubbles command.
+2. Install version 0.6.3, for example with `npm install -g freebubbles@0.6.3`. If the service ran another copy of freebubbles, run `freebubbles service install` with this one after step 3.
+3. Choose the copy from before the update, not just the highest numbered one. Check that it belongs to the right account and is complete. With a custom `--state` folder, substitute its path below.
+
+   ```bash
+   state=$HOME/.freebubbles/state
+   copy=$state-before-209
+   test -f "$copy/account.plist" && test -f "$copy/hw_info.plist" &&
+     restore=$(mktemp -d -- "$state-restore.XXXXXXXX") &&
+     cp -aT -- "$copy" "$restore/old" &&
+     mv -T -- "$state" "$restore/new" &&
+     mv -T -- "$restore/old" "$state"
+   ```
+
+   If interrupted, keep the receiver stopped. If the state directory is absent, the copy is complete: finish the last `mv` in the same shell. Otherwise, check which state is in place before trying again. The newer state is in `$restore/new` once the first `mv` succeeds.
+4. Start the receiver again. Check new messages in both directions on the other device. A connected status or an accepted send alone does not prove delivery.
+
+Stored messages, cursors and iCloud import progress stay in the store. Changes to the sign-in since the update, including a later `freebubbles history unlock`, do not carry over. Repeat those steps if needed.
 
 ## Sign out and remove everything
 

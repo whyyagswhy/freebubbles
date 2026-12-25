@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -178,6 +178,7 @@ console.log(createHash('sha256').update(readFileSync(0)).digest('hex') + '  -')
 const fs = require('node:fs')
 const [src, dest] = process.argv.slice(-2)
 if (process.env.FAIL_ADAPTER && dest.endsWith('/daemon.jar')) process.exit(1)
+if (process.env.KILL_AT && dest.endsWith(process.env.KILL_AT)) process.kill(process.ppid, 'SIGKILL')
 fs.renameSync(src, dest)
 `)
   const build = (args = [], extra) => f.run('bash', [join(src, 'build.sh'), ...args, dest], extra)
@@ -218,6 +219,63 @@ test('an adapter publish failure rolls a newly staged runtime back', t => {
   assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')
   assert.equal(readFileSync(join(f.ob, '.archive-sha256'), 'utf8'), f.previous)
   assert.equal(readFileSync(f.adapter, 'utf8'), 'old adapter')
+})
+
+test('an update that is killed never leaves the old adapter with the new runtime, and the next one finishes it', t => {
+  for (const at of ['/previous.jar', '/previous', '/installed/OpenBubbles', '/installed/daemon.jar']) {
+    const f = engineFixture(t)
+    writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
+    assert.equal(f.build([], { KILL_AT: at }).signal, 'SIGKILL', at)
+    const runtime = existsSync(f.ob) && readFileSync(join(f.ob, f.backend), 'utf8')
+    if (runtime === 'new runtime') assert.ok(!existsSync(f.adapter) || sha256(f.adapter) === sha256('engine/daemon.jar'), at)
+    writeFileSync(join(dirname(f.adapter), '.build.notes'), 'mine')
+    const unrelated = join(dirname(f.adapter), '.build.12345678')
+    mkdirSync(unrelated)
+    writeFileSync(join(unrelated, 'keep'), 'mine')
+    f.fake('mktemp', '#!/bin/sh\nexit 1\n')
+    assert.notEqual(f.build().status, 0)
+    assert.ok(existsSync(join(f.ob, f.backend)), at)
+    rmSync(join(f.bin, 'mktemp'))
+    assert.equal(f.build().status, 0, at)
+    assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'new runtime')
+    assert.equal(sha256(f.adapter), sha256('engine/daemon.jar'))
+    assert.equal(readFileSync(join(unrelated, 'keep'), 'utf8'), 'mine')
+    assert.deepEqual(readdirSync(dirname(f.adapter)).filter(name => name.startsWith('.build.')).sort(), ['.build.12345678', '.build.notes'])
+  }
+})
+
+test('a new runtime waits until there is room to keep a copy of the sign-in', t => {
+  const f = engineFixture(t)
+  writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
+  const data = join(f.home, 'data/openbubbles')
+  const state = join(f.home, 'account/state')
+  mkdirSync(data, { recursive: true })
+  mkdirSync(state, { recursive: true })
+  writeFileSync(join(data, 'session.json'), '{}')
+  writeFileSync(join(state, 'account.plist'), 'saved sign-in')
+  f.fake('node', readFileSync(join(f.bin, 'node'), 'utf8').replace('-p) echo linux-x64 ;;', `-p) if [ $# -gt 2 ]; then echo '${state}'; else echo linux-x64; fi ;;`))
+  f.fake('du', '#!/bin/sh\necho 4\n')
+  f.fake('head', '#!/bin/sh\nprintf part\nexit 1\n')
+  const env = { FREEBUBBLES_HOME: join(f.home, 'data') }
+  const result = f.build([], env)
+  assert.equal(result.status, 3)
+  assert.match(result.stderr, /No room to keep a copy of your sign-in.*Nothing was changed/)
+  assert.equal(existsSync(f.downloads), false)
+  assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')
+  assert.equal(readFileSync(f.adapter, 'utf8'), 'old adapter')
+  assert.deepEqual(readdirSync(dirname(state)), ['state'])
+
+  rmSync(join(f.bin, 'head'))
+  const inside = join(f.ob, 'state')
+  mkdirSync(inside)
+  writeFileSync(join(inside, 'account.plist'), 'saved sign-in')
+  const refused = f.build([], { ...env, FREEBUBBLES_STATE: inside })
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /which an update replaces. Nothing was changed/)
+  assert.ok(existsSync(join(inside, 'account.plist')))
+  assert.equal(f.build([], env).status, 0)
+  assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'new runtime')
+  assert.deepEqual(readdirSync(dirname(state)), ['state'])
 })
 
 test('an incomplete managed runtime with a matching pin is repaired', t => {

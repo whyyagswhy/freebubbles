@@ -25,6 +25,20 @@ const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters,
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
+
+// The engine could not decrypt these. Another copy can still arrive, live or from iCloud, so only those that are not stored count.
+function recordUndecrypted(db, { message, ack }) {
+  db.exec("DELETE FROM undecrypted WHERE time < datetime('now', '-30 days')")
+  db.prepare("INSERT OR IGNORE INTO undecrypted VALUES (?, datetime('now'))").run(message?.toUpperCase() ?? `event ${ack}`)
+  return false
+}
+
+function countUndecrypted(db) {
+  const { missing } = db.prepare(`SELECT count(*) missing FROM undecrypted u WHERE time >= datetime('now', '-30 days')
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE id IN (u.message, lower(u.message)))
+    AND NOT EXISTS (SELECT 1 FROM events WHERE id IN (u.message, lower(u.message)))`).get()
+  return missing ? { undecrypted_messages: missing } : {}
+}
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
@@ -66,7 +80,7 @@ export class Archive {
   counts() {
     return { ...this.db.prepare(`SELECT (SELECT count(*) FROM chats) chats,
       (SELECT count(*) FROM contacts) contacts, (SELECT count(*) FROM messages) messages,
-      (SELECT coalesce(max(seq),0) FROM messages) cursor`).get(), ...countUnplaced(this.db) }
+      (SELECT coalesce(max(seq),0) FROM messages) cursor`).get(), ...countUndecrypted(this.db), ...countUnplaced(this.db) }
   }
 
   status() {
@@ -902,6 +916,7 @@ export class OpenBubbles extends Reviewed {
         delay = 500
         await this.watch(this.engine)
       } catch (error) {
+        await this.report(error instanceof Problem ? error : problem('engine_error'))
         onProblem(error)
       }
       if (!this.ended) await sleep(delay, undefined, { ref: owner })
@@ -965,6 +980,7 @@ export class OpenBubbles extends Reviewed {
 
   record(input) {
     if (input.event === 'send_confirm') return transaction(this.db, () => recordConfirm(this.db, input))
+    if (input.event === 'not_decrypted') return transaction(this.db, () => recordUndecrypted(this.db, input))
     const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, own, ...data } = frame.parse(input)
     const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
       id, sender, time, echo: sender === 'me' && !ack, target: target ?? null, data }

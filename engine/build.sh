@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=0bebb24221df1871e68c77107a8c5f88d9fff97ba5316fc545ce51203e04b129
+adapter_sha=cae46b3124d8b80feb04b4d35e293c62d297512948bfe710d64b50e8b0481d06
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -29,6 +29,24 @@ JS
   verify "$3" "$2"
 }
 
+# The first start of this engine keeps a copy of the saved sign-in. Without room for that, stop while the old engine is still in place.
+room_for_state() {
+  local session=${FREEBUBBLES_HOME:-"$HOME/.local/share/freebubbles"}/openbubbles/session.json state=${FREEBUBBLES_STATE:-} size trial
+  [[ -n $state || ! -f $session ]] || state=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).state ?? ""' "$session")
+  [[ -f $state/account.plist ]] || return 0
+  state=$(CDPATH='' cd -- "$state" && pwd -P)
+  [[ $state/ != "$dest/OpenBubbles/"* ]] || die "Your sign-in is in $state, which an update replaces. Nothing was changed. Move it out of $dest/OpenBubbles first."
+  [[ ! -e $state/state-version ]] || return 0
+  size=$(du -sk --exclude=logs "$state" 2>/dev/null | cut -f1) || true
+  if trial=$(mktemp -- "$state-before-209.XXXXXXXX") && exec 8> "$trial" && rm -f -- "$trial" &&
+     head -c "$((${size:-1024} * 1024))" /dev/urandom >&8; then
+    exec 8>&-
+  else
+    printf 'build.sh: %s\n' "No room to keep a copy of your sign-in next to $state. Nothing was changed. Free disk space, check that you can write there, and try again." >&2
+    exit 3
+  fi
+}
+
 complete() {
   [[ -f $1/lib/app/backend-jvm.jar && -x $1/lib/runtime/bin/java ]]
 }
@@ -45,13 +63,13 @@ if [[ ${1:-} == --refresh ]]; then refresh=true; shift; fi
 case $(node -p 'process.platform + "-" + process.arch') in
   linux-arm64)
     arch=aarch64
-    ob_sha=ef0ee2a75e95f215858347cce8e7bdb4451bf4a3a906fedc73824eca0d9d2447 ;;
+    ob_sha=eeaf0236c14c7ab21e9edb2608f30c128e9b7986c8b6481eeb7f7e39eb09f79a ;;
   linux-x64)
     arch=x64
-    ob_sha=fa22fc8c856520147de0c1e044f20ef9d213d711b90e93011d75eac9578567cc ;;
+    ob_sha=e8e1be3f45f1de29539eec5d39bad9891723af1e020584e689024eb6227229c2 ;;
   *) die 'Live mode requires Linux x64 or ARM64.' ;;
 esac
-ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B206/OpenBubbles-2.0.0%2B236-linux-$arch.tar.gz
+ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B209/OpenBubbles-2.0.0%2B236-linux-$arch.tar.gz
 
 src=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
@@ -61,7 +79,17 @@ dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
 exec 9<"$dest"
 flock 9
+# A build that was killed between two moves can hold the only runtime. Put it back before anything else can fail.
+for left in "$dest"/.build.????????; do
+  [[ -d $left && ! -L $left && -f $left/.freebubbles-build ]] || continue
+  if [[ ! -d $dest/OpenBubbles && -d $left/previous ]]; then
+    mv -T -- "$left/previous" "$dest/OpenBubbles"
+    [[ ! -f $left/previous.jar ]] || mv -T -- "$left/previous.jar" "$dest/daemon.jar"
+  fi
+  rm -rf -- "$left"
+done
 work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
+touch "$work/.freebubbles-build"
 replacing=false
 published=false
 cleanup() {
@@ -71,6 +99,9 @@ cleanup() {
     fi
     if [[ -d $work/previous ]]; then
       mv -T -- "$work/previous" "$dest/OpenBubbles" || return
+    fi
+    if [[ -f $work/previous.jar ]]; then
+      ln -- "$work/previous.jar" "$dest/daemon.jar" || return
     fi
   fi
   rm -rf -- "$work"
@@ -90,6 +121,7 @@ if [[ -e $ob || -L $ob ]]; then
     die "Existing engine files are not managed by this installer. Use a fresh destination."
 fi
 if $refresh || ! complete "$ob" || [[ $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
+  room_for_state
   fetch "$ob_url" "$ob_sha" "$work/openbubbles.tar.gz"
   tar -xzf "$work/openbubbles.tar.gz" -C "$work" \
     --exclude='OpenBubbles/lib/app/javafx-web-*.jar' \
@@ -125,6 +157,8 @@ fi
 
 if [[ -d $work/OpenBubbles ]]; then
   replacing=true
+  # The old adapter keeps no copy of the sign-in, so it must never run with the new runtime. Without an adapter nothing starts.
+  [[ ! -f $dest/daemon.jar ]] || mv -T -- "$dest/daemon.jar" "$work/previous.jar"
   [[ ! -d $dest/OpenBubbles ]] || mv -T -- "$dest/OpenBubbles" "$work/previous"
   mv -T -- "$work/OpenBubbles" "$dest/OpenBubbles"
 fi

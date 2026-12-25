@@ -757,6 +757,32 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   await until(() => has(provider, 'missed'))
 })
 
+test('a message that could not be decrypted is counted until a copy of it is stored', { timeout: 60000 }, async t => {
+  box(t)
+  const undecrypted = message => ({ event: 'not_decrypted', ...(message && { message }) })
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([undecrypted('ARRIVES'), undecrypted('LATER'), undecrypted('later'), undecrypted(), frame('ARRIVES')]))
+  const provider = open(t)
+  provider.stayOnline({ owner: true })
+  await until(() => has(provider, 'ARRIVES'))
+  assert.equal(provider.status().undecrypted_messages, 2)
+  await provider.receive({ event: 'not_decrypted', ack: 'again' })
+  await provider.receive({ event: 'not_decrypted', ack: 'again' })
+  assert.equal(provider.status().undecrypted_messages, 3, 'the same event again does not count twice')
+  provider.db.exec("DELETE FROM undecrypted WHERE message='event again'")
+  provider.db.prepare("INSERT INTO messages (id, chat, sender, time) VALUES ('later', ?, ?, ?)").run(friend, friend, new Date().toISOString())
+  assert.equal(provider.status().undecrypted_messages, 1)
+  provider.db.exec("UPDATE undecrypted SET time=datetime('now', '-31 days')")
+  assert.equal(provider.status().undecrypted_messages, undefined)
+})
+
+test('an engine that could not keep the old sign-in says what to do', { timeout: 30000 }, async t => {
+  const home = box(t)
+  writeFileSync(join(home, '.freebubbles/engine/OpenBubbles/lib/runtime/bin/java'), `#!/usr/bin/env node
+require('node:fs').writeSync(3, '{"error":"state_not_kept"}\\n')
+`)
+  await assert.rejects(open(t).connect(), { code: 'state_not_kept', message: /Your sign-in was not changed. Free disk space/ })
+})
+
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {
   const home = box(t)
   const text = 'one\u2028two\u2029three\u0085four\r\nfive caf\u00e9 \u65e5\u672c \ud83c\udf89'

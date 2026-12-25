@@ -21,7 +21,7 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
     return envelope + when (val body = message) {
         is PushChatMessage.ChangeParticipants -> mapOf("event" to "change_participants",
             "participants" to body.v1.newParticipants, "group_version" to body.v1.groupVersion.jsonNumber())
-        PushChatMessage.Delivered -> mapOf("event" to "delivered")
+        is PushChatMessage.Delivered -> mapOf("event" to "delivered")
         is PushChatMessage.Edit -> mapOf("event" to "edit", "target" to body.v1.tuuid,
             "part" to body.v1.editPart.jsonNumber(), "parts" to body.v1.newParts.map { it.partJson() })
         is PushChatMessage.EnableMessagesIniCloud -> mapOf("event" to "enable_messages_ini_cloud", "enabled" to body.v1)
@@ -33,14 +33,14 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
             "group_version" to body.v1.groupVersion.jsonNumber())
         PushChatMessage.MarkUnread -> mapOf("event" to "mark_unread")
         is PushChatMessage.Message -> body.v1.messageJson(verificationFailed)
-        PushChatMessage.MessageReadOnDevice -> mapOf("event" to "message_read_on_device")
+        is PushChatMessage.MessageReadOnDevice -> mapOf("event" to "message_read_on_device")
         is PushChatMessage.MoveToRecycleBin -> mapOf("event" to "move_to_recycle_bin") + body.v1.target.deleteJson()
         PushChatMessage.NotifyAnyways -> mapOf("event" to "notify_anyways")
         PushChatMessage.PeerCacheInvalidate -> mapOf("event" to "peer_cache_invalidate")
         is PushChatMessage.PermanentDelete -> mapOf("event" to "permanent_delete",
             "scheduled" to body.v1.isScheduled) + body.v1.target.deleteJson()
-        is PushChatMessage.React -> body.v1.reactionJson()
-        PushChatMessage.Read -> mapOf("event" to "read")
+        is PushChatMessage.React -> body.v2.reactionJson()
+        is PushChatMessage.Read -> mapOf("event" to "read")
         is PushChatMessage.RecoverChat -> mapOf("event" to "recover_chat", "chat" to body.v1.chatJson())
         PushChatMessage.RecoverProfile -> mapOf("event" to "recover_profile")
         is PushChatMessage.RenameMessage -> mapOf("event" to "rename_message", "name" to body.v1.newName)
@@ -50,8 +50,9 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
                 is SetTranscriptBackgroundMessage.Set -> false
             })
         is PushChatMessage.ShareProfile -> mapOf("event" to "share_profile")
-        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to body.v1,
+        is PushChatMessage.SmsConfirmSent -> mapOf("event" to "sms_confirm_sent", "ok" to (body.v1 != null),
             "verification_failed" to true.takeIf { verificationFailed })
+        is PushChatMessage.SmsReachabilityQuery, is PushChatMessage.SmsReachabilityResponse -> return null
         is PushChatMessage.Typing -> mapOf("event" to "typing", "typing" to body.v1, "app" to body.v2?.bundleId)
         PushChatMessage.Unschedule -> mapOf("event" to "unschedule")
         is PushChatMessage.Unsend -> mapOf("event" to "unsend", "target" to body.v1.tuuid,
@@ -235,7 +236,7 @@ internal fun pushMessage(
                 "sms" -> {
                     require(participants.all { it.startsWith("tel:") } && parts.all { it.isPlainText() || it.part is MessagePart.Attachment })
                     require(effect == null && replyGuid == null && subject == null)
-                    MessageType.Sms(false, requireNotNull(sender), null)
+                    MessageType.Sms(false, requireNotNull(sender), null, false)
                 }
                 else -> throw IllegalArgumentException("Unsupported service")
             }
@@ -259,12 +260,12 @@ internal fun pushMessage(
                 else -> throw IllegalArgumentException("Unsupported reaction")
             }
             require(emoji == null || reaction is Reaction.Emoji)
-            PushChatMessage.React(ReactMessage(requireNotNull(request.stringOrNull("target")?.takeIf { it.isNotEmpty() }),
-                part, ReactMessageType.React(reaction, enable), request.stringOrNull("text") ?: "", null))
+            PushChatMessage.React(MessageType.IMessage, ReactMessage(requireNotNull(request.stringOrNull("target")?.takeIf { it.isNotEmpty() }),
+                part, false, ReactMessageType.React(reaction, enable), request.stringOrNull("text") ?: "", null))
         }
         "read" -> {
             require(!request.stringOrNull("target").isNullOrEmpty())
-            PushChatMessage.Read
+            PushChatMessage.Read(false)
         }
         "typing" -> PushChatMessage.Typing(requireNotNull(request.opt("typing") as? Boolean), null)
         else -> throw IllegalArgumentException("Unsupported push kind")
