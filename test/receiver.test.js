@@ -23,7 +23,7 @@ function message(id, sender = 'peer') {
 }
 
 function emit(owner, id, sender) {
-  owner.engine.child.stdout.push(Buffer.from(message(id, sender)))
+  owner.engine.child.stdio[3].push(Buffer.from(message(id, sender)))
 }
 
 test('a bad event and a duplicate do not disconnect or wake a follower', { timeout: 10000 }, async t => {
