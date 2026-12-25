@@ -236,10 +236,13 @@ class MessageQueue {
 
   // Events that arrived together are stored together, or one by one if that fails.
   async drain(receive, engine) {
+    if (this.rest) await this.rest
     await this.arriving?.promise
+    let full = false
     while (this.busy && !engine.failure) {
       const events = this.take()
-      const pause = events.length === batchSize || this.checkpoints.size > 0
+      full = events.length === batchSize
+      const pause = full || this.checkpoints.size > 0
       let stored = false
       if (events.length > 1) try { stored = await engine.receiveBatch?.(events) } catch {}
       for (const event of events) {
@@ -254,6 +257,7 @@ class MessageQueue {
       }
       if (this.busy && pause) await yieldTurn()
     }
+    this.rest = full ? yieldTurn() : undefined
     this.spill?.db.close()
     this.spill = undefined
     this.memory.length = 0

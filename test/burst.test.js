@@ -97,6 +97,21 @@ test('a single message is stored in the turn in which it arrives', async t => {
   }
 })
 
+test('others get a turn after each 32 messages of a long burst', async t => {
+  const { db, push, settled } = receiver(t)
+  let last = 0
+  let most = 0
+  const look = setInterval(() => {
+    const { length } = stored(db)
+    most = Math.max(most, length - last)
+    last = length
+  })
+  t.after(() => clearInterval(look))
+  push(messages(3000))
+  await settled()
+  assert.ok(most <= 320, `${most} messages in a row`)
+})
+
 test('events that cannot be stored are skipped alone, also in the middle of a burst', async t => {
   const events = messages(100)
   const bad = new Set([20, 21, 50, 99])
@@ -251,7 +266,7 @@ test('what a send does with its answer comes before the events after it', { time
 
 test('an engine that reports a failure after messages closes with that reason and loses none of them', async t => {
   const { engine, db, push } = receiver(t)
-  const events = messages(50)
+  const events = messages(300)
   push([...events, { error: 'signed_out' }])
   assert.equal((await engine.closed.promise).code, 'signed_out')
   assert.deepEqual(stored(db), ids(events))
