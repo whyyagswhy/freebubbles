@@ -714,15 +714,15 @@ function breakPage(engine, left, ms = 0) {
   return asked
 }
 
-test('a page that fails is asked for again, so the import goes on and keeps its pages', { timeout: 30000 }, async t => {
+for (const [where, ms, patience] of [['a terminal', 0], ['the background', 1300, 3000]]) test(`a page that fails in ${where} is asked for again, so the import goes on and keeps its pages`, { timeout: 30000 }, async t => {
   const home = box(t)
   process.env.FAKE_LOG = join(home, 'requests')
   const provider = open(t)
   await provider.connect()
-  const asked = breakPage(provider.engine, 1, 1300)
-  assert.equal((await provider.syncHistory()).imported_messages, 2)
+  const asked = breakPage(provider.engine, 1, ms)
+  assert.equal((await provider.syncHistory({ patience })).imported_messages, 2)
   assert.equal(asked.length, 2)
-  assert.ok(asked[1].start - asked[0].end >= 1290, 'sends get as much time as the failed request took')
+  assert.ok(asked[1].start - asked[0].end >= Math.max(ms, 1000) - 10, 'sends get as much time as the failed request took')
   assert.deepEqual(lines(process.env.FAKE_LOG).filter(line => line.startsWith('history-')),
     ['history-chats ', 'history-messages ', 'history-messages page2', 'history-attachments'])
 })

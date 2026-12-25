@@ -1032,7 +1032,7 @@ export class OpenBubbles extends Reviewed {
     }
   }
 
-  async syncHistory({ since, attachments = false, changes = false, patience = 3000 } = {}) {
+  async syncHistory({ since, attachments = false, changes = false, patience = 1000 } = {}) {
     if (changes) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
