@@ -172,7 +172,7 @@ for await (const line of requestLines()) {
   } else if (method === 'history-download') {
     const [[record, path]] = Object.entries(files)
     if (record === process.env.FAKE_DEADLY) {
-      if (process.env.FAKE_HELPER) spawn('sleep', ['20'], { stdio: 'inherit', detached: true }).unref()
+      if (process.env.FAKE_HELPER) spawn('sleep', ['20'], { stdio: ['inherit', 'inherit', 'inherit', Number(channel)], detached: true }).unref()
       process.exit(134)
     }
     if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: 'no_record' })

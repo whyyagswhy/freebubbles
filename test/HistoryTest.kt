@@ -123,4 +123,12 @@ fun main() {
     check(joinReason(Exception("Token missing")) == "token_missing")
     check(joinReason(Exception("Credential is not verified")) == "credential_not_verified")
     check(joinReason(IllegalStateException("secret detail")) == "exception:IllegalStateException")
+    val secret = "0A1B-record https://files.example.invalid/key"
+    for ((message, reason) in mapOf(
+        "No record found? $secret" to "no_record", "No Asset!" to "no_asset", "No bundled asset!" to "no_asset",
+        "PCS key failed: $secret" to "no_key", "Ford chunk has no key! $secret" to "file_format", "HTTP status client error (404 Not Found) for url ($secret)" to "http:status_404",
+        "Response error 503 Service Unavailable" to "http:status_503", "HTTP error: $secret" to "http:unreachable",
+        "Cloudkit error $secret" to "cloudkit_error", "MMCS GET failed Some($secret)" to "file_refused",
+        "Too many requests!" to "too_many_requests", "410 $secret" to "exception:IllegalStateException"
+    )) check(downloadReason(IllegalStateException(message)) == reason) { reason }
 }
