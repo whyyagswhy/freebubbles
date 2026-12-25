@@ -37,8 +37,8 @@ export function pushConnection({ pid } = {}) {
 }
 
 // Waits between catch-ups that fail. The usual tries keep their times. If iCloud was out of reach, extra ones come between them:
-// one when it is back, and while that fails, more after 10, 20, 40... seconds. That distance keeps growing until an hour goes by
-// without an extra try, also when catch-ups work in between, so a network that comes and goes does not cause many.
+// one when it is back, and while that fails, more after 10, 20, 40... seconds. That distance also grows when catch-ups work
+// in between, so a network that comes and goes does not cause many. It starts again after an hour in which one could have come and did not.
 export class Outage {
   seen = false
   pause = 1000
@@ -69,12 +69,14 @@ export class Outage {
   async extra(signal) {
     const wait = ms => sleep(ms, undefined, { ref: false, signal })
     for (;;) {
-      while (!await reachable()) {
+      const back = await reachable()
+      signal.throwIfAborted()
+      if (!back) {
         this.seen = true
         await wait(this.pause)
         this.pause = Math.min(this.pause * 1.05, 30000)
+        continue
       }
-      signal.throwIfAborted()
       if (!this.seen || this.earliest > this.due) return new Promise(() => {})
       const now = performance.now()
       if (this.earliest <= now) {
