@@ -60,17 +60,19 @@ test('a remote client sees a photo as a small image and nothing else as one', { 
   assert.equal(await error('one.png', noisePng(2, 2), 3), 'unknown_attachment')
 })
 
-test('a large photo needs no more memory on a machine with many cores', { timeout: 60000 }, t => {
+test('when memory is low a large photo fits the one-thread memory budget', { timeout: 60000 }, t => {
   const path = join(isolate(t), 'large.png')
   writeFileSync(path, noisePng(4000, 3000, Buffer.alloc))
   const measure = (env, ...args) => {
-    const { stdout } = spawnSync('python3', ['-c', `import resource, subprocess, sys
+    const { status, stdout, stderr } = spawnSync('python3', ['-c', `import resource, subprocess, sys
 photo = subprocess.run(sys.argv[1:], capture_output=True, check=True).stdout
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, photo.hex())`, process.execPath, ...args], { encoding: 'utf8', env: { ...process.env, ...env } })
+    assert.equal(status, 0, stderr)
     const [peak, photo] = stdout.trim().split(' ')
     return { peak: Number(peak), photo }
   }
   const view = `import { shrink } from './src/photo.js'
+process.availableMemory = () => 512 * 1024 ** 2
 process.stdout.write(Buffer.from((await shrink(process.argv[1])).data, 'base64'))`
   const seen = measure({}, '--input-type=module', '-e', view, path)
   const single = measure({ VIPS_CONCURRENCY: '1' }, 'src/photo-worker.js', path)
