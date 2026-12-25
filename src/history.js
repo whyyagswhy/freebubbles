@@ -76,13 +76,11 @@ async function stage(db, method, limit, schema, save) {
   const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish() })
   const ask = async params => page.parse(await request(method, params))
   let token = resumed?.token ?? undefined
-  let first = token && resumed.stalled ? await ask({ proof: true }) : undefined
-  const restarted = Boolean(first) && resumed.stalled >= limit
+  const proof = token && resumed.stalled ? await ask({ proof: true }) : undefined
+  let first = resumed?.stalled >= limit ? proof : undefined
+  const restarted = Boolean(first)
   if (restarted) token = undefined
-  else if (token) {
-    first = undefined
-    await retryBusy(db, () => record.run(method, token, 0, resumed.stalled + 1), { worker: true })
-  }
+  else if (token) await retryBusy(db, () => record.run(method, token, 0, resumed.stalled + 1), { worker: true })
   do {
     const { items, next, token: latest } = first ?? await ask({ token })
     check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
