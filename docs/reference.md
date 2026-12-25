@@ -19,6 +19,13 @@
 | `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
 | `history_empty` | Turn on Messages in iCloud on the iPhone. |
 
+## Large results
+
+- `chats --unread` returns the unread messages of all chats as `[time, from, text]`, oldest first. A fourth value has the message ID with its files, or `truncated` if the text is cut. `message ID` shows such a message in full.
+- `chats --unread`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`). In a chat, it leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
+- If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
+- `read` takes a `--limit` of up to 500, the others up to 100.
+
 ## Wake a command on new messages
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.

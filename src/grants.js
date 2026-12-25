@@ -1,5 +1,4 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt } from 'node:crypto'
-import { errors } from 'oidc-provider'
 import { check, retryBusy, transaction } from './data.js'
 import { clockIsRight } from './tunnel.js'
 
@@ -40,7 +39,7 @@ export function initialize(db) {
   `)
 }
 
-export function providerStorage(db, origin) {
+export function providerStorage(db, origin, { InvalidGrant }) {
   const keys = transaction(db, () => {
     const current = db.prepare('SELECT * FROM oauth_keys WHERE issuer=?').get(origin)
     if (current) return current
@@ -98,7 +97,7 @@ export function providerStorage(db, origin) {
       findByUid: async uid => find('uid', uid),
       consume: id => write(db, () => {
         const used = mark(model === 'RefreshToken' ? 'used' : 'consumed', id)
-        if (!used) throw new errors.InvalidGrant('Already used or expired.')
+        if (!used) throw new InvalidGrant('Already used or expired.')
         if (model !== 'RefreshToken') return
         const { grantId, iat } = find('id', id)
         retire(db, grantId, settled(iat), id)
