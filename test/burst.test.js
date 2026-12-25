@@ -184,6 +184,26 @@ test('a send whose message did not fit in the queue is not confirmed to the engi
   assert.ok(!acks.includes('ack mine'))
 })
 
+test('a confirmation that arrives together with the failure of its send is stored', async t => {
+  const { provider, engine, db, acks, push, settled } = receiver(t)
+  prepare(provider)
+  const send = engine.call('push', { uuid: 'sent' })
+  push([{ id: 1, error: 'unconfirmed' }, sent(1, 'sent')[0]])
+  await assert.rejects(send, { code: 'unconfirmed' })
+  await settled()
+  assert.ok(stored(db).includes('sent'))
+  assert.equal(provider.proposal('one').state, 'accepted')
+  assert.deepEqual(acks, ['ack sent'])
+})
+
+test('an engine that reports a failure after messages closes with that reason and loses none of them', async t => {
+  const { engine, db, push } = receiver(t)
+  const events = messages(50)
+  push([...events, { error: 'signed_out' }])
+  assert.equal((await engine.closed.promise).code, 'signed_out')
+  assert.deepEqual(stored(db), ids(events))
+})
+
 test('receipts that come before their message are not stored together with it', async t => {
   const early = [frame('delivered', 'sent', 1), { event: 'send_confirm', uuid: 'sent', ok: true, ack: 'ack sent' },
     frame('read', 'late', 2), message('late', 3), message('known', 4), frame('read', 'known', 5)]

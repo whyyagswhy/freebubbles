@@ -356,9 +356,9 @@ export class Engine {
         try {
           frame = JSON.parse(line)
         } catch {
-          return this.finish(problem('invalid_response'))
+          return await this.finish(problem('invalid_response'))
         }
-        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.finish(problem('invalid_response'))
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return await this.finish(problem('invalid_response'))
         if (frame.event === 'change') { this.wake(); continue }
         if (frame.event === 'send_confirm') {
           const push = [...this.pending.values()].find(({ uuid }) => uuid && uuid === frame.uuid)
@@ -375,9 +375,10 @@ export class Engine {
           if (!busy) this.messages.drain(receive, this)
           continue
         }
-        if (frame.error && frame.id === undefined) return this.finish(problem(frame.error))
+        if (frame.error && frame.id === undefined) return await this.finish(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
+        pending.uuid = undefined
         if (frame.error) pending.reject(problem(frame.error, frame.reason))
         else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
         else pending.resolve(frame.result)
