@@ -428,6 +428,21 @@ test('a new chat with a number that has no country code asks for it, and a short
   assert.deepEqual(pushes().map(({ participants }) => participants), [['tel:72345'], ['tel:54321']])
 })
 
+test('an empty country-code repair keeps existing names and can be retried', async t => {
+  const home = liveFixture(t)
+  process.env.FAKE_REQUESTS = join(home, 'requests.ndjson')
+  process.env.FAKE_EMPTY = '1'
+  assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
+  const provider = open(t)
+  await provider.connect()
+  provider.db.exec("INSERT OR REPLACE INTO contacts VALUES ('tel:4165550123','Bob Stone'), ('mailto:friend@example.invalid','A Friend')")
+  await provider.repairContacts()
+  const names = () => provider.db.prepare('SELECT name FROM contacts WHERE name<>handle ORDER BY name').all().map(row => row.name)
+  assert.deepEqual(names(), ['A Friend', 'Bob Stone'])
+  await provider.repairContacts()
+  assert.equal(requests().filter(({ method }) => method === 'contacts-sync').length, 2)
+})
+
 test('the receiver reads contacts again when earlier ones have no country code', { timeout: 20000 }, async t => {
   box(t)
   const store = open(t)
