@@ -83,7 +83,7 @@ export async function followHistory(provider) {
       const again = await Promise.race([wait(pause), engine.closed.promise.then(() => false), outage.reconnected(engine.child, stop.signal)])
       stop.abort()
       if (again) {
-        retry = 60000
+        retry = 30000 // Doubles to the usual minute when the next usual try is due.
         outage.due = usual
         continue
       }
