@@ -187,7 +187,10 @@ function openBacklog() {
   }
 }
 
+const batchSize = 32
+
 class MessageQueue {
+  draining = false
   overflow = false
   memory = []
   accepted = 0
@@ -213,20 +216,33 @@ class MessageQueue {
     this.accepted++
   }
 
-  async drain(receive, engine) {
-    while (this.busy && !engine.failure) {
-      const seq = this.completed + 1
+  take() {
+    return Array.from({ length: Math.min(this.accepted - this.completed, batchSize) }, (_, i) => {
       try {
-        const event = this.memory.shift() ?? JSON.parse(this.spill.take.get(seq).line)
-        await receive(event)
-      } catch {
-        if (!engine.failure) engine.skipEvent()
+        return this.memory.shift() ?? JSON.parse(this.spill.take.get(this.completed + 1 + i).line)
+      } catch {}
+    })
+  }
+
+  // The first event is stored at once. What arrived meanwhile is stored together, or one by one if that fails.
+  async drain(receive, engine) {
+    this.draining = true
+    while (this.busy && !engine.failure) {
+      const events = this.take()
+      const stored = events.length > 1 && await engine.receiveBatch?.(events)
+      for (const event of events) {
+        try {
+          if (!stored) await receive(event)
+        } catch {
+          if (!engine.failure) engine.skipEvent()
+        }
+        const seq = ++this.completed
+        this.checkpoints.get(seq)?.resolve()
+        this.checkpoints.delete(seq)
       }
-      this.completed = seq
-      this.checkpoints.get(seq)?.resolve()
-      this.checkpoints.delete(seq)
-      if (this.busy && seq % 32 === 0) await yieldTurn()
+      await yieldTurn()
     }
+    this.draining = false
     this.spill?.db.close()
     this.spill = undefined
     this.memory.length = 0
@@ -252,8 +268,9 @@ export class Engine {
 
   get problem() { return this.blocked ? 'storage' : this.reported }
 
-  async start(state, receive, { allowEmpty = false, owner = false, standby = () => false } = {}) {
+  async start(state, receive, { allowEmpty = false, owner = false, standby = () => false, receiveBatch } = {}) {
     if (this.child && this.child.exitCode === null) return
+    this.receiveBatch = receiveBatch
     const path = validateState(state, { allowEmpty })
     this.socket = receiverSocket()
     if (owner) {
@@ -346,13 +363,12 @@ export class Engine {
           if (push || !frame.ack) continue
         }
         if (typeof frame.event === 'string') {
-          const busy = this.messages.busy
           try {
             this.messages.push(frame, line)
           } catch {
             this.messages.overflow = true
           }
-          if (!busy) this.messages.drain(receive, this)
+          if (!this.messages.draining) this.messages.drain(receive, this)
           continue
         }
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))

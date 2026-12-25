@@ -776,7 +776,8 @@ export class OpenBubbles extends Reviewed {
     try {
       await engine.start(state, async event => {
         if (await ready.promise) await this.receive(event, engine)
-      }, { allowEmpty: Boolean(enroll), owner: Boolean(this.lock), standby: () => !enroll && this.receiverStarting() })
+      }, { allowEmpty: Boolean(enroll), owner: Boolean(this.lock), standby: () => !enroll && this.receiverStarting(),
+        receiveBatch: async events => await ready.promise && this.receiveBatch(events, engine) })
       if (enroll) await enroll(engine)
       const status = await engine.call('status')
       if (!status?.connected) throw problem(status?.problem ?? 'not_signed_in')
@@ -883,6 +884,21 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
+  // One commit for all, then the acknowledgements. If anything fails, nothing is stored and the caller uses receive() for each.
+  async receiveBatch(events, engine) {
+    const joined = (db, change) => change()
+    let changes
+    try {
+      changes = await this.write(() => transaction(this.db, () => events.map(event => this.record(event, joined))), engine)
+    } catch {
+      return false
+    }
+    engine.blocked = false
+    if (changes.some(Boolean)) engine.notifyChange()
+    for (const { ack } of events) if (ack) engine.ack(ack)
+    return true
+  }
+
   async receive(event, engine = this.engine) {
     let changed
     while (changed === undefined) {
@@ -909,13 +925,13 @@ export class OpenBubbles extends Reviewed {
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
 
-  record(input) {
-    if (input.event === 'send_confirm') return transaction(this.db, () => recordConfirm(this.db, input))
+  record(input, within = transaction) {
+    if (input.event === 'send_confirm') return within(this.db, () => recordConfirm(this.db, input))
     const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, own, ...data } = frame.parse(input)
     const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
       id, sender, time, echo: sender === 'me' && !ack, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
-    return transaction(this.db, () => {
+    return within(this.db, () => {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const loose = known && looseItem(this.db, id)
