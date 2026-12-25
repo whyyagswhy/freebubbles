@@ -1050,12 +1050,13 @@ export class OpenBubbles extends Reviewed {
   // Earlier versions stored contact numbers without their country code.
   async repairContacts() {
     if (this.db.prepare('PRAGMA user_version').get().user_version) return
-    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
+    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts({ repair: true })
   }
 
-  async syncContacts() {
+  async syncContacts({ repair = false } = {}) {
     const result = await this.engine.call('contacts-sync')
     const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
+    if (repair && !contacts.length) return 0
     return transaction(this.db, () => {
       this.db.exec(`DELETE FROM contacts;
         INSERT OR IGNORE INTO contacts SELECT value, value FROM chats, json_each(chats.members);
