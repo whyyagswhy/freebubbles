@@ -59,6 +59,12 @@ export async function followHistory(provider) {
     }
     const { engine } = provider
     const choice = oldMessages()
+    // Extra tries are only for catch-ups. If the owner asked for a full import in the meantime, it waits for its usual time.
+    if (outage.due && choice !== 'imported') {
+      await outage.usual()
+      retry = Math.min(retry * 2, 3600000)
+      continue
+    }
     let synced = false
     try {
       if (['wanted', 'imported'].includes(choice)) {
