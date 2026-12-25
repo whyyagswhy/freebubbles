@@ -5,6 +5,10 @@ const email = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
 const fold = text => text.normalize('NFKD').toLowerCase().replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC')
   .replace(/\s+/g, ' ').trim()
 const words = text => fold(text).split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean)
+const matches = (name, parts, prefix = false) => {
+  const have = words(name)
+  return parts.every(part => have.some(word => prefix ? word.startsWith(part) : word === part))
+}
 const countryCode = /^(1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3})/
 const digits = text => text.replace(/\D/g, '')
 export const bare = handle => handle.replace(/^(tel:|mailto:)/, '')
@@ -79,18 +83,14 @@ export class People {
   byName(text, exactly) {
     const wanted = fold(text)
     const parts = words(text)
-    const has = (name, fits) => {
-      const have = words(name)
-      return parts.every(part => have.some(word => fits(word, part)))
-    }
     const people = [...this.names].map(([handle, name]) => ({ handle, name }))
     const groups = this.chats.filter(chat => !isUnplaced(chat.id) && this.title(chat) === chat.title).map(chat => ({ chat, name: chat.title }))
     const all = [...people, ...groups].map(entry => ({ ...entry, folded: fold(entry.name) }))
     const exact = all.filter(entry => entry.folded === wanted)
     if (exact.some(entry => entry.handle) || !parts.length || wanted === 'me') return exact
-    const whole = all.filter(entry => entry.handle && has(entry.folded, (word, part) => word === part))
+    const whole = all.filter(entry => entry.handle && matches(entry.folded, parts))
     if (exact.length || exactly) return [...exact, ...whole]
-    return all.filter(entry => has(entry.folded, (word, part) => word.startsWith(part)))
+    return all.filter(entry => matches(entry.folded, parts, true))
   }
 
   byPhone(text, exactly) {
@@ -135,8 +135,10 @@ export class People {
     if (handle) return { handle, chat: this.direct(handle) }
     const phone = localPhone(text)
     const entries = phone ? this.byPhone(text, exactly) : this.byName(text, exactly)
-    const named = phone || exactly ? [] : entries.filter(({ name }) => words(text).every(part => words(name).includes(part)))
-    const targets = this.destinations(named.length ? named : entries, exactly)
+    const parts = phone || exactly ? [] : words(text)
+    const named = parts.length ? entries.filter(({ name }) => matches(name, parts)) : []
+    const narrow = named.length < entries.length && named.some(entry => entry.handle)
+    const targets = this.destinations(narrow ? named : entries, exactly || narrow)
     if (targets.length === 1) return targets[0]
     if (targets.length) {
       throw new Problem('ambiguous', `${targets.length} matches. Ask which one, then use its chat or handle.`,

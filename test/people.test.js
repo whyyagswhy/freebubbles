@@ -66,6 +66,10 @@ test('reading by first name finds the person whom sending finds, not everyone wh
   assert.throws(() => book.find('sa', true), { code: 'not_found' })
   const two = people(t, { contacts: [...contacts, ['tel:+15550100014', 'Sam Okafor']], chats })
   for (const exactly of [true, false]) assert.throws(() => two.find('Sam', exactly), { code: 'ambiguous', message: /^2 matches/ })
+  const phones = people(t, { contacts: [...contacts, ['tel:+15550100014', 'Sam Rivera']], chats })
+  for (const exactly of [true, false]) assert.throws(() => phones.find('Sam', exactly), { code: 'ambiguous', message: /^2 matches/ })
+  const group = people(t, { contacts: [[samantha, 'Samantha Lee']], chats: [...chats.slice(1), [team, [samantha, okafor], 'Sam birthday']] })
+  assert.throws(() => group.find('Sam'), { code: 'ambiguous' })
 })
 
 test('a local number matches a known contact and otherwise asks for the country code', t => {
