@@ -1,0 +1,81 @@
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+private class Trial(var seen: Seen = Seen.NONE, var reachable: Boolean = false) {
+    var time = 0L
+    private var checked = CountDownLatch(1)
+    private val link = Link({ seen }, { time }) { reachable.also { checked.countDown() } }
+
+    fun at(ms: Long): Verdict {
+        time = ms
+        checked = CountDownLatch(1)
+        val verdict = link.verdict()
+        if (seen == Seen.NONE) checked.await(1, TimeUnit.SECONDS)
+        Thread.sleep(20)
+        return verdict
+    }
+}
+
+private fun same(actual: Any?, wanted: Any?, what: String) = check(actual == wanted) { "$what: $actual instead of $wanted" }
+
+private fun verdicts() {
+    val cut = Trial()
+    same(cut.at(0), Verdict.CHECKING, "first empty look")
+    same(cut.at(1000), Verdict.CHECKING, "too early to say")
+    same(cut.at(3000), Verdict.OFFLINE, "no connection and no way to Apple")
+    cut.seen = Seen.PUSH
+    same(cut.at(4000), Verdict.FINE, "back again")
+    cut.seen = Seen.NONE
+    cut.reachable = true
+    cut.at(5000)
+    same(cut.at(7000), Verdict.FINE, "a short reconnect")
+    same(cut.at(15000), Verdict.OFFLINE, "Apple answers, but the engine does not get its connection back")
+    cut.seen = Seen.PUSH
+    same(cut.at(16000), Verdict.FINE, "back again without a restart")
+
+    val blip = Trial(Seen.PUSH)
+    for (n in 0L until 20) {
+        blip.seen = if (n % 2 == 0L) Seen.PUSH else Seen.NONE
+        check(blip.at(n * 15000) != Verdict.OFFLINE) { "each loss starts a new count" }
+    }
+
+    val otherPort = Trial(reachable = true)
+    otherPort.at(0)
+    same(otherPort.at(3_600_000), Verdict.FINE, "a port that we do not know")
+    val proxy = Trial(Seen.OTHER)
+    proxy.at(0)
+    same(proxy.at(3_600_000), Verdict.FINE, "only a proxy leads to Apple")
+    val hidden = Trial(Seen.UNKNOWN)
+    hidden.at(0)
+    same(hidden.at(3_600_000), Verdict.FINE, "/proc cannot be read")
+}
+
+private fun looks() {
+    same(look(Files.createTempDirectory("no-proc")), Seen.UNKNOWN, "no /proc")
+    val before = look()
+    check(before != Seen.PUSH && before != Seen.UNKNOWN)
+    for (address in listOf("127.0.0.1", "::1")) {
+        val server = try { ServerSocket(5223, 5, InetAddress.getByName(address)) } catch (e: java.io.IOException) {
+            check(address == "::1") { e }
+            println("This machine has no IPv6.")
+            continue
+        }
+        server.use {
+            val other = ProcessBuilder("bash", "-c", "exec 3<>/dev/tcp/$address/5223; echo; sleep 60").start()
+            other.inputStream.read()
+            same(look(), before, "a connection of another process")
+            other.destroyForcibly()
+            Socket(address, 5223).use { same(look(), Seen.PUSH, "our own connection to $address") }
+            same(look(), before, "after it closed")
+        }
+    }
+}
+
+fun main() {
+    verdicts()
+    looks()
+}

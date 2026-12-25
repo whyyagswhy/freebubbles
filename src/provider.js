@@ -23,6 +23,7 @@ const recentRows = 3000
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
+const offlineCheckMs = 5000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
@@ -948,13 +949,18 @@ export class OpenBubbles extends Reviewed {
   }
 
   async checked() {
-    if (!this.engine.child) await this.engine.call('status')
+    const deadline = performance.now() + offlineCheckMs
+    await this.engine.refresh()
+    while (this.engine.checking && performance.now() < deadline) {
+      await sleep(500)
+      await this.engine.refresh()
+    }
     return this.status()
   }
 
   status() {
     if (this.engine.failure) throw this.engine.failure
-    return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles,
+    return { ...super.status(), live: true, connected: this.engine.problem !== 'offline', engine: 'openbubbles', handles: this.handles,
       ...(this.engine.problem && { problem: problem(this.engine.problem).message }),
       ...(this.engine.skipped && { skipped_events: this.engine.skipped }) }
   }

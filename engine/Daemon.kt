@@ -397,13 +397,21 @@ private suspend fun signedOut(session: Session): Boolean {
     return registration is RegisterState.Failed && registration.retryWait == null
 }
 
+private val link = Link(::look, reach = ::appleReachable)
+
 private suspend fun status(session: Session?, state: String): Map<String, Any?> {
     if (session == null) return mapOf("connected" to false, "handles" to emptyList<String>(), "problem" to when {
         !File(state, "account.plist").isFile -> null
         appleReachable() -> "restore_failed"
         else -> "offline"
     })
-    return mapOf("connected" to true, "handles" to session.handles, "problem" to "signed_out".takeIf { signedOut(session) })
+    val verdict = link.verdict()
+    // Still connected: the engine keeps its session and reconnects by itself. Without it Node would replace the engine.
+    return mapOf("connected" to true, "handles" to session.handles, "checking" to (verdict == Verdict.CHECKING), "problem" to when {
+        signedOut(session) -> "signed_out"
+        verdict == Verdict.OFFLINE -> "offline"
+        else -> null
+    })
 }
 
 private suspend fun serve(state: String) {
