@@ -540,6 +540,7 @@ export class Engine {
 
   async exited() {
     if (this.child && this.child.exitCode === null && this.child.signalCode === null) await once(this.child, 'exit')
+    if (this.child) await this.closed.promise
   }
 
   close(error = problem('engine_closed')) {
