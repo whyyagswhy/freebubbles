@@ -860,7 +860,17 @@ export class OpenBubbles extends Reviewed {
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
+      this.reportUnread(engine)
     }
+  }
+
+  // What was confirmed to Apple is stored by now, unless the engine could not read it. Apple does not send it again.
+  reportUnread(engine) {
+    if (engine.failure) return
+    const stored = this.db.prepare('SELECT 1 FROM messages WHERE id IN ($id, lower($id)) UNION ALL SELECT 1 FROM events WHERE id IN ($id, lower($id))')
+    const lost = [...engine.confirmed.read()].filter(id => !stored.get({ id })).length
+    if (!lost) return
+    process.emitWarning(`The engine could not read ${lost === 1 ? 'a message' : `${lost} messages`} that Apple delivered, such as a reaction to a link. It arrives later if Messages in iCloud has it.`)
   }
 
   async end() {

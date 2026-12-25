@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -12,6 +12,7 @@ import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
 import { followHistory, saveHistory } from '../src/setup.js'
+import { ConfirmedLog } from '../src/unread.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -695,6 +696,53 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   assert.equal(has(provider, 'missed'), undefined)
   provider.engine.child.kill('SIGKILL')
   await until(() => has(provider, 'missed'))
+})
+
+const confirmed = id => `[2026-12-25 20:50:03.000001 +00:00] DEBUG [src/ids/identity_manager.rs:884] Certifying delivery for message ${id.toLowerCase()} notify false\n`
+function engineLog(home) {
+  const folder = join(home, '.freebubbles/state/logs')
+  mkdirSync(folder, { recursive: true })
+  return join(folder, 'java_rCURRENT.log')
+}
+
+test('the engine log is read once, also when a line comes in pieces and when a new file starts', t => {
+  const home = liveFixture(t)
+  const log = engineLog(home)
+  const id = n => `0A1B2C3D-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const reader = new ConfirmedLog(join(home, '.freebubbles/state'))
+  t.after(() => reader.close())
+  assert.deepEqual([...reader.read()], [], 'there may be no log yet')
+  writeFileSync(log, confirmed(id(1)) + 'x'.repeat(65500) + confirmed(id(2)) + confirmed(id(3)).slice(0, 110))
+  assert.deepEqual([...reader.read()], [id(1), id(2)])
+  appendFileSync(log, confirmed(id(3)).slice(110))
+  assert.deepEqual([...reader.read()], [id(3)])
+  appendFileSync(log, confirmed(id(4)))
+  renameSync(log, log.replace('CURRENT', '00001'))
+  writeFileSync(log, confirmed(id(5)))
+  assert.deepEqual([...reader.read()], [id(4), id(5)])
+  assert.deepEqual([...reader.read()], [])
+})
+
+test('a message that the engine confirmed to Apple but could not read is reported without its content', { timeout: 60000 }, async t => {
+  const home = box(t)
+  const log = engineLog(home)
+  const id = letter => '0A1B2C3D-0000-4000-8000-00000000000' + letter
+  writeFileSync(log, confirmed(id('A')))
+  arrive(id('B'))
+  const warnings = []
+  const warn = ({ message }) => warnings.push(message)
+  process.on('warning', warn)
+  t.after(() => process.off('warning', warn))
+  const provider = open(t)
+  provider.stayOnline({ owner: true })
+  await until(() => has(provider, id('B')))
+  appendFileSync(log, confirmed(id('B')) + confirmed(id('C')) + 'recieved a private text\n' + confirmed(id('D')))
+  await until(() => warnings.length)
+  assert.match(warnings[0], /could not read 2 messages/, 'a stored message and a line from before the start do not count')
+  assert.doesNotMatch(warnings[0], /0A1B2C3D|private/i)
+  appendFileSync(log, 'another line\n')
+  await sleep(17000)
+  assert.equal(warnings.length, 1)
 })
 
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {
