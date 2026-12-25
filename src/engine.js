@@ -314,9 +314,15 @@ export class Engine {
     ], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
     child.on('error', () => this.close(problem('engine_missing')))
+    const input = child.stdio[channel]
     // A process that the engine started can keep the channel open after the engine is gone.
-    child.on('exit', () => setTimeout(() => this.close(), 1000).unref())
-    this.attach(child.stdio[channel], child.stdin, receive)
+    child.on('exit', async () => {
+      await sleep(1000, undefined, { ref: false })
+      await Promise.race([this.received, sleep(5000, undefined, { ref: false })])
+      this.close()
+      input.destroy()
+    })
+    this.attach(input, child.stdin, receive)
   }
 
   async attach(input, output, receive) {

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Engine } from '../src/engine.js'
@@ -72,6 +73,24 @@ test('native output during a send neither fails it, confirms it nor adds a messa
   assert.equal(storeHasStray(home), false)
 })
 
+test('a confirmed send counts as sent when the engine ends before the store has saved it', { timeout: 30000 }, async t => {
+  setUp(t)
+  process.env.FAKE_FAILURE = 'dies_after_send'
+  const provider = open(t)
+  await provider.connect()
+  const other = new DatabaseSync(provider.db.location())
+  const { receive } = provider
+  provider.receive = function (event, engine) {
+    if (event.sender === 'me') {
+      other.exec('BEGIN IMMEDIATE')
+      setTimeout(() => other.close(), 1600)
+    }
+    return receive.call(this, event, engine)
+  }
+  const sent = await provider.decide(provider.propose('send', { request_id: 'slow store', chat: friend, text: 'hello' }), true)
+  assert.equal(sent.state, 'accepted')
+})
+
 test('a waiting download gets an answer when the engine dies, here, in another process and when a helper of the engine lives on', { timeout: 30000 }, async t => {
   const home = setUp(t)
   process.env.FAKE_DEADLY = 'record-1'
@@ -118,6 +137,21 @@ test('one file that fails or kills the engine does not keep the other files from
   const again = await provider.syncHistory({ attachments: true })
   assert.equal(again.downloaded_attachments, 1)
   assert.deepEqual(asked('history-download').map(({ files }) => Object.keys(files)[0]), ['record-1', 'record-2', 'record-1'])
+})
+
+test('a file that several messages share is asked for once, and a helper of a dead engine does not keep the command open', { timeout: 40000 }, async t => {
+  const home = setUp(t)
+  process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+  process.env.FAKE_DEADLY = 'bad'
+  process.env.FAKE_HELPER = '1'
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: friend, keys: ['direct'], members: [friend] }],
+    messages: ['bad', 'bad', 'good', 'good'].map((file, i) => ({ id: `m${i}`, chat: 'direct', sender: friend, time: `2025-02-01T00:00:0${i}Z`, files: [file] })),
+    files: ['bad', 'good'].map(id => ({ id, record: id }))
+  }))
+  const imported = cli('history', 'import', '--attachments')
+  assert.deepEqual([imported.downloaded_attachments, imported.failed_attachments], [2, 2])
+  assert.deepEqual(asked('history-download').map(({ files }) => Object.keys(files)[0]), ['bad', 'good'])
 })
 
 test('an import in another process goes on after the receiver has replaced its engine', { timeout: 40000 }, async t => {
