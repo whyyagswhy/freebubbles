@@ -1038,6 +1038,7 @@ export class OpenBubbles extends Reviewed {
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })
+    let lost = false
     try {
       for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
         if (request.published !== undefined) {
@@ -1049,8 +1050,14 @@ export class OpenBubbles extends Reviewed {
         let result
         try {
           result = await this.historyPage(method, params, patience)
+          lost = false
         } catch (error) {
-          if (method !== 'history-download' || this.engine.failure || !(error instanceof Problem)) throw error
+          if (method !== 'history-download' || !(error instanceof Problem)) throw error
+          // One file may end the engine. After two in a row the cause is something else.
+          const again = lost
+          lost = Boolean(this.engine.failure)
+          if (lost && again) throw error
+          if (lost) await this.online()
           result = { error: error.code }
         }
         worker.postMessage(result)
