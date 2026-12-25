@@ -68,6 +68,32 @@ test('search filters by chat, sender and date and pages without gaps', t => {
   assert.deepEqual(provider.messages({ chat: 'c', from: ['me'], limit: 5 }).messages.map(m => m.id), ['m1'])
 })
 
+const other = 'tel:+15550100001'
+
+test('one or two letters from one person find the same old messages as reading everything', t => {
+  const texts = ['İyi', 'Bİ', 'Kiwi', 'ΑΣ', 'qx', 'QX end', 'a\0b', 'i\u0307', '世界', 'qx\u{10ffff}', 'nothing', null]
+  const provider = store(t, [...texts.map(text => ({ text, sender: other })), { text: 'qx İ' }, ...filler])
+  const everything = provider.messages({ from: [other], limit: 100 }).messages
+  for (const query of ['i', 'I', 'İ', 'bi', 'BI', 'ki', 'İy', 'i\u0307', '\u0307', 'ασ', 'ας', 'Σ', 'qx', 'd', '世', '世界', '\0b', 'zz']) {
+    assert.deepEqual(find(provider, query, { from: [other] }),
+      everything.filter(({ text }) => text?.toLowerCase().includes(query.toLowerCase())).map(m => m.id), query)
+  }
+})
+
+test('a rare word of two letters from me is looked up, and a common one is read in order', t => {
+  const common = Array.from('bcdefghijklmnopqrstuvwxyz').flatMap(a => Array.from('bcdefgh').map(b => `q${a}${b}`)).join(' ')
+  const provider = store(t, [{ text: 'qx', sender: 'me' }, { text: 'zj', sender: 'me' },
+    ...Array.from({ length: 40 }, () => ({ text: common })), ...filler])
+  const prepare = t.mock.method(provider.db, 'prepare')
+  const reads = query => {
+    prepare.mock.resetCalls()
+    assert.equal(find(provider, query, { from: ['me'] }).length, 1)
+    return prepare.mock.calls.map(call => call.arguments[0]).filter(sql => sql.includes('CROSS JOIN')).length
+  }
+  assert.equal(reads('zj'), 1)
+  assert.equal(reads('q'), 0)
+})
+
 test('the index follows received messages, edits, unsends, chat moves and deletes', t => {
   const provider = store(t, filler)
   provider.record(frame('message', 'live', 1, { service: 'imessage', parts: [text('first draft'), text(' stays', 1)] }))

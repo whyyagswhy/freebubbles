@@ -20,6 +20,8 @@ const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const recentRows = 3000
+const mostCandidates = 5000
+const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters, and the index does not.
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
@@ -33,15 +35,20 @@ function containing(query) {
 
 function caseForms(letter) {
   const upper = letter.toUpperCase()
-  return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase()].map(form => [...form][0]))]
+  return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase(), ...(upper === 'I' ? ['İ'] : [])].map(form => [...form][0]))]
+}
+
+function termHits(letters) {
+  const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
+  return [prefixes.map(() => 'SELECT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION ALL '),
+    ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'.repeat(3)])]
 }
 
 function searchCandidates(query) {
   const letters = [...query]
   if (letters.length < 3) {
-    const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
-    return [prefixes.map(() => 'SELECT DISTINCT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION '),
-      ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'])]
+    const [hits, ...terms] = termHits(letters)
+    return [`SELECT DISTINCT hit FROM (${hits})`, ...terms]
   }
   const grams = new Set(letters.slice(2).map((_, i) => `"${letters.slice(i, i + 3).join('').replaceAll('"', '""')}"`))
   return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...grams].join(' AND ')]
@@ -162,7 +169,7 @@ export class Archive {
     if (until !== undefined) add(`${messageTime} < ?`, instant(until))
     if (before !== undefined) {
       const row = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(before)
-      if (row) add(`(${messageTime},seq) < (?,?)`, row.instant, before)
+      if (row) add(`${messageTime} <= ? AND (${messageTime},seq) < (?,?)`, row.instant, row.instant, before)
       else add('m.seq<?', before)
     }
     if (after !== undefined) add('m.seq>?', after)
@@ -181,21 +188,31 @@ export class Archive {
       }
       return { found, scanned }
     }
-    const broad = from && [...query].length < 3
-    const window = indexed && !broad && !searchBacklog(this.db) ? recentRows : -1
+    const window = indexed && !searchBacklog(this.db) ? recentRows : -1
     const sentBy = '(? OR m.sender IN (SELECT value FROM json_each(?)))'
     const senders = active => [active ? 0 : 1, JSON.stringify(from ?? [])]
-    const recent = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m
-      ${where ? `${where} AND` : 'WHERE'} ${sentBy} ${order} LIMIT ?`).iterate(...args, ...senders(from && window < 0), window))
+    const newest = count => pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m
+      ${where ? `${where} AND` : 'WHERE'} ${sentBy} ${order} LIMIT ?`).iterate(...args, ...senders(from && count < 0), count))
+    const recent = newest(window)
     let { found } = recent
     if (found.length < limit && recent.scanned === window) {
+      if (from && [...query].length < 3 && (unindexed.test(query) || this.hasManyHits(query))) return this.rows(newest(-1).found)
       const [candidates, ...terms] = searchCandidates(query)
       ;({ found } = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM (${candidates}) s CROSS JOIN messages m ON m.seq=s.hit
           AND ${sentBy}
         ${where} ${order}`).iterate(...terms, ...senders(from), ...args)))
     }
+    return this.rows(found)
+  }
+
+  rows(found) {
     const row = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return found.map(seq => row.get(seq))
+  }
+
+  hasManyHits(query) {
+    const [hits, ...terms] = termHits([...query])
+    return this.db.prepare(`SELECT count(*) n FROM (${hits} LIMIT ?)`).get(...terms, mostCandidates + 1).n > mostCandidates
   }
 
   message({ chat, target }) {
