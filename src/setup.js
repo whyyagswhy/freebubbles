@@ -78,7 +78,7 @@ export async function followHistory(provider) {
       stop.abort()
       if (again) {
         retry = 60000
-        outage.due = Math.min(usual, performance.now() + retry)
+        outage.due = usual
         continue
       }
     } else if (choice !== 'imported') await wait(retry)

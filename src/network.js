@@ -111,7 +111,10 @@ export class Outage {
       const found = pushConnection(child, this.connection)
       this.connection ??= found
       const now = performance.now()
-      if (found !== this.connection && this.earliest <= now) return this.spend(now)
+      if (found !== this.connection && this.earliest <= now) {
+        this.seen = true
+        return this.spend(now)
+      }
     }
   }
 }
