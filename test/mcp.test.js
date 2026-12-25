@@ -104,6 +104,18 @@ test('a name finds the person, reads the chat and replies, and nothing leaks int
   assert.deepEqual([listed.name, listed.unread, listed.last.from, listed.last.text], ['Ann Lee', undefined, 'me', 'On my way'])
 })
 
+test('a first name is enough to read, search and wait, and each result names the chat', { timeout: 20000 }, async t => {
+  await box(t, [[friend, 'Bo Lee'], [neighbor, 'Boris Park'], ...Array.from({ length: 25 }, (_, i) => [`tel:+1555010${2000 + i}`, `Abbo ${i}`])])
+  const { call } = await stdio(t)
+  assert.equal((await call('read_chat', { chat: 'bo' })).name, 'Bo Lee')
+  const none = await call('search_messages', { query: 'nothing like this', chat: 'bo' })
+  assert.deepEqual([none.name, none.messages], ['Bo Lee', []])
+  assert.equal((await call('wait_for_messages', { chat: 'bo', timeout: 0 })).name, 'Bo Lee')
+  assert.equal('name' in await call('wait_for_messages', { timeout: 0 }), false)
+  const { contacts } = await call('find_contact', { query: 'bo' })
+  assert.deepEqual([contacts.length, contacts[0].name, contacts[1].name], [20, 'Bo Lee', 'Boris Park'])
+})
+
 test('an ambiguous or unknown name never sends and returns people to choose from', { timeout: 20000 }, async t => {
   await box(t, [[friend, 'Ann Lee'], [neighbor, 'Ann Park'], [guest, 'Zoë Ito']])
   saveAccess('openbubbles', 'send')

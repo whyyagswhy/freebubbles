@@ -144,10 +144,12 @@ export const tools = [
       until: when.optional().describe('Only before this time. A date includes that whole day'),
       before, limit },
     call({ provider, people }, { query, chat, from, since, until, before, limit }) {
-      const { messages } = provider.messages({ query, chat: chat && people.findChat(chat).id,
+      const row = chat && people.findChat(chat)
+      const { messages } = provider.messages({ query, chat: row?.id,
         from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
-      const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit })
-      return { messages: found.map(item => item.view), older }
+      const head = row ? bounded({ name: people.title(row) }) : {}
+      const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit, room: pageSize - size(head) })
+      return { ...head, messages: found.map(item => item.view), older }
     }
   },
   {
@@ -174,10 +176,11 @@ export const tools = [
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
+      const row = chat && people.findChat(chat)
       const { messages, cursor } = await provider.waitForMessages({
-        chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
+        chat: row?.id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
       const now = new People(provider.db)
-      return { messages: messages.map(m => messageView(m, now)), cursor }
+      return { name: row && people.title(row), messages: messages.map(m => messageView(m, now)), cursor }
     }
   },
   {
