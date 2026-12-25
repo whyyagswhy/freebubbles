@@ -55,12 +55,6 @@ const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 
 const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
 const lastImport = db => db.prepare("SELECT token since FROM import_state WHERE phase='changes'").get()
 
-// The read tools show the items of an unfinished import. They need its date limit, and the index to find the newest ones.
-function showItems(db, since) {
-  db.exec('CREATE INDEX IF NOT EXISTS import_items_shown ON import_items(time, chat, direct, kind)')
-  db.prepare("INSERT OR REPLACE INTO import_state (phase, token) VALUES ('since', ?)").run(since ? new Date(since).toISOString() : null)
-}
-
 async function request(method, params) {
   parentPort.postMessage({ method, ...params })
   const [result] = await once(parentPort, 'message')
@@ -171,7 +165,6 @@ function publish(db, since) {
   db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY);
     INSERT INTO fresh SELECT id FROM temp.history h
       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)`)
-  db.exec('DROP INDEX IF EXISTS import_items_shown')
   noteLoose(db)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
@@ -239,7 +232,7 @@ async function importHistory(db, { since, attachments, changes }) {
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
-    if (!lastImport(db)) showItems(db, since)
+    if (!last) db.prepare("INSERT OR REPLACE INTO import_state (rowid, phase, token) VALUES (0, 'since', ?)").run(since ?? null)
   }), { worker: true })
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)

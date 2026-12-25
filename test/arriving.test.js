@@ -21,7 +21,7 @@ const direct = address => ({ direct: address, sender: address })
 const live = (id, n, minutes, data) => ({ event: 'message', id, sender: ann, members: [ann, bo], service: 'imessage', isGroup: true, conversation: guid(n),
   parts: [{ type: 'text', idx: 0, text: `text ${id}` }], time: minutesAgo(minutes), ack: `ack-${id}`, ...data })
 const ids = ({ messages }) => messages.map(({ id }) => id)
-const missing = /still being imported from iCloud, so some are missing/
+const missing = /import is unfinished, so some older messages are missing/
 
 // during[n] runs before page n of the messages is handed out. A page that is an Error stops the import there.
 async function open(t, icloud) {
@@ -111,7 +111,7 @@ test('nothing can be sent on the strength of a message that only the import show
     ['send_message', 'not_found'], ['send_message', 'not_found'], ['send_message', 'unknown_message'], ['send_message', 'unknown_message'],
     ['react', 'unknown_message'], ['react', 'unknown_message'],
     ['mark_read', 'no_chat'], ['mark_read', 'not_found'], ['set_typing', 'not_found'], ['view_photo', 'unknown_message'], ['wait_for_messages', 'not_found']])
-  for (const [name, error] of refused) assert.match(error.message, /can be used here when that is done/, name)
+  for (const [name, error] of refused) assert.match(error.message, /unfinished iCloud import/, name)
   assert.equal(pushes.length, 0)
   assert.equal((await use('send_message', { to: group(1), text: 'a' })).state, 'sent')
 })
@@ -154,25 +154,76 @@ test('old messages wake nobody, and a live copy is shown once', { timeout: 40000
   assert.deepEqual(ids(provider.arrivals({ after: seen.cursor, limit: 10 })), ['both', 'live', 'whole'])
 })
 
-test('an edit, an unsend and a reaction that come live show what the finished import shows', { timeout: 40000 }, async t => {
+test('live edits and unsends hide stale previews, and a live reaction appears once', { timeout: 40000 }, async t => {
   const look = async use => Promise.all(['edited', 'unsent', 'liked'].map(message => use('get_message', { message })))
-  let during
+  let before, during, results, last
   const { provider, use } = await open(t, { chats: [record(1)], pages: [[item('edited', 'chat1', 5), item('unsent', 'chat1', 6), item('liked', 'chat1', 7)], []],
     during: { 1: async use => {
+      before = await look(use)
       provider.record(live('e1', 1, 2, { event: 'edit', target: 'edited', part: 0, parts: [{ type: 'text', idx: 0, text: 'better' }] }))
       provider.record(live('u1', 1, 2, { event: 'unsend', target: 'unsent', part: 0, parts: undefined }))
       provider.record(live('r1', 1, 2, { event: 'react', target: 'liked', part: 0, parts: undefined, reaction: 'heart', enable: true }))
       during = await look(use)
+      results = ids(await use('search_messages', { query: 'text' }))
+      last = (await use('list_chats', { query: '0100002' })).chats[0].last
     } } })
   await provider.syncHistory()
-  assert.deepEqual(during, (await look(use)).map(message => ({ ...message, importing: during[0].importing })))
-  assert.equal(during[0].edits.length, 1)
+  assert.deepEqual(before.map(m => m.id), ['edited', 'unsent', 'liked'])
+  assert.deepEqual(during.slice(0, 2).map(m => m.error.code), ['unknown_message', 'unknown_message'])
+  assert.deepEqual(results, ['liked'])
+  assert.equal(last.text, 'text liked')
+  assert.deepEqual(during[2].reactions, (await look(use))[2].reactions)
   assert.deepEqual(during[2].reactions, [{ from: '+15550100001', reaction: 'love' }])
+})
+
+test('a live membership change has no earlier members just because a group is visible', { timeout: 40000 }, async t => {
+  const { provider } = await open(t, { chats: [record(1)], pages: [[item('old', 'chat1', 20)], []],
+    during: { 1: async use => {
+      assert.deepEqual(ids(await use('read_chat', { chat: group(1) })), ['old'])
+      provider.record(live('change', 1, 5, { event: 'change_participants', parts: undefined, participants: [me, bo, cy], group_version: 2 }))
+    } } })
+  await provider.syncHistory()
+  const { added, removed } = JSON.parse(provider.db.prepare("SELECT data FROM events WHERE id='change'").get().data)
+  assert.deepEqual([added, removed], [[bo, cy], []])
+})
+
+test('a stranger is still new to the store when a stopped import resumes', { timeout: 40000 }, async t => {
+  const { provider, icloud, use, pushes } = await open(t, { chats: [record(1, { members: [] })], pages: [[item('outside', 'chat1', 5, { sender: cy })], Error()] })
+  provider.record(live('earlier', 1, 30))
+  await assert.rejects(provider.syncHistory(), { code: 'history_failed' })
+  assert.deepEqual(ids(await use('read_chat', { chat: group(1) })), ['earlier', 'outside'])
+  assert.equal(provider.db.prepare("SELECT 1 FROM messages WHERE id='outside'").get(), undefined)
+  icloud.pages[1] = []
+  await provider.syncHistory()
+  assert.equal((await use('send_message', { to: group(1), text: 'test' })).error.code, 'members_unknown')
+  assert.equal(pushes.length, 0)
+})
+
+test('a restart drops a withdrawn item, and a live copy follows the normal group reconciliation', { timeout: 40000 }, async t => {
+  const copy = item('copy', 'chat1', 10)
+  const { provider, icloud, use } = await open(t, { chats: [record(1)], pages: [[copy, item('gone', 'chat1', 12)], Error()] })
+  const cursor = provider.latest()
+  for (let i = 0; i < 2; i++) await assert.rejects(provider.syncHistory(), { code: 'history_failed' })
+  assert.deepEqual(ids(await use('read_chat', { chat: group(1) })), ['gone', 'copy'])
+  const page = cli('read', group(1), '--limit', '1')
+  assert.match(page.older, /^import-/)
+  assert.deepEqual(ids(cli('read', group(1), '--before', page.older)), ['gone'])
+  provider.record(live('copy', 1, 10, { conversation: undefined, service: 'sms' }))
+  const liveCopy = await use('get_message', { message: 'copy' })
+  assert.notEqual(liveCopy.chat, group(1))
+  assert.deepEqual(ids(await use('read_chat', { chat: group(1) })), ['gone'])
+  assert.deepEqual(ids(await use('wait_for_messages', { after: cursor, timeout: 0 })), ['copy'])
+  icloud.pages = [[copy]]
+  await provider.syncHistory()
+  assert.equal((await use('get_message', { message: 'gone' })).error.code, 'unknown_message')
+  assert.deepEqual(ids(await use('read_chat', { chat: group(1) })), ['copy'])
+  assert.deepEqual(ids(await use('wait_for_messages', { after: cursor, timeout: 0 })), ['copy'])
 })
 
 test('pages keep their place while older messages arrive and after the import ends', { timeout: 40000 }, async t => {
   // Four messages share each millisecond, so that a page can end between them.
   const all = Array.from({ length: 24 }, (_, i) => item('m' + String(99 - i), 'chat1', Math.floor(i / 4)))
+  const late = item('m99-late', 'chat1', 0)
   for (const query of [undefined, 'text']) {
     const found = []
     let before
@@ -181,7 +232,7 @@ test('pages keep their place while older messages arrive and after the import en
       found.push(...(query ? ids(page) : ids(page).reverse()))
       before = page.older
     }
-    const { provider, use } = await open(t, { chats: [record(1)], pages: [all.slice(0, 10), all.slice(10, 18), all.slice(18)], during: { 1: next, 2: next } })
+    const { provider, use } = await open(t, { chats: [record(1)], pages: [all.slice(0, 10), [late, ...all.slice(10, 18)], all.slice(18)], during: { 1: next, 2: next } })
     await provider.syncHistory()
     for (let i = 0; before && i < all.length; i++) await next(use)
     assert.deepEqual(found, all.map(({ id }) => id))
@@ -189,13 +240,14 @@ test('pages keep their place while older messages arrive and after the import en
 })
 
 test('a stopped import still shows what it has, and a date limit holds', { timeout: 40000 }, async t => {
-  const pages = [[item('a', 'chat1', 5), item('too old', 'chat1', 500)], [item('b', 'chat1', 50)]]
+  const pages = [[item('a', 'chat1', 5, { text: 'Kelvin İ' }), item('too old', 'chat1', 500)], [item('b', 'chat1', 50)]]
   const { provider, icloud, use } = await open(t, { chats: [record(1)], pages: pages.with(1, Error()) })
   const since = minutesAgo(100)
   for (let i = 0; i < 3; i++) {
     await assert.rejects(provider.syncHistory({ since }), { code: 'history_failed' })
     const read = await use('read_chat', { chat: group(1) })
     assert.deepEqual(ids(read), ['a'])
+    assert.deepEqual(ids(await use('search_messages', { query: 'Kelvin i' })), ['a'])
     assert.match(read.importing, missing)
     assert.equal(provider.status().messages, 1)
   }

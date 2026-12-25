@@ -1,42 +1,34 @@
+import { check } from './data.js'
 import { People } from './people.js'
 import { currentChat } from './unplaced.js'
 
 // Until an import is done, its items are only in the import tables. The read tools show them from there, together with the store.
 // Nothing here writes, and nothing that sends reads from here, so an unfinished import cannot change who gets a message.
-const unfinished = 'Old messages are still being imported from iCloud, so some are missing here.'
-const unusable = 'Old messages are still being imported from iCloud. What only the read tools show so far can be used here when that is done.'
-
-// An item has no number in the store yet. So the cursor of a page names a time and how many messages of that millisecond were shown.
-const timed = 2 ** 52
-const isTimed = cursor => cursor > timed / 2
-const cursorAt = (ms, shown) => timed + ms * 1000 + Math.min(shown, 999)
-function readCursor(cursor) {
-  const shown = (cursor - timed) % 1000
-  return { until: new Date((cursor - timed - shown) / 1000 + 1).toISOString(), shown }
-}
+const unfinished = 'The iCloud import is unfinished, so some older messages are missing.'
+const unusable = 'If this chat or message only appears in the unfinished iCloud import, try again when it finishes.'
 
 const instant = row => Date.parse(row.time)
-const latest = (arriving, stored) => arriving && !(stored && instant(stored) > instant(arriving)) ? arriving : stored
-const earliest = times => times.filter(time => time !== undefined).sort()[0]
-// SQLite knows upper and lower case of ASCII letters only, so it looks for the longest piece without others. `has` checks the rest.
-const likeAscii = query => `%${query.match(/[ -~]*/g).toSorted((a, b) => b.length - a.length)[0].replaceAll(/[%_]/g, '_')}%`
+const like = query => `%${query.toLowerCase().split(/[^ -~\p{Script=Han}]|[ik]/u).toSorted((a, b) => b.length - a.length)[0].replaceAll(/[%_]/g, '_')}%`
 const has = (text, needle) => Boolean(text?.toLowerCase().includes(needle))
+const visible = `NOT EXISTS (SELECT 1 FROM messages WHERE id=i.id)
+  AND i.id NOT IN (SELECT target FROM events WHERE kind IN ('edit','unsend') AND target IS NOT NULL)`
 
 function importing(db) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()) return
-  return db.prepare(`SELECT coalesce(token,'') since FROM import_state WHERE phase='since'
-    AND EXISTS (SELECT 1 FROM import_state WHERE phase='history-chats' AND done=1) AND NOT EXISTS (SELECT 1 FROM import_state WHERE phase='changes')`).get()
+  return db.prepare(`SELECT coalesce(token,'') since, EXISTS (SELECT 1 FROM import_state WHERE phase='history-chats' AND done=1) ready
+    FROM import_state WHERE phase='since' AND NOT EXISTS (SELECT 1 FROM import_state WHERE phase='changes')`).get()
 }
 
 // One read transaction, so that an import that ends in the middle of an answer cannot hide or double a message in it.
 export function readArriving(context, { before, unread }, call) {
   const { db } = context.provider
-  if (!importing(db) && !isTimed(before)) return call(context)
-  if (unread) return { ...call(context), importing: unfinished } // Nothing that iCloud brings counts as unread.
+  const state = importing(db)
+  if (typeof before !== 'string' && !state) return call(context)
+  if (unread || (state && !state.ready && typeof before !== 'string')) return { ...call(context), importing: unfinished }
   db.exec('BEGIN')
   try {
     const current = importing(db)
-    const provider = new Arriving(context.provider, current)
+    const provider = new Arriving(context.provider, current?.ready && current)
     const result = call({ ...context, provider, people: new ArrivingPeople(provider, context.provider.handles) })
     return current ? { ...result, importing: unfinished } : result
   } finally {
@@ -73,19 +65,24 @@ class Arriving {
   }
 
   // Newest first. Items of the same time come in the order that the finished import gives them.
-  *items({ query, chat, from, since = '', until = '9999', id, reply_to }) {
+  *items({ query, chat, from, since = '', until = '9999', id, reply_to, boundary }) {
     if (!this.current) return
     const named = { $since: since > this.current.since ? since : this.current.since, $until: until }
     const conditions = []
     const add = (condition, name, value) => { if (value !== undefined) { conditions.push(`AND ${condition}`); named[name] = value } }
     add('(lower(i.chat) IN (SELECT lower(key) FROM import_keys WHERE chat=$chat) OR i.direct=$chat)', '$chat', chat)
     add('i.sender IN (SELECT value FROM json_each($from))', '$from', from && JSON.stringify(from))
-    add('i.rowid IN (SELECT rowid FROM import_items WHERE text LIKE $like)', '$like', query && likeAscii(query))
+    add('i.text LIKE $like', '$like', query && like(query))
+    if (boundary) {
+      conditions.push('AND (i.time, i.id) < ($time, $before)')
+      named.$time = boundary.time
+      named.$before = boundary.id
+    }
     add('i.id=$id', '$id', id)
     add('i.reply_to=$reply_to', '$reply_to', reply_to)
     const rows = this.db.prepare(`SELECT i.id, i.chat key, i.direct, i.sender, i.time, i.text, i.service, i.reply_to, i.reaction, i.files, i.data FROM import_items i
       WHERE i.time >= $since AND i.time < $until AND i.kind IN ('message','reaction') ${conditions.join(' ')}
-        AND NOT EXISTS (SELECT 1 FROM messages WHERE id=i.id) ORDER BY i.time DESC, i.id DESC`)
+        AND ${visible} ORDER BY i.time DESC, i.id DESC`)
     for (const { key, direct, files, data, ...row } of rows.iterate(named)) {
       const place = this.place({ key, direct })
       if (query && !has(row.text, query.toLowerCase())) continue
@@ -95,15 +92,15 @@ class Arriving {
     }
   }
 
-  // The time of the newest message of each chat that has items here.
+  // SQLite returns the other columns of the row that produced max(). Import times are fixed-width UTC milliseconds.
   get newest() {
     if (this.times) return this.times
     this.times = new Map()
-    const rows = this.current ? this.db.prepare(`SELECT chat key, direct, max(time) time FROM import_items
-      WHERE time >= ? AND kind='message' GROUP BY chat`).all(this.current.since) : []
+    const rows = this.current ? this.db.prepare(`SELECT chat key, direct, id, time, max(time || id) rank FROM import_items i
+      WHERE time >= ? AND kind='message' AND ${visible} GROUP BY chat, direct`).all(this.current.since) : []
     for (const row of rows) {
       const chat = this.place(row)
-      if (chat && !(this.times.get(chat) > row.time)) this.times.set(chat, row.time)
+      if (chat && !(this.times.get(chat)?.rank > row.rank)) this.times.set(chat, row)
     }
     return this.times
   }
@@ -125,24 +122,29 @@ class Arriving {
   }
 
   messages({ query, chat, from, since, until, before, limit }) {
-    const page = isTimed(before) ? readCursor(before) : { shown: 0 }
-    const end = earliest([until, page.until])
-    const count = limit + page.shown
-    const at = !page.until && before !== undefined && this.db.prepare('SELECT time FROM messages WHERE seq=?').get(before)
+    let boundary
+    if (typeof before === 'string') {
+      const id = Buffer.from(before.slice(7), 'base64url').toString()
+      before = this.db.prepare('SELECT seq FROM messages WHERE id=?').get(id)?.seq
+      if (before === undefined) {
+        boundary = this.current && this.db.prepare('SELECT id, time FROM import_items WHERE id=?').get(id)
+        check(boundary, 'invalid_input', 'That page is no longer available. Start again without before.')
+        const end = new Date(instant(boundary) + 1).toISOString()
+        if (!until || end < until) until = end
+      }
+    }
+    const at = before !== undefined && this.db.prepare('SELECT time FROM messages WHERE seq=?').get(before)
+    const end = at && new Date(at.time).toISOString()
     const rows = []
-    for (const item of this.items({ query, chat, from, since, until: at ? earliest([end, new Date(at.time).toISOString()]) : end })) {
-      if (rows.push(item) === count) break
+    for (const item of this.items({ query, chat, from, since, boundary, until: end && (!until || end < until) ? end : until })) {
+      item.seq = `import-${Buffer.from(item.id).toString('base64url')}`
+      if (rows.push(item) === limit) break
     }
     if (!chat || this.stored(chat)) {
-      rows.push(...this.provider.messages({ query, chat, from, since, until: end, before: page.until ? undefined : before, limit: count }).messages)
+      rows.push(...this.provider.messages({ query, chat, from, since, until, before, limit }).messages)
     }
     rows.sort((a, b) => instant(b) - instant(a))
-    let shown = 0
-    const numbered = rows.map((row, i) => {
-      shown = i && instant(rows[i - 1]) === instant(row) ? shown + 1 : 1
-      return { ...row, seq: cursorAt(instant(row), shown) }
-    })
-    return { messages: numbered.slice(page.shown, count) }
+    return { messages: rows.slice(0, limit) }
   }
 
   listChats({ query, limit, offset }) {
@@ -155,23 +157,17 @@ class Arriving {
       .map(chat => ({ id: chat.id, chat, at: -Infinity }))
     const rows = [...stored, ...added].map(row => {
       const newest = this.newest.get(row.id)
-      return newest && Date.parse(newest) > row.at ? { ...row, newest, at: Date.parse(newest) } : row
+      return newest && instant(newest) >= row.at ? { ...row, newest, at: instant(newest) } : row
     }).sort((a, b) => a.at === b.at ? 0 : b.at - a.at)
     return { chats: rows.slice(offset, offset + limit).map(({ id, seq, chat, newest }) => ({
       ...(chat ?? provider.chat(id)), unread: chat ? 0 : countUnread(id),
-      last: latest(newest && this.last(id, newest), seq == null ? null : provider.messages({ chat: id, after: seq - 1, limit: 1 }).messages[0])
+      last: newest ? this.locate(newest.id).item : seq == null ? null : provider.messages({ chat: id, after: seq - 1, limit: 1 }).messages[0]
     })) }
   }
 
   matches({ title, members }, needle) {
     const name = this.db.prepare('SELECT name FROM contacts WHERE handle=?')
     return has(title, needle) || members.some(member => has(member, needle) || has(name.get(member)?.name, needle))
-  }
-
-  last(chat, newest) {
-    for (const item of this.items({ chat, until: new Date(Date.parse(newest) + 1).toISOString() })) {
-      if (item.reaction === null) return item
-    }
   }
 
   locate(id) {
@@ -212,7 +208,7 @@ class ArrivingPeople extends People {
   chat(id) { return super.chat(id) ?? this.arriving.chat(id) }
 
   last(id) {
-    const [stored, newest] = [super.last(id), this.arriving.newest.get(id)]
+    const [stored, newest] = [super.last(id), this.arriving.newest.get(id)?.time]
     return stored && newest ? (Date.parse(newest) > Date.parse(stored) ? newest : stored) : stored ?? newest
   }
 }

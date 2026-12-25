@@ -212,7 +212,8 @@ async function main() {
     }
     const input = Object.fromEntries(rest.map((value, i) => [names[i], value]))
     for (const key of fields) {
-      if (key !== 'follow') input[inputName(key)] = numbers.includes(key) ? parseNumberOption(v[key]) : v[key]
+      if (key === 'before' && v[key].startsWith('import-')) input.before = v[key]
+      else if (key !== 'follow') input[inputName(key)] = numbers.includes(key) ? parseNumberOption(v[key]) : v[key]
     }
     if (input.files) input.files = input.files.map(path => resolve(path))
     if (input.out && !isAbsolute(input.out)) input.out = `${process.cwd()}/${input.out}`

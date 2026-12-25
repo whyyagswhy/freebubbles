@@ -14,7 +14,7 @@ const chat = id.describe('Chat ID, or the phone, email or name of the person or 
 const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
-const before = cursor.optional().describe('The older value from the last result, to get the page before it')
+const before = z.union([cursor, z.string().regex(/^import-[\w-]+$/).max(3000)]).optional().describe('The older value from the last result, to get the page before it')
 const when = z.string().max(40)
 const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h or 7d')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0).describe('Message text')
