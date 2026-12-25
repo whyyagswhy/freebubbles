@@ -8,7 +8,7 @@ import { connect, installedClients } from './connect.js'
 import { check, dataPath, directory, Problem } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
 import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
-import { Outage, pushConnection } from './network.js'
+import { Outage } from './network.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 import { importRunning, OpenBubbles } from './provider.js'
@@ -59,10 +59,10 @@ export async function followHistory(provider) {
     }
     const { engine } = provider
     const choice = oldMessages()
-    const connection = pushConnection(engine.child)
     let synced = false
     try {
       if (['wanted', 'imported'].includes(choice)) {
+        outage.begin(engine.child)
         await provider.syncHistory({ changes: choice === 'imported' })
         synced = true
         if (choice === 'wanted') saveHistory('imported')
@@ -72,11 +72,13 @@ export async function followHistory(provider) {
     }
     if (synced) {
       outage.over()
+      const usual = performance.now() + pause
       const stop = new AbortController()
-      const again = await Promise.race([wait(pause), engine.closed.promise.then(() => false), outage.reconnected(engine.child, connection, stop.signal)])
+      const again = await Promise.race([wait(pause), engine.closed.promise.then(() => false), outage.reconnected(engine.child, stop.signal)])
       stop.abort()
       if (again) {
         retry = 60000
+        outage.due = Math.min(usual, performance.now() + retry)
         continue
       }
     } else if (choice !== 'imported') await wait(retry)

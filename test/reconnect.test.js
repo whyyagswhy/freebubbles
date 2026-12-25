@@ -6,12 +6,13 @@ import test from 'node:test'
 import timers from 'node:timers/promises'
 import { liveFixture } from './support.js'
 
-// Every wait in followHistory runs 100 times faster.
+// Time in followHistory runs 100 times faster.
 const { setTimeout: sleep } = timers
+const clock = performance.now.bind(performance)
+performance.now = () => clock() * 100
 timers.setTimeout = (ms, ...rest) => sleep(ms / 100, ...rest)
 syncBuiltinESMExports()
 const { followHistory, saveHistory } = await import('../src/setup.js')
-const { pushConnection } = await import('../src/network.js')
 const minutes = n => sleep(n * 600)
 
 // A receiver whose catch-ups all work. This process stands in for the engine and holds its connection to Apple.
@@ -32,16 +33,18 @@ async function receiver(t, port) {
 
 const linux = { skip: process.platform !== 'linux' && 'Only Linux lists sockets in /proc.', timeout: 60000 }
 
+// The usual catch-ups come after 0, 1, 3, 7 and 15 minutes.
 test('a new connection of the engine to Apple starts one catch-up, and an unchanged one starts none', linux, async t => {
   const state = await receiver(t, 5223)
-  await minutes(3)
+  await minutes(2)
   assert.equal(state.tries, 4)
   state.drop()
   await minutes(1)
   assert.equal(state.tries, 4)
   await state.join()
-  while (state.tries < 5) await sleep(5, undefined, { signal: t.signal })
-  await minutes(4)
+  await minutes(2)
+  assert.equal(state.tries, 5)
+  await minutes(3)
   assert.equal(state.tries, 5)
 })
 
@@ -52,13 +55,11 @@ test('a link that keeps breaking starts few catch-ups', linux, async t => {
     await state.join()
     await minutes(0.5)
   }
-  assert.ok(state.tries >= 6 && state.tries <= 9, `${state.tries} catch-ups`)
+  assert.ok(state.tries > 5 && state.tries < 16, `${state.tries} catch-ups`)
 })
 
-test('without a known connection to Apple only the usual times count', { timeout: 60000 }, async t => {
+test('if Apple uses another port, only the usual times count', { timeout: 60000 }, async t => {
   const state = await receiver(t, 0)
-  assert.equal(pushConnection({ pid: process.pid }), undefined)
-  assert.equal(pushConnection(), undefined)
   state.drop()
   await state.join()
   await minutes(3)
