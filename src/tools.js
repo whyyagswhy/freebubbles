@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { check, id, Problem } from './data.js'
 import { configured } from './engine.js'
+import { explainArriving, readArriving } from './arriving.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
 import { nextStep } from './setup.js'
@@ -13,9 +14,9 @@ const chat = id.describe('Chat ID, or the phone, email or name of the person or 
 const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
-const before = cursor.optional().describe('The older value from the last result, to get the page before it')
+const before = z.union([cursor, z.string().regex(/^import-[\w-]+$/).max(3000)]).optional().describe('Pass older from the last result')
 const when = z.string().max(40)
-const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h or 7d')
+const since = when.optional().describe('From this ISO date, time or age (2h, 7d) onward')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0).describe('Message text')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
 const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
@@ -106,7 +107,7 @@ export const tools = [
     }
   },
   {
-    command: 'chats', args: ['query'], name: 'list_chats',
+    command: 'chats', args: ['query'], name: 'list_chats', shows: true,
     title: 'List chats',
     description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent conversations or to find a group. With unread it returns the unread messages of all chats: one call to catch up, without read_chat. To look up one person's phone or email, use find_contact.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
@@ -122,7 +123,7 @@ export const tools = [
     }
   },
   {
-    command: 'read', args: ['chat'], name: 'read_chat',
+    command: 'read', args: ['chat'], name: 'read_chat', shows: true,
     title: 'Read a chat',
     description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
     schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
@@ -136,9 +137,9 @@ export const tools = [
     }
   },
   {
-    command: 'search', args: ['query'], name: 'search_messages',
+    command: 'search', args: ['query'], name: 'search_messages', shows: true,
     title: 'Search messages',
-    description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
+    description: `Find an exact word or phrase in one chat or all chats, newest first. Use read_chat to follow a conversation.`,
     schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
       from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
       until: when.optional().describe('Only before this time. A date includes that whole day'),
@@ -151,9 +152,9 @@ export const tools = [
     }
   },
   {
-    command: 'contacts', args: ['query'], name: 'find_contact',
+    command: 'contacts', args: ['query'], name: 'find_contact', shows: true,
     title: 'Find a contact',
-    description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    description: `Find people by name, phone or email. Returns all matching phones, emails and direct chats. For groups use list_chats.`,
     schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
       const { contacts } = provider.listContacts({ query, limit, offset: 0 })
@@ -161,9 +162,9 @@ export const tools = [
     }
   },
   {
-    command: 'message', args: ['message'], name: 'get_message',
+    command: 'message', args: ['message'], name: 'get_message', shows: true,
     title: 'Get one message',
-    description: `Get one message in full, with its reactions, edits, and when it was delivered and read. Use it when a result says truncated, or to see whether someone has read what you sent.`,
+    description: `Get a full message, including reactions, edits, delivery and read times. Use when a result says truncated.`,
     schema: { message },
     call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
   },
@@ -266,9 +267,18 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
   const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
-  const result = await tool.call(context, args)
+  const result = tool.shows ? readArriving(context, args, shown => tool.call(shown, args)) : await callExplained(tool, context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))
+}
+
+async function callExplained(tool, context, args) {
+  try {
+    return await tool.call(context, args)
+  } catch (error) {
+    explainArriving(context.provider.db, error)
+    throw error
+  }
 }
 
 const hints = {

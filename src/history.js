@@ -225,7 +225,7 @@ function publish(db, since) {
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
   db.exec(`DROP TABLE temp.history; DROP TABLE temp.places; DROP TABLE temp.fresh; DROP TABLE temp.newer;
     UPDATE import_state SET done=0, stalled=0;
-    DELETE FROM import_state WHERE phase='changes'`)
+    DELETE FROM import_state WHERE phase IN ('changes','since')`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
   return {
     imported_chats, imported_messages: messages,
@@ -241,6 +241,7 @@ async function importHistory(db, { since, attachments, changes }) {
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
+    if (!last) db.prepare("INSERT OR REPLACE INTO import_state (rowid, phase, token) VALUES (0, 'since', ?)").run(since ?? null)
   }), { worker: true })
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
