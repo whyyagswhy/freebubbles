@@ -44,8 +44,12 @@ export function createServer(session, { access = 'read', guard = () => {}, local
   const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {}, ...(era === 'modern' && tasksCapability) }, instructions: instructions(local) })
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
     (!tool.write || level() !== 'read'))
-  server.setRequestHandler('tools/list', (request, context) => ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin, tasks: takesTasks(context) })) }))
-  if (era === 'modern') serveTasks(server, session, { owner, guard, local, access: allowed })
+  const shown = { tasks: false }
+  server.setRequestHandler('tools/list', (request, context) => {
+    shown.tasks = takesTasks(context)
+    return { tools: tools.filter(offered).map(tool => describe(tool, { local, origin, tasks: shown.tasks })) }
+  })
+  if (era === 'modern') serveTasks(server, session, { owner, guard, shown, local, access: allowed })
   server.setRequestHandler('tools/call', async ({ params }, context) => {
     let result
     try {
