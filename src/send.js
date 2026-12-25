@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { check, Problem, transaction } from './data.js'
+import { check, Problem, retryBusy, transaction } from './data.js'
 import { requestView } from './view.js'
 
 const busyFor = 20000
@@ -120,7 +120,7 @@ export async function act(context, command, { request_id, ...args }) {
       try {
         item = await sendNow(context, item)
       } catch (error) {
-        provider.giveUp(id)
+        await retryBusy(provider.db, () => provider.giveUp(id))
         throw error
       }
     }
