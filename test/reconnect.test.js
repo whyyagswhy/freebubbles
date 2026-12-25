@@ -24,7 +24,10 @@ async function receiver(t, port) {
   let link
   const state = { tries: 0, drop: () => link.destroy(), join: () => once(link = createConnection(apple.address().port, '127.0.0.1'), 'connect') }
   await state.join()
-  const provider = { engine: { child: { pid: process.pid }, closed: Promise.withResolvers() }, online() {}, async syncHistory() { state.tries++ } }
+  const provider = { engine: { child: { pid: process.pid }, closed: Promise.withResolvers() }, online() {}, async syncHistory({ extra }) {
+    state.tries++
+    state.extra = extra
+  } }
   t.after(() => { provider.ended = true; link.destroy(); apple.close() })
   followHistory(provider)
   while (state.tries < 4) await sleep(5, undefined, { signal: t.signal })
@@ -41,9 +44,10 @@ test('a new connection of the engine to Apple starts one catch-up, and an unchan
   state.drop()
   await minutes(1)
   assert.equal(state.tries, 4)
+  assert.equal(state.extra, false)
   await state.join()
   await minutes(2)
-  assert.equal(state.tries, 5)
+  assert.deepEqual([state.tries, state.extra], [5, true])
   await minutes(3)
   assert.equal(state.tries, 5)
 })
