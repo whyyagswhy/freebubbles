@@ -1,3 +1,5 @@
+import { statfsSync, statSync } from 'node:fs'
+
 // iCloud gives each message only a chat key. `import_loose` keeps the key of every imported item whose key is no current ID of a chat.
 // Each import works out again where these items belong. What nothing places is in a chat of its own, history:KEY.
 // Nobody knows who is in such a chat, so nothing can be sent there.
@@ -25,9 +27,11 @@ export function noteLoose(db) {
 }
 
 // Placing old messages reads all replies. This index holds them without the rest of the messages. Everything also works without it,
-// so a full disk or a busy store only means that the next import tries again.
+// so an import goes on when it cannot be made, and the next one tries again. On an almost full disk the attempt would take the last space.
 export function indexReplies(db) {
   try {
+    const { bavail, bsize } = statfsSync(db.location())
+    if (bavail * bsize < statSync(db.location()).size / 4) return
     db.exec('CREATE INDEX IF NOT EXISTS by_reply ON messages(reply_to, chat, id) WHERE reply_to IS NOT NULL')
   } catch {}
 }
