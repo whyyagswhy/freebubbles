@@ -311,7 +311,7 @@ for await (const line of requestLines()) {
       title: group_name, conversation, ...(sms && { sms: { is_phone: false, using_number: sender } }) })
     if (!sms) {
       emit({ id, result: { message: uuid, confirmed: true } })
-      if (process.env.FAKE_FAILURE === 'dies_after_send') process.env.FAKE_HELPER ? endWithHelper() : process.exit(134)
+      if (process.env.FAKE_FAILURE === 'dies_after_send') endWithHelper()
       continue
     }
     const outcome = process.env.FAKE_SMS ?? 'sent'

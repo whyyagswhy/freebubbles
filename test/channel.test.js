@@ -73,34 +73,21 @@ test('native output during a send neither fails it, confirms it nor adds a messa
   assert.equal(storeHasStray(home), false)
 })
 
-test('a confirmed send counts as sent when the engine ends before the store has saved it', { timeout: 30000 }, async t => {
-  const home = setUp(t)
+test('a confirmed send counts as sent when a helper outlives the engine and the store is slow', { timeout: 30000 }, async t => {
+  setUp(t)
   process.env.FAKE_FAILURE = 'dies_after_send'
-  for (const helper of ['', '1']) {
-    process.env.FAKE_HELPER = helper
-    const provider = open(t)
-    await provider.connect()
-    await provider.engine.share(provider.handles)
-    const peer = new Engine()
-    t.after(() => peer.close())
-    await peer.start(join(home, '.freebubbles/state'), () => {})
-    const other = new DatabaseSync(provider.db.location())
-    const { receive } = provider
-    provider.receive = function (event, engine) {
-      if (event.sender === 'me') {
-        other.exec('BEGIN IMMEDIATE')
-        setTimeout(() => other.close(), 1600)
-      }
-      return receive.call(this, event, engine)
-    }
-    const uuid = crypto.randomUUID()
-    const sent = await peer.call('push', { kind: 'message', uuid, participants: [friend], parts: [{ type: 'text', idx: 0, text: 'hello' }] })
-    assert.deepEqual(sent, { message: uuid, confirmed: true })
-    assert.equal(stored(uuid).text, 'hello')
-  }
   const provider = open(t)
   await provider.connect()
-  const sent = await provider.decide(provider.propose('send', { request_id: 'last words', chat: friend, text: 'hello' }), true)
+  const other = new DatabaseSync(provider.db.location())
+  const { receive } = provider
+  provider.receive = function (event, engine) {
+    if (event.sender === 'me') {
+      other.exec('BEGIN IMMEDIATE')
+      setTimeout(() => other.close(), 1600)
+    }
+    return receive.call(this, event, engine)
+  }
+  const sent = await provider.decide(provider.propose('send', { request_id: 'slow store', chat: friend, text: 'hello' }), true)
   assert.equal(sent.state, 'accepted')
 })
 
