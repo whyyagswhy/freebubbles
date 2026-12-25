@@ -24,7 +24,16 @@ export function noteLoose(db) {
     DROP TABLE copies`)
 }
 
-const loose = column => `${column} IN (SELECT id FROM import_loose)`
+// Placing old messages reads all replies. This index holds them without the rest of the messages. Everything also works without it,
+// so a full disk or a busy store only means that the next import tries again.
+export function indexReplies(db) {
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS by_reply ON messages(reply_to, chat, id) WHERE reply_to IS NOT NULL')
+  } catch {}
+}
+
+// The plus keeps SQLite from looking up each loose item in `messages` instead of reading the index once.
+const loose = column => `+${column} IN (SELECT id FROM import_loose)`
 
 // A reply or a reaction is in the same chat as its message. Loose items prove nothing for each other.
 // CROSS JOIN keeps the order of the tables. Otherwise SQLite reads all messages of all groups, one by one.
