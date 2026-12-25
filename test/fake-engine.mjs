@@ -10,8 +10,8 @@ const relays = () => handles.filter(handle => handle.startsWith('tel:') && proce
 // Without this option, and without a UTF-8 locale, Java writes a question mark for every other character.
 const utf8 = process.argv.includes('-Dstdout.encoding=UTF-8')
 const [statePath, , channel = 1] = process.argv.slice(process.argv.indexOf('DaemonKt') + 1)
-function write(fd, text) {
-  for (let bytes = Buffer.from(text); bytes.length;) bytes = bytes.subarray(writeSync(Number(fd), bytes))
+function write(fd, data) {
+  for (let bytes = Buffer.from(data); bytes.length;) bytes = bytes.subarray(writeSync(Number(fd), bytes))
 }
 // The native part of the engine prints to descriptor 1 whenever it wants, also what looks like one of our frames.
 let noisy = false
@@ -21,13 +21,18 @@ function stray(id) {
   write(1, ['555' + 'ab'.repeat(77), 'c0'.repeat(20), ...forged.map(frame => JSON.stringify(frame)), 'half a line'].join('\n'))
 }
 function emit(frame) {
-  const line = (utf8 ? JSON.stringify(frame) : JSON.stringify(frame).replace(/[^\0-\x7f]/gu, '?')) + '\n'
+  const line = Buffer.from((utf8 ? JSON.stringify(frame) : JSON.stringify(frame).replace(/[^\0-\x7f]/gu, '?')) + '\n')
   const middle = line.length >> 1
   stray(frame.id)
-  write(channel, line.slice(0, middle))
+  write(channel, line.subarray(0, middle))
   stray(frame.id)
-  write(channel, line.slice(middle))
+  write(channel, line.subarray(middle))
   stray(frame.id)
+}
+// The engine ends, but a process that it started still holds the channel.
+function endWithHelper() {
+  spawn('sleep', ['20'], { stdio: ['ignore', 'ignore', 'ignore', Number(channel)], detached: true }).unref()
+  process.exit(134)
 }
 async function* requestLines() {
   let rest = ''
@@ -172,7 +177,7 @@ for await (const line of requestLines()) {
   } else if (method === 'history-download') {
     const [[record, path]] = Object.entries(files)
     if (record === process.env.FAKE_DEADLY) {
-      if (process.env.FAKE_HELPER) spawn('sleep', ['20'], { stdio: ['inherit', 'inherit', 'inherit', Number(channel)], detached: true }).unref()
+      if (process.env.FAKE_HELPER) endWithHelper()
       process.exit(134)
     }
     if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: 'no_record' })
@@ -306,6 +311,7 @@ for await (const line of requestLines()) {
       title: group_name, conversation, ...(sms && { sms: { is_phone: false, using_number: sender } }) })
     if (!sms) {
       emit({ id, result: { message: uuid, confirmed: true } })
+      if (process.env.FAKE_FAILURE === 'dies_after_send') endWithHelper()
       continue
     }
     const outcome = process.env.FAKE_SMS ?? 'sent'
