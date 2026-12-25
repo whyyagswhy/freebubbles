@@ -538,7 +538,7 @@ function insertMessage(db, { id, sender, time, echo }, chat, body) {
 }
 
 function settleSend(db, message, details) {
-  return db.prepare(`UPDATE proposals SET state=?, result=? WHERE json_extract(result,'$.message')=? AND state IN ('sending','unknown')`)
+  return db.prepare(`UPDATE proposals SET state=?, result=json_patch(?, json_object('cursor', json_extract(result,'$.cursor'))) WHERE json_extract(result,'$.message')=? AND state IN ('sending','unknown')`)
     .run('accepted', JSON.stringify({ message, ...details, confirmed: true }), message).changes > 0
 }
 
@@ -752,7 +752,7 @@ export class OpenBubbles extends Reviewed {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
       action.group = claimed.chat
     }
-    await this.write(() => this.claim(item, 'sending', () => claimed))
+    await this.write(() => this.claim(item, 'sending', () => Object.assign(claimed, item.action.cursor !== undefined && { cursor: this.latest() })))
     const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
       .run(state, JSON.stringify(result), item.id).changes
     let result
@@ -765,7 +765,7 @@ export class OpenBubbles extends Reviewed {
     }
     await retryBusy(this.db, () => transaction(this.db, () => {
       if (result.sms === 'pending') result.sms = this.relayed(result.message)
-      settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
+      settle(result.sms === 'failed' ? 'failed' : 'accepted', { ...result, cursor: claimed.cursor })
     }))
     return this.proposal(item.id)
   }

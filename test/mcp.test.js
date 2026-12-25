@@ -305,13 +305,33 @@ test('an answer that comes before the wait starts is returned once, after a send
   saveAccess('openbubbles', 'ask')
   const asked = await call('send_message', { to: 'Ann Lee', text: 'And Sunday?' })
   assert.equal(asked.state, 'needs_approval')
+  await answer('before the question went out')
   const approve = spawn('python3', ['test/terminal.py', 'approve', asked.request_id, 'y', '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
   assert.deepEqual(await once(approve, 'exit'), [0, null])
   await answer('later')
   const approved = await call('get_request', { request_id: asked.request_id })
-  assert.deepEqual([approved.state, approved.cursor], ['sent', asked.cursor])
+  assert.equal(approved.state, 'sent')
   assert.deepEqual(await ids(approved.cursor), ['later'])
   assert.equal(pushes().length, 2)
+})
+
+test('a late confirmation keeps the cursor of a send, and a request from before cursors has none', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  saveAccess('openbubbles', 'send')
+  process.env.FAKE_FAILURE = 'send_failed'
+  const { call } = await stdio(t)
+  const question = { to: 'Ann Lee', text: 'Friday?', request_id: 'question-1' }
+  await call('send_message', question)
+  const { state, cursor } = await call('send_message', question)
+  assert.deepEqual([state, cursor], ['unconfirmed', live.latest()])
+  live.record(frame('answer', friend, 'Yes'))
+  live.record(frame(live.proposal('question-1').result.message, 'me', 'Friday?', { members: [friend] }))
+  const confirmed = await call('send_message', question)
+  assert.deepEqual([confirmed.state, confirmed.cursor], ['sent', cursor])
+  assert.deepEqual((await call('wait_for_messages', { after: cursor, timeout: 0 })).messages.map(m => m.id), ['answer'])
+  live.db.exec("UPDATE proposals SET action=json_remove(action,'$.cursor'), result=json_remove(result,'$.cursor')")
+  assert.ok(!('cursor' in await call('get_request', { request_id: 'question-1' })))
+  assert.equal(pushes().length, 1)
 })
 
 test('the server survives a service restart and still reads while the engine is gone', { timeout: 30000 }, async t => {

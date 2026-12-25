@@ -78,6 +78,6 @@ export function requestView(item, people, mode) {
     state, request_id: item.id, to: where ? people.title(where) :
       destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
     chat, message, sms, expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
-    next: next?.(item.id, mode === 'demo'), cursor: item.action.cursor
+    next: next?.(item.id, mode === 'demo'), cursor: item.result?.cursor ?? item.action.cursor
   })
 }
