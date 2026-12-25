@@ -68,6 +68,7 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
+    assert.deepEqual(tools.filter(tool => tool._meta?.['anthropic/alwaysLoad']).map(tool => tool.name), ['list_chats', 'read_chat', 'search_messages', 'send_message'])
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
   }

@@ -26,12 +26,13 @@ function schemaOf(tool, local) {
 }
 
 function describe(tool, { local, origin }) {
-  const securitySchemes = [{ type: 'oauth2', scopes: tool.write ? [readScope, writeScope] : [readScope] }]
+  const securitySchemes = origin && [{ type: 'oauth2', scopes: tool.write ? [readScope, writeScope] : [readScope] }]
+  const meta = { ...(origin && { securitySchemes }), ...(tool.upfront && { 'anthropic/alwaysLoad': true }) }
   return {
     name: tool.name, title: tool.title, description: !local && tool.remote?.description || tool.description,
     inputSchema: schemaOf(tool, local),
     annotations: { title: tool.title, readOnlyHint: !tool.hints, destructiveHint: false, openWorldHint: Boolean(tool.write), ...tool.hints },
-    ...(origin && { securitySchemes, _meta: { securitySchemes } })
+    ...(origin && { securitySchemes }), ...(Object.keys(meta).length && { _meta: meta })
   }
 }
 
