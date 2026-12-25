@@ -8,7 +8,7 @@ const worker = fileURLToPath(new URL('photo-worker.js', import.meta.url))
 let turn = Promise.resolve()
 
 function convert(...paths) {
-  const mine = turn.then(() => run(process.execPath, [worker, ...paths], { encoding: 'buffer', maxBuffer: 2 ** 20, timeout: 30000, env: {} }))
+  const mine = turn.then(() => run(process.execPath, [worker, ...paths], { encoding: 'buffer', maxBuffer: 2 ** 20, timeout: 30000, env: { VIPS_CONCURRENCY: '1' } }))
   turn = mine.catch(() => {})
   return mine
 }
