@@ -36,7 +36,59 @@ function instant(value, end) {
 
 const setupFirst = 'iMessage is not connected here. The owner runs freebubbles setup in a private terminal.'
 
-const page = (rows, size) => rows.length === size ? rows.at(-1).seq : undefined
+const pageSize = 44000
+const size = value => JSON.stringify(value).length + 1
+const references = ['id', 'chat', 'to', 'reply_to']
+
+// A name or a file name can have any length. What would fill half a page alone is shortened, and says so.
+function bounded(view) {
+  if (size(view) <= pageSize / 2) return view
+  return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' && !references.includes(key) ? value.slice(0, 100)
+    : Array.isArray(value) ? value.slice(0, 5) : value)), truncated: true }
+}
+
+// Takes rows, newest first, until the page is full. The first one is always taken.
+function fill(rows, view, { room = pageSize, limit } = {}) {
+  const found = []
+  let used = 0
+  for (const row of rows) {
+    const item = { seq: row.seq, view: view(row) }
+    item.size = size(item.view)
+    if (found.length && used + item.size > room) return { found, used, older: found.at(-1).seq }
+    used += item.size
+    found.push(item)
+  }
+  return { found, used, older: found.length === limit ? found.at(-1).seq : undefined }
+}
+
+function brief(row, people) {
+  const { from, time, text = '', reply_to, service, ...details } = bounded(messageView(row, people, { chat: false }))
+  return [time, from, text, ...(Object.keys(details).length > 1 ? [details] : [])]
+}
+
+// Each chat shows its newest message. The other messages of small chats come first, and the largest chats share the rest.
+function unreadPage(provider, people, { limit = 100, ...input }) {
+  const { chats } = provider.listChats({ ...input, limit, unread: true })
+  const shown = []
+  let room = pageSize
+  for (const row of chats) {
+    const view = bounded(chatView(row, people))
+    const { found, used, older } = fill(provider.unreadMessages(row), message => brief(message, people))
+    const least = size(view) + 60 + found[0].size
+    if (shown.length && room < least) break
+    room -= least
+    shown.push({ row, view, found, used, older })
+  }
+  for (const [i, chat] of shown.toSorted((a, b) => a.used - b.used).entries()) {
+    const newest = chat.found[0].size
+    const { found, used, older = chat.older } = fill(chat.found, item => item.view, { room: newest + room / (shown.length - i) })
+    room -= used - newest
+    Object.assign(chat, { found, older })
+  }
+  return { chats: shown.map(({ row, view, found, older }) => ({ ...view, messages: found.map(item => item.view).toReversed(),
+    ...(older !== undefined && { left_out: row.unread - found.length, older }) })),
+  ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }) }
+}
 
 export const tools = [
   {
@@ -56,28 +108,31 @@ export const tools = [
   {
     command: 'chats', args: ['query'], name: 'list_chats', upfront: true,
     title: 'List chats',
-    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent or unread conversations, or to find a group. To look up one person's phone or email, use find_contact.`,
+    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent conversations or to find a group. With unread it returns the unread messages of all chats: one call to catch up, without read_chat. To look up one person's phone or email, use find_contact.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
-      unread: z.boolean().optional().describe('Only chats with unread messages'), limit,
+      unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
+      limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
       offset: cursor.default(0).describe('The next_offset value from the last result, to get more') },
-    call({ provider, people }, { offset, ...input }) {
-      const { chats } = provider.listChats({ ...input, offset })
+    call({ provider, people }, { unread, ...input }) {
+      if (unread) return provider.snapshot(() => unreadPage(provider, people, input))
+      const { limit = 20, offset } = input
+      const { chats } = provider.listChats({ ...input, limit })
       return { chats: chats.map(row => chatView(row, people)),
-        ...(chats.length === input.limit && { next_offset: offset + input.limit }) }
+        ...(chats.length === limit && { next_offset: offset + limit }) }
     }
   },
   {
     command: 'read', args: ['chat'], name: 'read_chat', upfront: true,
     title: 'Read a chat',
     description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
-    schema: { chat, since, before, limit },
+    schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
     call({ provider, people }, { chat, since, before, limit }) {
       const row = people.findChat(chat)
       const latest = provider.latest()
       const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
-      return { chat: row.id, name: people.title(row),
-        messages: messages.toReversed().map(m => messageView(m, people, { chat: false })),
-        older: page(messages, limit), cursor: latest }
+      const head = bounded({ chat: row.id, name: people.title(row) })
+      const { found, older } = fill(messages, m => bounded(messageView(m, people, { chat: false })), { limit, room: pageSize - size(head) })
+      return { ...head, messages: found.map(item => item.view).toReversed(), older, cursor: latest }
     }
   },
   {
@@ -91,7 +146,8 @@ export const tools = [
     call({ provider, people }, { query, chat, from, since, until, before, limit }) {
       const { messages } = provider.messages({ query, chat: chat && people.findChat(chat).id,
         from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
-      return { messages: messages.map(m => messageView(m, people, { length: 300, around: query })), older: page(messages, limit) }
+      const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit })
+      return { messages: found.map(item => item.view), older }
     }
   },
   {
@@ -216,7 +272,7 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
 }
 
 const hints = {
-  limit: 'limit must be a whole number from 1 to 100.',
+  limit: 'limit must be a whole number from 1 to 100, or to 500 in read.',
   offset: 'offset must be a whole number 0 or greater.',
   before: 'before must be the older value from the last page.',
   after: 'after must be a whole number 0 or greater. Use the cursor from the last call.',
