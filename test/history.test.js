@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
@@ -128,12 +128,13 @@ test('a file that the import saved opens from disk, and only while it is unchang
   assert.equal(statSync(first.path).mode & 0o777, 0o600)
   assert.equal(downloads(), imported)
 
-  const copy = join(home, 'openbubbles/attachments', createHash('sha256').update('record-1').digest('hex'))
+  const folder = join(home, 'openbubbles/attachments')
+  const copy = join(folder, createHash('sha256').update('record-1').digest('hex'))
   const outside = join(home, 'outside')
   writeFileSync(outside, 'bytes')
   for (const [name, damage] of Object.entries({
     missing: () => {}, 'cut off': () => writeFileSync(copy, 'byt'), changed: () => writeFileSync(copy, 'BYTES'),
-    link: () => symlinkSync(outside, copy), folder: () => mkdirSync(copy)
+    link: () => symlinkSync(outside, copy), hardlink: () => linkSync(outside, copy), folder: () => mkdirSync(copy)
   })) {
     renameSync(copy, join(home, 'good'))
     damage()
@@ -143,6 +144,15 @@ test('a file that the import saved opens from disk, and only while it is unchang
     rmSync(copy, { recursive: true, force: true })
     renameSync(join(home, 'good'), copy)
   }
+
+  renameSync(folder, join(home, 'moved'))
+  symlinkSync(join(home, 'moved'), folder)
+  process.env.FAKE_MISSING = 'record-1'
+  assert.equal(save().error.code, 'download_failed')
+  rmSync(folder)
+  renameSync(join(home, 'moved'), folder)
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  delete process.env.FAKE_MISSING
 
   const db = openDatabase('openbubbles')
   t.after(() => db.close())

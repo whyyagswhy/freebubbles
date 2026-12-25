@@ -3,9 +3,9 @@ import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
-import { constants, copyFileSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, digestOf, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -414,15 +414,11 @@ function checkAttachment(row, { size, photo }) {
   check(row.size <= size, 'too_large', `The attachment is larger than ${size / 1024 ** 2} MiB.`)
 }
 
-// Only a copy with the bytes that history import --attachments saved is used. The path in the store is never trusted.
-async function copySaved({ digest, size }, record, limit, temp) {
-  if (!digest || !record) return false
+async function copySaved({ state, digest, size }, record, limit, temp) {
+  if (state !== 'downloaded' || !digest || !record) return false
   try {
     const path = savedFile(dataPath('openbubbles/attachments'), record)
-    const info = lstatSync(path)
-    if (!info.isFile() || info.size > limit.size || (size && info.size !== size)) return false
-    copyFileSync(path, temp, constants.COPYFILE_FICLONE)
-    if (await digestOf(temp) === digest) return true
+    if (await savedDigest(path, temp, limit.size) === digest && (!size || statSync(temp).size === size)) return true
   } catch {}
   rmSync(temp, { force: true })
   return false
@@ -1174,9 +1170,9 @@ export class OpenBubbles extends Reviewed {
     checkAttachment(row, limit)
     return inWorkFolder(async temp => {
       const { video, ...source } = JSON.parse(row.source)
-      const saved = await copySaved(row, source.cloud, limit, temp)
-      const result = saved || (source.cloud ? await this.engine.call('history-download', { files: { [source.cloud]: temp } })
-        : await this.engine.call('download', { source, path: temp, limit: limit.size }))
+      let result
+      if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size })
+      else if (!await copySaved(row, source.cloud, limit, temp)) await this.engine.call('history-download', { files: { [source.cloud]: temp } })
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')

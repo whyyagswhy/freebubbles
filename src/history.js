@@ -3,7 +3,7 @@ import { chmodSync, lstatSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, digestOf, handles, memberGroup, retryBusy, savedFile, transaction } from './data.js'
+import { check, handles, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -87,7 +87,7 @@ async function fetchFile(record, path) {
   try {
     if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
     chmodSync(path, 0o600)
-    return await digestOf(path)
+    return await savedDigest(path)
   } catch {
     return false
   }

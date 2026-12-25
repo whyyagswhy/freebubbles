@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, createReadStream, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, constants, createWriteStream, lstatSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 
@@ -18,10 +20,25 @@ export function check(ok, code, message, details) {
   if (!ok) throw new Problem(code, message, details)
 }
 
-export async function digestOf(path) {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
+export async function savedDigest(path, copy, limit) {
+  const folder = dirname(path)
+  const parent = lstatSync(folder)
+  if (!parent.isDirectory()) return null
+  const entry = lstatSync(path)
+  if (!entry.isFile() || entry.nlink !== 1 || (copy && (!entry.size || entry.size > limit))) return null
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    const current = lstatSync(folder)
+    if (current.dev !== parent.dev || current.ino !== parent.ino || info.dev !== entry.dev || info.ino !== entry.ino) return null
+    const hash = createHash('sha256')
+    const input = file.createReadStream({ autoClose: false, end: limit })
+    if (copy) await pipeline(input.on('data', chunk => hash.update(chunk)), createWriteStream(copy, { mode: 0o600 }))
+    else for await (const chunk of input) hash.update(chunk)
+    return hash.digest('hex')
+  } finally {
+    await file.close()
+  }
 }
 
 export const savedFile = (folder, record) => join(folder, createHash('sha256').update(record).digest('hex'))
