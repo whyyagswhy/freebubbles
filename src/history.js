@@ -99,16 +99,17 @@ async function download(db, directory) {
   const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
     WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
   const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
+  const markAll = (rows, state, path) => rows.length && retryBusy(db, () => transaction(db, () => {
+    for (const { message, part } of rows) mark.run(state, path, message, part)
+  }), { worker: true })
   let downloaded = 0
-  const tried = new Map()
-  for (const { message, part, state, record } of pending) {
+  for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
-    if (state !== 'failed') await retryBusy(db, () => mark.run('failed', null, message, part), { worker: true })
+    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
     const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    if (!tried.has(record)) tried.set(record, await fetchFile(record, path))
-    if (!tried.get(record)) continue
-    await retryBusy(db, () => mark.run('downloaded', path, message, part), { worker: true })
-    downloaded++
+    if (!await fetchFile(record, path)) continue
+    await markAll(rows, 'downloaded', path)
+    downloaded += rows.length
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
 }

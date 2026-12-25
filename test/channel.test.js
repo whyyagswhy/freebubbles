@@ -74,20 +74,33 @@ test('native output during a send neither fails it, confirms it nor adds a messa
 })
 
 test('a confirmed send counts as sent when the engine ends before the store has saved it', { timeout: 30000 }, async t => {
-  setUp(t)
+  const home = setUp(t)
   process.env.FAKE_FAILURE = 'dies_after_send'
+  for (const helper of ['', '1']) {
+    process.env.FAKE_HELPER = helper
+    const provider = open(t)
+    await provider.connect()
+    await provider.engine.share(provider.handles)
+    const peer = new Engine()
+    t.after(() => peer.close())
+    await peer.start(join(home, '.freebubbles/state'), () => {})
+    const other = new DatabaseSync(provider.db.location())
+    const { receive } = provider
+    provider.receive = function (event, engine) {
+      if (event.sender === 'me') {
+        other.exec('BEGIN IMMEDIATE')
+        setTimeout(() => other.close(), 1600)
+      }
+      return receive.call(this, event, engine)
+    }
+    const uuid = crypto.randomUUID()
+    const sent = await peer.call('push', { kind: 'message', uuid, participants: [friend], parts: [{ type: 'text', idx: 0, text: 'hello' }] })
+    assert.deepEqual(sent, { message: uuid, confirmed: true })
+    assert.equal(stored(uuid).text, 'hello')
+  }
   const provider = open(t)
   await provider.connect()
-  const other = new DatabaseSync(provider.db.location())
-  const { receive } = provider
-  provider.receive = function (event, engine) {
-    if (event.sender === 'me') {
-      other.exec('BEGIN IMMEDIATE')
-      setTimeout(() => other.close(), 1600)
-    }
-    return receive.call(this, event, engine)
-  }
-  const sent = await provider.decide(provider.propose('send', { request_id: 'slow store', chat: friend, text: 'hello' }), true)
+  const sent = await provider.decide(provider.propose('send', { request_id: 'last words', chat: friend, text: 'hello' }), true)
   assert.equal(sent.state, 'accepted')
 })
 
@@ -152,6 +165,13 @@ test('a file that several messages share is asked for once, and a helper of a de
   const imported = cli('history', 'import', '--attachments')
   assert.deepEqual([imported.downloaded_attachments, imported.failed_attachments], [2, 2])
   assert.deepEqual(asked('history-download').map(({ files }) => Object.keys(files)[0]), ['bad', 'good'])
+
+  const provider = open(t)
+  await provider.connect()
+  provider.db.exec("UPDATE attachments SET state='remote', path=NULL")
+  provider.online = async () => { throw provider.engine.failure }
+  await assert.rejects(provider.syncHistory({ attachments: true }), { code: 'engine_closed' })
+  assert.deepEqual(provider.db.prepare("SELECT count(*) n FROM attachments WHERE state='failed'").get().n, 2)
 })
 
 test('an import in another process goes on after the receiver has replaced its engine', { timeout: 40000 }, async t => {
