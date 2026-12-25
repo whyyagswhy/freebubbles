@@ -7,6 +7,7 @@ import test from 'node:test'
 import { z } from 'zod'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import { openDatabase } from '../src/data.js'
 import { OpenBubbles } from '../src/provider.js'
 import { cli, isolate, liveFixture, service } from './support.js'
 
@@ -223,6 +224,13 @@ test('waiting for the owner is a task that only his own answer ends', { timeout:
   const no = await send('And this?')
   owner('approve', no.request_id, 'n')
   assert.equal((await finish(no.taskId)).answer.state, 'denied')
+
+  const late = await send('Too late?')
+  const db = openDatabase('openbubbles')
+  t.after(() => db.close())
+  db.prepare('UPDATE proposals SET expires=0 WHERE id=?').run(late.request_id)
+  assert.equal((await finish(late.taskId)).answer.state, 'expired')
+  assert.equal(pushes().length, 1)
 
   const left = await send('Still there?')
   await ask('tasks/cancel', { taskId: left.taskId })

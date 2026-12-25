@@ -29,6 +29,8 @@
 
 Keep the receiver running. A client that reconnects with the same access can use `tasks/get` with the task ID until one day after the wait's deadline. Reading the same completed task returns the same result. To continue, pass its `cursor` as `after`. If the task expired, use the last cursor you saved before the wait. Stopping a task stops only the wait.
 
+If `send_message` says `needs_approval`, tell the owner to run `freebubbles approve` in their terminal. Then call `get_request` with the `request_id`. A client with Tasks can wait for the decision in the background. Cancelling this wait does not withdraw the request, and the client cannot approve it.
+
 ## SMS
 
 SMS and MMS go through your iPhone, with text, photos and files.

@@ -39,6 +39,11 @@ const setupFirst = 'iMessage is not connected here. The owner runs freebubbles s
 
 const page = (rows, size) => rows.length === size ? rows.at(-1).seq : undefined
 
+function requestStatus({ provider, people, local }, item) {
+  const { to, ...status } = requestView(item, people, provider.mode)
+  return local ? { ...status, to } : status
+}
+
 export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
@@ -196,10 +201,7 @@ export const tools = [
     title: 'Check a request',
     description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
-    call({ provider, people, local }, input) {
-      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
-      return local ? { ...status, to } : status
-    },
+    call: (context, input) => requestStatus(context, context.provider.proposal(input.request_id)),
     later: {
       every: 500,
       start({ provider }, { request_id }) {
@@ -208,12 +210,11 @@ export const tools = [
         return { input: { request_id }, seconds: state === 'pending' ? Math.ceil((expires - Date.now()) / 1000) + 120 : 0,
           note: `Waiting for the owner, who must run freebubbles ${demo}approve in a terminal` }
       },
-      look({ provider, people, local }, input, over) {
-        const item = provider.proposal(input.request_id)
+      look(context, input, over) {
+        const item = context.provider.proposal(input.request_id)
         const open = ['pending', 'sending'].includes(item.state) || item.result?.sms === 'pending'
         if (open && !over) return { input }
-        const { to, ...status } = requestView(item, people, provider.mode)
-        return { result: local ? { ...status, to } : status }
+        return { result: requestStatus(context, item) }
       }
     }
   }
