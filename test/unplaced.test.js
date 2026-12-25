@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { saveAccess } from '../src/access.js'
@@ -7,6 +8,7 @@ import { formatOutput } from '../src/output.js'
 import { People } from '../src/people.js'
 import { OpenBubbles } from '../src/provider.js'
 import { act } from '../src/send.js'
+import { indexReplies } from '../src/unplaced.js'
 import { cli, liveFixture } from './support.js'
 
 const me = 'mailto:me@example.invalid'
@@ -485,7 +487,7 @@ test('a chat of old messages goes away with its last message', { timeout: 40000 
   }
 })
 
-test('a catch-up that finds nothing new reads the store once at most', { skip: process.platform !== 'linux', timeout: 40000 }, async t => {
+test('a catch-up that finds nothing new does not read the whole store', { skip: process.platform !== 'linux', timeout: 40000 }, async t => {
   const provider = await open(t)
   icloud([record(1)], [item('known', 'chat1', 9), item('lost', 'gone', 8)])
   await provider.syncHistory()
@@ -498,7 +500,7 @@ test('a catch-up that finds nothing new reads the store once at most', { skip: p
   const before = bytes()
   await update(provider)
   const read = bytes() - before
-  assert.ok(read < size * 1.5, `${read} bytes read from a store of ${size}`)
+  assert.ok(read < size / 2, `${read} bytes read from a store of ${size}`)
   assert.equal(places(provider).lost, group(1), 'an answer to an old message still proves its group')
 })
 
@@ -512,6 +514,32 @@ test('a live message that comes while a catch-up starts does not keep older mess
   provider.record(live('newer', 1, 1))
   await catchUp
   assert.deepEqual(places(provider), { newer: group(1), older: group(1) })
+})
+
+test('an import works when the index of replies cannot be made', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.db.exec('CREATE TABLE by_reply (taken)')
+  icloud([record(1)], [item('known', 'chat1', 9), item('answer', 'gone', 8, { reply_to: 'known' })])
+  await provider.syncHistory()
+  await update(provider)
+  assert.deepEqual(places(provider), { answer: group(1), known: group(1) })
+  provider.db.exec('DROP TABLE by_reply')
+  await update(provider)
+  assert.ok(provider.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_reply'").get())
+})
+
+test('the index of replies does not take the last space of a disk', async t => {
+  const { db } = await open(t)
+  const made = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='by_reply'").get())
+  t.after(syncBuiltinESMExports)
+  const disk = t.mock.method(fs, 'statfsSync', () => ({ bavail: 2, bsize: 4096 }))
+  syncBuiltinESMExports()
+  indexReplies(db)
+  assert.equal(made(), false)
+  disk.mock.restore()
+  syncBuiltinESMExports()
+  indexReplies(db)
+  assert.equal(made(), true)
 })
 
 test('messages stay in their group when iCloud no longer has its chat record', { timeout: 40000 }, async t => {

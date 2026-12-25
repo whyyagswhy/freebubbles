@@ -1,3 +1,5 @@
+import { statfsSync, statSync } from 'node:fs'
+
 // iCloud gives each message only a chat key. `import_loose` keeps the key of every imported item whose key is no current ID of a chat.
 // Each import works out again where these items belong. What nothing places is in a chat of its own, history:KEY.
 // Nobody knows who is in such a chat, so nothing can be sent there.
@@ -24,7 +26,18 @@ export function noteLoose(db) {
     DROP TABLE copies`)
 }
 
-const loose = column => `${column} IN (SELECT id FROM import_loose)`
+// Placing old messages reads all replies. This index holds them without the rest of the messages. Everything also works without it,
+// so an import goes on when it cannot be made, and the next one tries again. On an almost full disk the attempt would take the last space.
+export function indexReplies(db) {
+  try {
+    const { bavail, bsize } = statfsSync(db.location())
+    if (bavail * bsize < statSync(db.location()).size / 4) return
+    db.exec('CREATE INDEX IF NOT EXISTS by_reply ON messages(reply_to, chat, id) WHERE reply_to IS NOT NULL')
+  } catch {}
+}
+
+// The plus keeps SQLite from looking up each loose item in `messages` instead of reading the index once.
+const loose = column => `+${column} IN (SELECT id FROM import_loose)`
 
 // A reply or a reaction is in the same chat as its message. Loose items prove nothing for each other.
 // CROSS JOIN keeps the order of the tables. Otherwise SQLite reads all messages of all groups, one by one.
