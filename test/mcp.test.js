@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
+import { z } from 'zod'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { readAccess, saveAccess } from '../src/access.js'
@@ -71,6 +73,26 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
   }
+})
+
+test('a server on the network offers its skill to clients that know skills, and older clients see no change', { timeout: 20000 }, async t => {
+  const home = isolate(t)
+  const { resource } = await service(t)
+  const token = readFileSync(join(home, 'demo/read.token'), 'utf8')
+  const { client, call } = await connect(t, resource, token, { pin: '2026-07-28' })
+  assert.deepEqual(client.getServerCapabilities(), { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { 'io.modelcontextprotocol/skills': { directoryRead: true } } })
+  const { skills: [skill, ...others] } = await client.request({ method: 'skills/list', params: {} }, z.looseObject({ skills: z.array(z.any()) }))
+  assert.deepEqual([skill.uri, skill.frontmatter.name, others], ['skill://freebubbles/SKILL.md', 'freebubbles', []])
+  const { contents: [{ text }] } = await client.readResource({ uri: skill.uri })
+  assert.equal(text, readFileSync('skills/freebubbles/SKILL.md', 'utf8'))
+  assert.equal(skill.resources[0].digest, 'sha256:' + createHash('sha256').update(text).digest('hex'))
+  assert.equal((await call('read_chat', { chat: 'picnic' })).result.messages.length, 2)
+  await assert.rejects(client.readResource({ uri: 'skill://freebubbles/../../package.json' }))
+  const older = await connect(t, resource, token)
+  assert.deepEqual(older.client.getServerCapabilities(), { tools: {} })
+  await assert.rejects(older.client.request({ method: 'skills/list', params: {} }, z.any()), { code: -32601 })
+  const { client: local } = await stdio(t, ['--mode', 'demo'], { pin: '2026-07-28' })
+  assert.deepEqual(local.getServerCapabilities(), { tools: {} })
 })
 
 test('stdio starts before setup, says what is missing, and picks up the account after setup', { timeout: 20000 }, async t => {

@@ -9,7 +9,7 @@ import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
 import { check, directory } from './data.js'
 import { findAccess, keySecret, markUsed } from './grants.js'
-import { createServer, Session } from './mcp.js'
+import { createServer, loadSkill, Session } from './mcp.js'
 import { challenge, mountOAuth } from './oauth.js'
 import { listenPort } from './tunnel.js'
 
@@ -73,7 +73,7 @@ function rateLimit(limit) {
 }
 
 function transport(factory) {
-  const modern = toNodeHandler(createMcpHandler(factory, { maxRequestBodySize: bodyLimit, legacy: 'reject', responseMode: 'json', logger: {} }))
+  const modern = toNodeHandler(createMcpHandler(async ({ authInfo }) => factory({ authInfo, skill: await loadSkill() }), { maxRequestBodySize: bodyLimit, legacy: 'reject', responseMode: 'json', logger: {} }))
   return [express.json({ limit: bodyLimit }), async (req, res) => {
     if (req.method !== 'POST') return res.set('Allow', 'POST').status(405).json({ error: 'post_required' })
     if (!req.is('application/json')) return res.status(415).json({ error: 'json_required' })
@@ -133,7 +133,7 @@ function serveMcp(app, provider, authorize, { maxWait, denied, limit = (req, res
     if (!req.auth) return denied(req, res)
     delete req.headers['x-api-key']
     limit(req, res, next)
-  }, transport(({ authInfo }) => createServer(session, { ...authInfo, maxWait })))
+  }, transport(({ authInfo, skill }) => createServer(session, { ...authInfo, maxWait, skill })))
   app.use((err, req, res, next) => {
     if (!res.headersSent) res.status(err.status ?? 500).json({ error: 'request_failed' })
     else res.end()

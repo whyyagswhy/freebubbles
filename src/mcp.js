@@ -1,6 +1,7 @@
+import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
-import { Server } from '@modelcontextprotocol/server'
+import { McpServer, Server } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
@@ -34,13 +35,28 @@ function describe(tool, { local, origin }) {
   }
 }
 
-export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait } = {}) {
+let catalog
+// The skill itself, for clients that read skills from a server. If it cannot be read, the tools still work.
+export const loadSkill = () => catalog ??= import('@modelcontextprotocol/server/ext/skills/node')
+  .then(({ loadSkills }) => loadSkills(fileURLToPath(new URL('../skills', import.meta.url)), { strict: true, cacheHint: { ttlMs: 3600000, cacheScope: 'public' } }))
+  .catch(() => undefined)
+
+// Neither the tools nor the skill change while a client is connected, so nothing announces changes.
+function withSkill(skill, info, { capabilities, ...options }) {
+  const fixed = { listChanged: false }
+  const mcp = new McpServer(info, { ...options, capabilities: { ...capabilities, tools: fixed, resources: fixed } })
+  skill.attach(mcp)
+  return mcp.server
+}
+
+export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait, skill } = {}) {
   const level = typeof access === 'function' ? access : () => access
   const allowed = () => {
     guard()
     return level()
   }
-  const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {} }, instructions: instructions(local) })
+  const about = [{ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {} }, instructions: instructions(local) }]
+  const server = skill ? withSkill(skill, ...about) : new Server(...about)
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
     (!tool.write || level() !== 'read'))
   server.setRequestHandler('tools/list', () => ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin })) }))
