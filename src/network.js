@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { once } from 'node:events'
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connect } from 'node:tls'
 
@@ -24,6 +25,16 @@ async function connects() {
 // A lookup cannot be stopped and holds a thread, so there is never a second check beside one that hangs.
 let checking
 const reachable = () => checking ??= connects().finally(() => { checking = undefined })
+
+const quietly = read => { try { return read() } catch { return undefined } }
+
+// Names the engine's connection to Apple's push servers by its socket, from the lists that Linux keeps in /proc.
+// Without a connection or such a list, or if Apple leaves port 5223 (1467 in hex), there is no name.
+export function pushConnection({ pid } = {}) {
+  const open = ['tcp', 'tcp6'].flatMap(file => quietly(() => readFileSync(`/proc/${pid}/net/${file}`, 'latin1').match(/^.*:1467 01 .*$/gm)) ?? [])
+    .map(line => `socket:[${line.trim().split(/\s+/)[9]}]`)
+  return open.length ? quietly(() => readdirSync(`/proc/${pid}/fd`))?.map(fd => quietly(() => readlinkSync(`/proc/${pid}/fd/${fd}`))).find(link => open.includes(link)) : undefined
+}
 
 // Waits between catch-ups that fail. The usual tries keep their times. If iCloud was out of reach, extra ones come between them:
 // one when it is back, and while that fails, more after 10, 20, 40... seconds. That distance keeps growing until an hour goes by
@@ -67,12 +78,30 @@ export class Outage {
       if (!this.seen || this.earliest > this.due) return new Promise(() => {})
       const now = performance.now()
       if (this.earliest <= now) {
-        this.gap = now - this.earliest > 3600000 ? 10000 : this.gap * 2
-        this.earliest = now + this.gap
+        this.spend(now)
         this.pause = 1000
         return
       }
       await wait(this.earliest - now)
+    }
+  }
+
+  spend(now) {
+    this.gap = now - this.earliest > 3600000 ? 10000 : this.gap * 2
+    this.earliest = now + this.gap
+  }
+
+  // After a catch-up that worked: true once the engine has another push connection than `known`. Its link to Apple was gone, so messages can be missing.
+  async reconnected(child, known, signal) {
+    for (;;) {
+      await sleep(15000, undefined, { ref: false, signal })
+      const found = pushConnection(child)
+      known ??= found
+      const now = performance.now()
+      if (found && found !== known && this.earliest <= now) {
+        this.spend(now)
+        return true
+      }
     }
   }
 }
