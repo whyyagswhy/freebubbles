@@ -61,6 +61,7 @@ const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not se
 
 const states = {
   pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
+  preparing: ['unconfirmed', () => 'The sender may still be working. Check this request again before retrying.'],
   sending: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
   unknown: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
   accepted: ['sent'], simulated: ['simulated', () => 'Demo only. Nothing left this machine.'],

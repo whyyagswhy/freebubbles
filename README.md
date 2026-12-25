@@ -69,6 +69,7 @@ The CLI and the MCP server use the same words.
 - Setup starts a background service that keeps receiving. It reconnects by itself after a crash or an outage, and `freebubbles status` says what is wrong.
 - `freebubbles on-message -- COMMAND` runs your agent when messages arrive.
 - `freebubbles access send` lets agents on this machine send at once. With `ask`, the default, you run `freebubbles approve` and answer y or n for each send.
+- If an automatic send stops before it reaches the engine, it does not wait for approval. Check `freebubbles request ID` before you retry.
 
 ## Use it from Claude or ChatGPT
 

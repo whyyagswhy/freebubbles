@@ -31,7 +31,7 @@ async function stdio(t, args = [], mode = 'legacy') {
   await client.connect(transport)
   const call = async (name, input = {}, options) =>
     JSON.parse((await client.callTool({ name, arguments: input }, options)).content[0].text)
-  return { client, call }
+  return { client, call, pid: transport.pid }
 }
 
 const pushes = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line))
@@ -191,6 +191,25 @@ test('two agents sending the same message at once send it once', { timeout: 3000
   }
 })
 
+test('a repeat while the engine is busy shares the automatic send and never asks for approval', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  await live.connect()
+  const tool = tools.find(tool => tool.name === 'send_message')
+  const send = to => invoke(live, tool, { to, text: 'Once' }, { access: 'send', mcp: true })
+  live.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const first = send(friend)
+  await sleep(0)
+  assert.deepEqual(live.waiting(), [])
+  live.engine.pending.delete(-1)
+  const recipients = live.stillNewest ? [friend, 'Ann Lee'] : [friend]
+  const [sent, ...repeats] = await Promise.all([first, ...recipients.map(send)])
+  assert.equal(pushes().length, 1)
+  assert.equal(sent.state, 'sent')
+  for (const repeat of repeats) {
+    assert.deepEqual([repeat.request_id, repeat.state, repeat.repeated], [sent.request_id, 'unconfirmed', true])
+  }
+})
+
 test('a repeat reports what happened to the first one, and an unconfirmed send stays blocked after 5 minutes', { timeout: 30000 }, async t => {
   const { home, live } = await box(t)
   const { call, client } = await stdio(t)
@@ -236,11 +255,11 @@ test('lowering access stops a send that is still waiting for the engine', { time
   assert.equal(pushes().length, 0)
 })
 
-test('a send that failed while the store was locked cannot be approved after the agent sent it again', { timeout: 40000 }, async t => {
+async function interruptedSend(t) {
   const { home, live } = await box(t)
   await running(t, live)
   saveAccess('openbubbles', 'send')
-  const { call } = await stdio(t)
+  const { call, pid } = await stdio(t)
   await call('get_status')
   const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'), { timeout: 5000 })
   t.after(() => lock.close())
@@ -248,20 +267,42 @@ test('a send that failed while the store was locked cannot be approved after the
   const sending = call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'first-try' })
   for (;;) {
     lock.exec('BEGIN IMMEDIATE')
-    if (live.known('first-try')?.state === 'pending') break
+    if (live.known('first-try')?.result === null) break
     lock.exec('COMMIT')
     await sleep(20)
   }
   await sleep(2000)
   live.engine.close()
-  await sleep(6000)
-  lock.exec('COMMIT')
-  const { error } = await sending
+  return { call, pid, sending, lock }
+}
+
+async function retryThenApprove(call) {
+  assert.equal(pushes().length, 0)
   assert.equal((await call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'second-try' })).state, 'sent')
   const approval = spawnSync('python3', ['test/terminal.py', 'approve', 'first-try', 'y', '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
   assert.equal(pushes().length, 1)
   assert.match(approval.stdout, /already reviewed/)
+}
+
+test('a send that failed while the store was locked cannot be approved after the agent sent it again', { timeout: 40000 }, async t => {
+  const { call, sending, lock } = await interruptedSend(t)
+  await sleep(6000)
+  lock.exec('COMMIT')
+  const { error } = await sending
+  await retryThenApprove(call)
   assert.equal(error.code, 'engine_closed')
+})
+
+test('killing the sender under a store lock does not leave a request the owner can approve', { timeout: 40000 }, async t => {
+  const { pid, sending, lock } = await interruptedSend(t)
+  await sleep(500)
+  process.kill(pid, 'SIGKILL')
+  await assert.rejects(sending)
+  lock.exec('COMMIT')
+  const { call } = await stdio(t)
+  await retryThenApprove(call)
+  assert.equal((await call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'first-try' })).state, 'unconfirmed')
+  assert.equal(pushes().length, 1)
 })
 
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
