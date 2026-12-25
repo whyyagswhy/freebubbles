@@ -25,9 +25,9 @@ const checkEveryMs = 15000
 const smsAnswerMs = 15000
 
 // The engine could not decrypt these. Another copy can still arrive, live or from iCloud, so only those that are not stored count.
-function recordUndecrypted(db, { message }) {
+function recordUndecrypted(db, { message, ack }) {
   db.exec("DELETE FROM undecrypted WHERE time < datetime('now', '-30 days')")
-  db.prepare("INSERT OR IGNORE INTO undecrypted VALUES (?, datetime('now'))").run(message ?? null)
+  db.prepare("INSERT OR IGNORE INTO undecrypted VALUES (?, datetime('now'))").run(message?.toUpperCase() ?? `event ${ack}`)
   return false
 }
 

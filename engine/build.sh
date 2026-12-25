@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=3a4a13c8004f27dec0afc6395a6d440bb223a19cb6ccb82cf3eb4255f807b4dd
+adapter_sha=cae46b3124d8b80feb04b4d35e293c62d297512948bfe710d64b50e8b0481d06
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -33,8 +33,10 @@ JS
 room_for_state() {
   local session=${FREEBUBBLES_HOME:-"$HOME/.local/share/freebubbles"}/openbubbles/session.json state=${FREEBUBBLES_STATE:-} size trial
   [[ -n $state || ! -f $session ]] || state=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).state ?? ""' "$session")
-  [[ -f $state/account.plist && ! -e $state/state-version ]] || return 0
+  [[ -f $state/account.plist ]] || return 0
   state=$(CDPATH='' cd -- "$state" && pwd -P)
+  [[ $state/ != "$dest/OpenBubbles/"* ]] || die "Your sign-in is in $state, which an update replaces. Nothing was changed. Move it out of $dest/OpenBubbles first."
+  [[ ! -e $state/state-version ]] || return 0
   size=$(du -sk --exclude=logs "$state" 2>/dev/null | cut -f1) || true
   if trial=$(mktemp -- "$state-before-209.XXXXXXXX") && exec 8> "$trial" && rm -f -- "$trial" &&
      head -c "$((${size:-1024} * 1024))" /dev/urandom >&8; then
@@ -77,8 +79,17 @@ dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
 exec 9<"$dest"
 flock 9
-rm -rf -- "$dest"/.build.*
+# A build that was killed between two moves can hold the only runtime. Put it back before anything else can fail.
+for left in "$dest"/.build.????????; do
+  [[ -d $left && ! -L $left && -f $left/.freebubbles-build ]] || continue
+  if [[ ! -d $dest/OpenBubbles && -d $left/previous ]]; then
+    mv -T -- "$left/previous" "$dest/OpenBubbles"
+    [[ ! -f $left/previous.jar ]] || mv -T -- "$left/previous.jar" "$dest/daemon.jar"
+  fi
+  rm -rf -- "$left"
+done
 work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
+touch "$work/.freebubbles-build"
 replacing=false
 published=false
 cleanup() {

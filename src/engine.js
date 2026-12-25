@@ -111,7 +111,7 @@ function validateState(path, { allowEmpty = false } = {}) {
 // An update that stopped halfway leaves the adapter of another version. Each version brings its own.
 export async function repairAdapter() {
   const dest = installation()
-  const stopped = existsSync(dest) && readdirSync(dest).some(name => name.startsWith('.build.'))
+  const stopped = existsSync(dest) && readdirSync(dest).some(name => /^\.build\.\w{8}$/.test(name) && existsSync(join(dest, name, '.freebubbles-build')))
   if ((runtimeReady(dest) || stopped) && !engineReady()) await install(sessionPath(), { quiet: true })
 }
 

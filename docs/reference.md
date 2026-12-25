@@ -66,19 +66,26 @@ For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `fr
 
 ## Go back to version 0.6.3
 
+**Going back can lose messages without warning.** The newer engine registers with Apple and can receive messages in a format (`pair-tetra`) that 0.6.3 does not appear to support. Restoring the files does not undo that registration. Keep the newer state until you have checked delivery both ways. You may need to sign in again.
+
 1. Turn off daily updates with `freebubbles update --no-auto`. Stop the background service and every other freebubbles command.
 2. Install version 0.6.3, for example with `npm install -g freebubbles@0.6.3`. If the service ran another copy of freebubbles, run `freebubbles service install` with this one after step 3.
-3. Put the copy in place. With a custom `--state` folder, do this next to that folder.
+3. Choose the copy from before the update, not just the highest numbered one. Check that it belongs to the right account and is complete. With a custom `--state` folder, substitute its path below.
 
    ```bash
-   cd ~/.freebubbles
-   cp -a state-before-209 state-old && mv state state-new && mv state-old state
+   state=$HOME/.freebubbles/state
+   copy=$state-before-209
+   test -f "$copy/account.plist" && test -f "$copy/hw_info.plist" &&
+     restore=$(mktemp -d -- "$state-restore.XXXXXXXX") &&
+     cp -aT -- "$copy" "$restore/old" &&
+     mv -T -- "$state" "$restore/new" &&
+     mv -T -- "$restore/old" "$state"
    ```
 
-   If there are several copies, such as `state-before-209-2`, take the newest.
-4. Start the service again, and send and receive one message.
+   If interrupted, keep the receiver stopped. If the state directory is absent, the copy is complete: finish the last `mv` in the same shell. Otherwise, check which state is in place before trying again. The newer state is in `$restore/new` once the first `mv` succeeds.
+4. Start the receiver again. Check new messages in both directions on the other device. A connected status or an accepted send alone does not prove delivery.
 
-Your messages stay. What changed in the sign-in since the update is lost, such as a new sign-in or `freebubbles history unlock`. Do those again if `freebubbles status` asks for it.
+Stored messages, cursors and iCloud import progress stay in the store. Changes to the sign-in since the update, including a later `freebubbles history unlock`, do not carry over. Repeat those steps if needed.
 
 ## Sign out and remove everything
 

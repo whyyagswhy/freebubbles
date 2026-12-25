@@ -32,7 +32,10 @@ fun main(args: Array<String>) {
         val first = oldState(folder("first"))
         val before = first.tree()
         val kept = first.resolveSibling("state-before-209")
+        val unrelated = oldState(first.resolveSibling("state-before-209.partial").let { Files.createDirectory(it) })
+        val untouched = unrelated.tree()
         keepOldState(first)
+        check(unrelated.tree() == untouched)
         check(kept.tree() == before - "logs/java_rCURRENT.log")
         check(Files.getPosixFilePermissions(kept) == PosixFilePermissions.fromString("rwx------"))
         check(kept.toFile().walkTopDown().filter { it.isFile }.all { PosixFilePermissions.toString(Files.getPosixFilePermissions(it.toPath())) == "rw-------" })
@@ -47,7 +50,9 @@ fun main(args: Array<String>) {
         val good = again.resolveSibling("state-before-209")
         val complete = good.tree()
         Files.delete(again.resolve("state-version"))
+        Files.setPosixFilePermissions(good, PosixFilePermissions.fromString("rwxr-xr-x"))
         keepOldState(again)
+        check(PosixFilePermissions.toString(Files.getPosixFilePermissions(good)) == "rwx------")
         check(again.parent.toFile().list()!!.toSet() == setOf("state", "state-before-209"))
         Files.delete(again.resolve("state-version"))
         Files.delete(again.resolve("hw_info.plist"))
@@ -94,12 +99,13 @@ fun main(args: Array<String>) {
             if (marked) check(copy.tree() == content - "logs/java_rCURRENT.log")
             val stage = when {
                 marked -> "after"
-                Files.exists(copy) || Files.exists(state.resolveSibling("state-before-209.partial")) -> "during"
+                Files.exists(copy) || Files.exists(state.resolve("state-version.partial")) -> "during"
                 else -> "before"
             }
             stages.merge(stage, 1, Int::plus)
             keepOldState(state)
             check(copy.tree() == content - "logs/java_rCURRENT.log")
+            check(state.parent.toFile().list()!!.toSet() == setOf("state", "state-before-209"))
             state.parent.toFile().deleteRecursively()
         }
         println("Killed $stages")
