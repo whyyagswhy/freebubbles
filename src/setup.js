@@ -53,6 +53,7 @@ export async function followHistory(provider) {
     try {
       await provider.online()
     } catch {
+      if (outage.due) retry = Math.min(retry * 2, 3600000)
       await outage.usual(pause = 60000)
       continue
     }

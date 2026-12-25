@@ -7,11 +7,11 @@ import { connect } from 'node:tls'
 export const icloud = { host: 'gateway.icloud.com', port: 443, servername: 'gateway.icloud.com' }
 
 // Opens a TLS connection and closes it. The sign-in page of a public Wi-Fi does not pass, because it cannot prove that name.
-async function reachable() {
+async function connects() {
   let socket
   try {
-    await lookup(icloud.host)
-    socket = connect(icloud).on('error', () => {})
+    const addresses = await lookup(icloud.host, { all: true })
+    socket = connect({ ...icloud, autoSelectFamily: true, lookup: (host, options, done) => done(null, addresses) }).on('error', () => {}).unref()
     await once(socket, 'secureConnect', { signal: AbortSignal.timeout(10000) })
     return true
   } catch {
@@ -20,6 +20,10 @@ async function reachable() {
     socket?.destroy()
   }
 }
+
+// A lookup cannot be stopped and holds a thread, so there is never a second check beside one that hangs.
+let checking
+const reachable = () => checking ??= connects().finally(() => { checking = undefined })
 
 // Waits between catch-ups that fail. The usual tries keep their times. If iCloud was out of reach, extra ones come between them:
 // one when it is back, and while that fails, more after 10, 20, 40... seconds.
@@ -48,7 +52,7 @@ export class Outage {
     const never = new Promise(() => {})
     if (this.earliest > this.due) return never
     await sleep(Math.max(0, this.earliest - performance.now()), undefined, { ref: false, signal })
-    while (!await this.check()) {
+    while (!await reachable()) {
       this.seen = true
       await sleep(this.pause, undefined, { ref: false, signal })
       this.pause = Math.min(this.pause * 1.05, 30000)
@@ -58,10 +62,5 @@ export class Outage {
     this.pause = 1000
     this.earliest = performance.now() + this.gap
     this.gap *= 2
-  }
-
-  // A lookup cannot be stopped and holds a thread, so there is never a second check beside one that hangs.
-  check() {
-    return this.checking ??= reachable().finally(() => { this.checking = undefined })
   }
 }
