@@ -129,7 +129,7 @@ export function formatOutput(command, result) {
     case 'read':
     case 'search':
     case 'wait': {
-      if (!result.messages.length) return command === 'search' ? 'No matching messages.' : 'No messages.'
+      if (!result.messages.length) return `${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`
       const lines = result.messages.map(formatMessage)
       if (command === 'read') lines.unshift(label(result.name, result.chat))
       if (result.older) lines.push(`Older: --before ${result.older}`)

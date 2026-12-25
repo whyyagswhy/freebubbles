@@ -131,7 +131,8 @@ export class Archive {
   listContacts({ query, limit, offset }) {
     return { contacts: this.db.prepare(`SELECT * FROM contacts
       WHERE instr(lower(name), lower(?)) OR instr(lower(handle), lower(?))
-      ORDER BY name, handle LIMIT ? OFFSET ?`).all(query, query, limit, offset) }
+      ORDER BY instr(' ' || lower(name) || ' ', ' ' || lower(?) || ' ')=0, instr(' ' || lower(name), ' ' || lower(?))=0, name, handle
+      LIMIT ? OFFSET ?`).all(query, query, query.trim(), query.trim(), limit, offset) }
   }
 
   chat(id) {

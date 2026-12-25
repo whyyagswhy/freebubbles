@@ -54,6 +54,20 @@ test('group names and people share one namespace, and a member list finds its gr
   assert.equal(code(() => book.member('ann birthday')), 'invalid_recipient')
 })
 
+test('reading by first name finds the person whom sending finds, not everyone whose name starts like it', t => {
+  const [sam, samantha, okafor] = ['tel:+15550100011', 'tel:+15550100012', 'tel:+15550100013']
+  const contacts = [[sam, 'Sam Rivera'], [samantha, 'Samantha Lee'], [okafor, 'Lena Samson']]
+  const chats = contacts.map(([id]) => [id, [id]])
+  const book = people(t, { contacts, chats })
+  assert.equal(book.find('sam', true).chat.id, sam)
+  assert.equal(book.find('sam').chat.id, sam)
+  assert.equal(book.find('sama').chat.id, samantha)
+  assert.throws(() => book.find('sa'), { code: 'ambiguous', message: /^3 matches/ })
+  assert.throws(() => book.find('sa', true), { code: 'not_found' })
+  const two = people(t, { contacts: [...contacts, ['tel:+15550100014', 'Sam Okafor']], chats })
+  for (const exactly of [true, false]) assert.throws(() => two.find('Sam', exactly), { code: 'ambiguous', message: /^2 matches/ })
+})
+
 test('a local number matches a known contact and otherwise asks for the country code', t => {
   const book = people(t, { contacts: [[annPhone, 'Ann Lee']] })
   assert.equal(book.find('555-010-0001').handle, annPhone)

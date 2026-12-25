@@ -127,7 +127,9 @@ export class People {
     const handle = handleOf(text)
     if (handle) return { handle, chat: this.direct(handle) }
     const phone = localPhone(text)
-    const targets = this.destinations(phone ? this.byPhone(text, exactly) : this.byName(text, exactly), exactly)
+    const entries = phone ? this.byPhone(text, exactly) : this.byName(text, exactly)
+    const named = phone || exactly ? [] : entries.filter(({ name }) => words(text).every(part => words(name).includes(part)))
+    const targets = this.destinations(named.length ? named : entries, exactly)
     if (targets.length === 1) return targets[0]
     if (targets.length) {
       throw new Problem('ambiguous', `${targets.length} matches. Ask which one, then use its chat or handle.`,
