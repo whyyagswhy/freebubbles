@@ -61,13 +61,14 @@ async function request(method, params) {
   return result
 }
 
+// Failed tries at their usual times count, because iCloud can refuse a token for good. Extra tries come fast, so they do not.
 async function stage(db, method, schema, save) {
   const state = db.prepare('SELECT token, done, coalesce(stalled, 0) stalled FROM import_state WHERE phase=?')
   const record = db.prepare(`INSERT INTO import_state VALUES (?,?,?,?)
     ON CONFLICT(phase) DO UPDATE SET token=excluded.token, done=excluded.done, stalled=excluded.stalled`)
   const resumed = state.get(method)
   if (resumed?.done) return
-  if (resumed?.token) await retryBusy(db, () => record.run(method, resumed.token, 0, resumed.stalled + 1), { worker: true })
+  if (resumed?.token) await retryBusy(db, () => record.run(method, resumed.token, 0, resumed.stalled + (workerData.extra ? 0 : 1)), { worker: true })
   const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish() })
   let token = resumed?.token ?? undefined
   do {
@@ -240,7 +241,7 @@ async function importHistory(db, { since, attachments, changes }) {
     const last = lastImport(db)
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
     if (last && changes) since = last.since ?? undefined
-    if (stalled || (last && !changes)) discard(db)
+    if ((stalled && !workerData.extra) || (last && !changes)) discard(db)
   }), { worker: true })
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)

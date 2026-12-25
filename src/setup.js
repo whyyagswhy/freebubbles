@@ -62,7 +62,7 @@ export async function followHistory(provider) {
     let synced = false
     try {
       if (['wanted', 'imported'].includes(choice)) {
-        await provider.syncHistory({ changes: choice === 'imported' })
+        await provider.syncHistory({ changes: choice === 'imported', extra: outage.due !== undefined })
         synced = true
         if (choice === 'wanted') saveHistory('imported')
       }

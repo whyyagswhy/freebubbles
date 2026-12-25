@@ -62,8 +62,9 @@ function receiver(t, choice = 'imported') {
   const state = { tries: [], works: false }
   const provider = {
     engine: { closed: Promise.withResolvers() }, online() {},
-    async syncHistory() {
+    async syncHistory({ extra }) {
       state.tries.push(performance.now())
+      state.extra = extra
       if (!state.works) throw problem('history_failed')
     }
   }
@@ -84,14 +85,14 @@ test('missed messages are fetched as soon as the network is back, once', { timeo
   const net = await network(t)
   const state = receiver(t)
   await sleep(2500)
-  assert.equal(state.tries.length, 1)
+  assert.deepEqual([state.tries.length, state.extra], [1, false])
   state.works = true
   const start = performance.now()
   await net.back()
   await until(t, () => state.tries.length === 2)
   assert.ok(state.tries[1] - start < 20000, `took ${Math.round(state.tries[1] - start)} ms`)
   await sleep(3000)
-  assert.equal(state.tries.length, 2)
+  assert.deepEqual([state.tries.length, state.extra], [2, true])
 })
 
 test('a catch-up that fails although iCloud answers waits for its usual time', { timeout: 30000 }, async t => {
