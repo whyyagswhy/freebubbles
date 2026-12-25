@@ -485,6 +485,35 @@ test('a chat of old messages goes away with its last message', { timeout: 40000 
   }
 })
 
+test('a catch-up that finds nothing new reads the store once at most', { skip: process.platform !== 'linux', timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([record(1)], [item('known', 'chat1', 9), item('lost', 'gone', 8)])
+  await provider.syncHistory()
+  provider.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 22000)
+    INSERT INTO messages (id, chat, sender, time, reply_to, content)
+      SELECT 'many ' || i, ?, ?, ?, iif(i=1, 'lost', NULL), json_object('filler', printf('%.3000c', 'x')) FROM n`)
+    .run(group(1), ann, minutesAgo(5))
+  const { size } = provider.db.prepare('SELECT page_count * page_size size FROM pragma_page_count, pragma_page_size').get()
+  const bytes = () => Number(/^rchar: (\d+)/.exec(readFileSync('/proc/self/io', 'utf8'))[1])
+  const before = bytes()
+  await update(provider)
+  const read = bytes() - before
+  assert.ok(read < size * 1.5, `${read} bytes read from a store of ${size}`)
+  assert.equal(places(provider).lost, group(1), 'an answer to an old message still proves its group')
+})
+
+test('a live message that comes while a catch-up starts does not keep older messages out', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([record(1)], [])
+  await provider.syncHistory()
+  provider.db.exec('DELETE FROM messages; DELETE FROM import_state')
+  icloud([record(1)], [item('older', 'chat1', 90)])
+  const catchUp = update(provider)
+  provider.record(live('newer', 1, 1))
+  await catchUp
+  assert.deepEqual(places(provider), { newer: group(1), older: group(1) })
+})
+
 test('messages stay in their group when iCloud no longer has its chat record', { timeout: 40000 }, async t => {
   const provider = await open(t)
   const messages = [item('old', 'chat1', 90), removal('removed', 'chat1', 80), item('to one person', 'person', 70)]

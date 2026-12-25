@@ -728,6 +728,10 @@ const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destinati
 const chatOf = (kind, destination) => destination.id ?? (kind === 'direct' ? destination.members[0] : null)
 const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
+// A finished import left its own date limit in the store.
+const importFinished = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()
+  && db.prepare("SELECT 1 FROM import_state WHERE phase='changes'").get()
+
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
@@ -1014,7 +1018,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async syncHistory({ since, attachments = false, changes = false } = {}) {
-    if (changes) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
+    if (changes && !importFinished(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
