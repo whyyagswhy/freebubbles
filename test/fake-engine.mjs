@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
 const handles = ['mailto:me@example.invalid']
@@ -8,7 +9,31 @@ if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
 const relays = () => handles.filter(handle => handle.startsWith('tel:') && process.env.FAKE_FAILURE !== 'no_sms_phone' && handle !== process.env.FAKE_MISSING)
 // Without this option, and without a UTF-8 locale, Java writes a question mark for every other character.
 const utf8 = process.argv.includes('-Dstdout.encoding=UTF-8')
-const emit = frame => console.log(utf8 ? JSON.stringify(frame) : JSON.stringify(frame).replace(/[^\0-\x7f]/gu, '?'))
+const [statePath, , channel = 1] = process.argv.slice(process.argv.indexOf('DaemonKt') + 1)
+function write(fd, data) {
+  for (let bytes = Buffer.from(data); bytes.length;) bytes = bytes.subarray(writeSync(Number(fd), bytes))
+}
+// The native part of the engine prints to descriptor 1 whenever it wants, also what looks like one of our frames.
+let noisy = false
+function stray(id) {
+  if (!noisy) return
+  const forged = [{ ...message, id: 'forged' }, { id, error: 'send_failed' }, { id, result: { message: 'forged', confirmed: true, size: 1 } }]
+  write(1, ['555' + 'ab'.repeat(77), 'c0'.repeat(20), ...forged.map(frame => JSON.stringify(frame)), 'half a line'].join('\n'))
+}
+function emit(frame) {
+  const line = Buffer.from((utf8 ? JSON.stringify(frame) : JSON.stringify(frame).replace(/[^\0-\x7f]/gu, '?')) + '\n')
+  const middle = line.length >> 1
+  stray(frame.id)
+  write(channel, line.subarray(0, middle))
+  stray(frame.id)
+  write(channel, line.subarray(middle))
+  stray(frame.id)
+}
+// The engine ends, but a process that it started still holds the channel.
+function endWithHelper() {
+  spawn('sleep', ['20'], { stdio: ['ignore', 'ignore', 'ignore', Number(channel)], detached: true }).unref()
+  process.exit(134)
+}
 async function* requestLines() {
   let rest = ''
   for await (const chunk of process.stdin.setEncoding('utf8')) {
@@ -81,15 +106,17 @@ for await (const line of requestLines()) {
     continue
   }
   const { files, index, device, passcode } = request
+  noisy = Boolean(process.env.FAKE_STRAY?.split(',').includes(method))
+  if (noisy) write(1, 'd1'.repeat(500000) + '\n')
   if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${method} ${token ?? ''}\n`)
   if (process.env.FAKE_FAILURE === 'malformed') {
-    console.log('unexpected private diagnostic')
+    write(channel, 'unexpected private diagnostic\n')
     break
   }
   if (method.startsWith('enroll') && process.env.FAKE_ENROLL_STEPS) {
     const [step, ...rest] = JSON.parse(readFileSync(process.env.FAKE_ENROLL_STEPS, 'utf8'))
     writeFileSync(process.env.FAKE_ENROLL_STEPS, JSON.stringify(rest))
-    if (step === 'done') writeFileSync(join(process.argv.at(-2), 'account.plist'), '', { mode: 0o600 })
+    if (step === 'done') writeFileSync(join(statePath, 'account.plist'), '', { mode: 0o600 })
     emit({ id, result: { state: step, ...(step === 'done' && { keychain: process.env.FAKE_KEYCHAIN ?? 'joined' }) } })
   } else if (method === 'enroll' && process.env.FAKE_ENROLL) {
     if (process.env.FAKE_ENROLL === 'done') deliver([['during-setup', { ...message, id: 'during-setup' }]])
@@ -149,7 +176,11 @@ for await (const line of requestLines()) {
     emit({ id, result: { items, next: null } })
   } else if (method === 'history-download') {
     const [[record, path]] = Object.entries(files)
-    if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed' })
+    if (record === process.env.FAKE_DEADLY) {
+      if (process.env.FAKE_HELPER) endWithHelper()
+      process.exit(134)
+    }
+    if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: 'no_record' })
     else {
       writeFileSync(path, 'bytes', { mode: 0o644 })
       emit({ id, result: { downloaded: 1 } })
@@ -280,6 +311,7 @@ for await (const line of requestLines()) {
       title: group_name, conversation, ...(sms && { sms: { is_phone: false, using_number: sender } }) })
     if (!sms) {
       emit({ id, result: { message: uuid, confirmed: true } })
+      if (process.env.FAKE_FAILURE === 'dies_after_send') endWithHelper()
       continue
     }
     const outcome = process.env.FAKE_SMS ?? 'sent'

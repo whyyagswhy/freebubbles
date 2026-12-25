@@ -394,7 +394,7 @@ test('a following peer reads committed rows and stays when the receiver stops', 
     const item = owner.propose('send', { request_id: `watch-${text}`, chat, text })
     await owner.decide(item, true)
     assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
-    owner.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'message', id: `in-${text}`, sender: chat, members: [chat],
+    owner.engine.child.stdio[3].push(Buffer.from(JSON.stringify({ event: 'message', id: `in-${text}`, sender: chat, members: [chat],
       service: 'imessage', parts: [{ type: 'text', idx: 0, text: `${text} back` }], time: new Date().toISOString() }) + '\n'))
     assert.deepEqual(JSON.parse((await frames.next()).value), { event: 'change' })
     assert.deepEqual(JSON.parse((await rows.next()).value).messages.map(m => m.text), [`${text} back`])

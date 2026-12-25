@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
 import { check, handles, indexSenders, memberGroup, retryBusy, transaction } from './data.js'
-import { currentChat, noteLoose, placeHistory } from './unplaced.js'
+import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
 const part = z.int().nonnegative()
@@ -84,23 +84,32 @@ async function stage(db, method, schema, save) {
   } while (token)
 }
 
+async function fetchFile(record, path) {
+  const result = await request('history-download', { files: { [record]: path } })
+  try {
+    if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
+    chmodSync(path, 0o600)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function download(db, directory) {
-  const pending = db.prepare(`SELECT message, part, json_extract(source,'$.cloud') record FROM attachments
-    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY rowid`).all()
+  const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
+    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
   const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
+  const markAll = (rows, state, path) => rows.length && retryBusy(db, () => transaction(db, () => {
+    for (const { message, part } of rows) mark.run(state, path, message, part)
+  }), { worker: true })
   let downloaded = 0
-  for (const { message, part, record } of pending) {
+  for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
+    // Before the attempt, so that a file that ends the import comes last in the next one.
+    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
     const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    const result = await request('history-download', { files: { [record]: path } })
-    let saved = false
-    try {
-      saved = !result?.error && Boolean(lstatSync(path, { throwIfNoEntry: false })?.isFile())
-      if (saved) chmodSync(path, 0o600)
-    } catch {
-      saved = false
-    }
-    await retryBusy(db, () => mark.run(saved ? 'downloaded' : 'failed', saved ? path : null, message, part), { worker: true })
-    if (saved) downloaded++
+    if (!await fetchFile(record, path)) continue
+    await markAll(rows, 'downloaded', path)
+    downloaded += rows.length
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
 }
@@ -153,7 +162,7 @@ function routeFromCloud(db, missed) {
 }
 
 function publish(db, since) {
-  db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
+  db.exec(`PRAGMA cache_size=-32768; DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
     CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat IN (SELECT key FROM import_keys) exact, coalesce(p.chat, i.direct) resolved FROM import_items i
@@ -233,6 +242,7 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
+  indexReplies(db)
   indexSenders(db)
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)

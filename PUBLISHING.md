@@ -1,8 +1,15 @@
 # Publish freebubbles
 
-Get the owner's approval before changing visibility, pushing a tag, creating a tap, or publishing a release or package. CI only tests builds.
+Get the owner's approval before changing visibility, pushing a tag, creating a tap, or publishing a release or package. Publishing a GitHub release also publishes the npm package, without another approval. CI only tests builds.
 
 ## Published releases
+
+### [v0.6.3](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.3)
+
+- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/3d074651b42aa502731beda3b3f2a36403732bff): `3d07465`
+- [freebubbles-0.6.3.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.3/freebubbles-0.6.3.tar.gz) SHA-256: `578563ca838529b29f3166b342229cdbfcacd227f6ac79181e87afd6355b21d0`
+- [npm: freebubbles@0.6.3](https://www.npmjs.com/package/freebubbles/v/0.6.3), published by [publish.yml](https://github.com/whyyagswhy/freebubbles/actions/runs/51854865616), tarball SHA-256: `0db4e1a8f58c65363f1636eab0e21ab8f3c80eb664070f2af2bb087765e1af43`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/main/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
 ### [v0.6.2](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.2)
 
@@ -75,8 +82,15 @@ cmp engine/daemon.jar "$build/daemon.jar"
 
 1. Make the repository public. Confirm that `curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh -o install.sh` works without GitHub credentials in a temporary directory. Inspect the script before running `bash install.sh`.
 2. Tag the tested commit `vVERSION`. Create a GitHub release for that tag and attach the exact `freebubbles-VERSION.tar.gz` from `scripts/package.py`. Add its SHA-256 and release links at the top of Published releases. Update `docs/install.md` and `Formula/freebubbles.rb` together, then rerun the packaging tests. Do not substitute GitHub's automatic source archive.
-3. Confirm `npm whoami` and the target registry. Publish the inspected npm archive with `npm publish ./freebubbles-VERSION.tgz --access public`. Verify a fresh `npm install -g --ignore-scripts freebubbles@VERSION` and `freebubbles --help`.
+3. Do not run `npm publish` yourself. Publishing the GitHub release starts [publish.yml](.github/workflows/publish.yml), which tests the tagged commit and publishes it through npm trusted publishing. No npm key exists, and none is needed. A version such as `1.2.0` goes to the npm tag `latest`, and `1.2.0-beta.1` goes to `next`. The version decides this, not the pre-release box on GitHub. Wait for the run to pass, then verify a fresh `npm install -g --ignore-scripts freebubbles@VERSION` and `freebubbles --help`. See [If the npm step fails](#if-the-npm-step-fails).
 4. Create the `whyyagswhy/homebrew-tap` repository once. Copy `Formula/freebubbles.rb` there. Set the URL and SHA-256 to the **uploaded** release archive, even if the version did not change during testing. Test `brew install --formula whyyagswhy/tap/freebubbles` and `brew test whyyagswhy/tap/freebubbles` before announcing the tap.
+
+### If the npm step fails
+
+- After a network, runner, or npm outage, start it again with `gh workflow run publish.yml --ref vVERSION`, or select **Run workflow** on GitHub and choose the tag. A version that is already on npm passes without publishing again.
+- If a check or a test fails, fix it on `main` and release a new version. Do not move the tag.
+- If `npm publish` reports `ENEEDAUTH` or a 404, npm did not accept the trusted publisher. In the npm package settings it must name the repository `whyyagswhy/freebubbles`, the workflow `publish.yml`, and the environment `npm`, with `npm publish` allowed. npm drops a new trusted publisher that has no successful publish within 2 days. Delete it, add it again, and start the workflow again.
+- If npm serves a different integrity than the packed file, stop and find out who published that version.
 
 ## Choose the update channel
 

@@ -53,7 +53,7 @@ async function box(t, contacts = [[friend, 'Ann Lee']]) {
 async function running(t, live) {
   await live.connect()
   await live.engine.share(live.handles)
-  return message => live.engine.child.stdout.push(Buffer.from(JSON.stringify(message) + '\n'))
+  return message => live.engine.child.stdio[3].push(Buffer.from(JSON.stringify(message) + '\n'))
 }
 
 test('stdio serves the whole tool set to both protocol versions, small and self-explanatory', { timeout: 20000 }, async t => {
