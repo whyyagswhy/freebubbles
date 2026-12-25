@@ -242,15 +242,19 @@ test('a send that failed while the store was locked cannot be approved after the
   saveAccess('openbubbles', 'send')
   const { call } = await stdio(t)
   await call('get_status')
-  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'), { timeout: 5000 })
   t.after(() => lock.close())
   live.engine.pending.set(-1, { resolve() {}, reject() {} })
   const sending = call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'first-try' })
-  while (live.known('first-try')?.state !== 'pending') await sleep(20)
-  lock.exec('BEGIN IMMEDIATE')
-  await sleep(500)
+  for (;;) {
+    lock.exec('BEGIN IMMEDIATE')
+    if (live.known('first-try')?.state === 'pending') break
+    lock.exec('COMMIT')
+    await sleep(20)
+  }
+  await sleep(2000)
   live.engine.close()
-  await sleep(6500)
+  await sleep(6000)
   lock.exec('COMMIT')
   const { error } = await sending
   assert.equal((await call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'second-try' })).state, 'sent')
