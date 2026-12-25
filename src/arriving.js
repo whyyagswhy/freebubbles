@@ -16,6 +16,7 @@ function readCursor(cursor) {
 }
 
 const instant = row => Date.parse(row.time)
+const latest = (arriving, stored) => arriving && !(stored && instant(stored) > instant(arriving)) ? arriving : stored
 const earliest = times => times.filter(time => time !== undefined).sort()[0]
 // SQLite knows upper and lower case of ASCII letters only, so it looks for the longest piece without others. `has` checks the rest.
 const likeAscii = query => `%${query.match(/[ -~]*/g).toSorted((a, b) => b.length - a.length)[0].replaceAll(/[%_]/g, '_')}%`
@@ -158,7 +159,7 @@ class Arriving {
     }).sort((a, b) => a.at === b.at ? 0 : b.at - a.at)
     return { chats: rows.slice(offset, offset + limit).map(({ id, seq, chat, newest }) => ({
       ...(chat ?? provider.chat(id)), unread: chat ? 0 : countUnread(id),
-      last: (newest && this.last(id, newest)) ?? (seq == null ? null : provider.messages({ chat: id, after: seq - 1, limit: 1 }).messages[0])
+      last: latest(newest && this.last(id, newest), seq == null ? null : provider.messages({ chat: id, after: seq - 1, limit: 1 }).messages[0])
     })) }
   }
 

@@ -127,7 +127,7 @@ test('a message to a person goes out the same way while the import shows an SMS 
 
 test('old messages wake nobody, and a live copy is shown once', { timeout: 40000 }, async t => {
   const seen = {}
-  const { provider } = await open(t, { chats: [record(1)], pages: [[item('both', 'chat1', 5), item('old', 'chat1', 6)], [item('older', 'chat1', 50)], []],
+  const { provider } = await open(t, { chats: [record(1), record(2)], pages: [[item('both', 'chat1', 5), item('old', 'chat1', 6), item('whole', 'chat2', 7), item('before it', 'chat2', 8)], [item('older', 'chat1', 50)], []],
     during: {
       0: async use => { seen.cursor = (await use('wait_for_messages', { timeout: 0 })).cursor },
       1: async use => {
@@ -135,20 +135,23 @@ test('old messages wake nobody, and a live copy is shown once', { timeout: 40000
         seen.cursor = (await use('read_chat', { chat: group(1) })).cursor
         provider.record(live('both', 1, 5))
         provider.record(live('live', 1, 1))
+        provider.record(live('whole', 2, 7, { time: minutesAgo(7).replace(/\.\d+/, '') }))
       },
       2: async use => {
         seen.read = await use('read_chat', { chat: group(1) })
         seen.live = await use('wait_for_messages', { after: seen.cursor, timeout: 0 })
         seen.chats = await use('list_chats', { unread: true })
+        seen.last = (await use('list_chats', { query: '0100002' })).chats.map(({ last }) => last.text)
       }
     } })
   await provider.syncHistory()
   assert.deepEqual(ids(seen.waited), [])
   assert.deepEqual(ids(seen.read), ['older', 'old', 'both', 'live'])
-  assert.deepEqual(ids(seen.live), ['both', 'live'])
-  assert.deepEqual(seen.chats.chats.map(({ chat, last }) => [chat, last.text]), [[group(1), 'text live'], ['mailto:friend@example.invalid', 'Test 100%']])
+  assert.deepEqual(ids(seen.live), ['both', 'live', 'whole'])
+  assert.deepEqual(seen.last, ['text live', 'text whole'])
+  assert.deepEqual(seen.chats.chats.map(({ chat, last }) => [chat, last.text]), [[group(1), 'text live'], [group(2), 'text whole'], ['mailto:friend@example.invalid', 'Test 100%']])
   assert.match(seen.chats.importing, missing)
-  assert.deepEqual(ids(provider.arrivals({ after: seen.cursor, limit: 10 })), ['both', 'live'])
+  assert.deepEqual(ids(provider.arrivals({ after: seen.cursor, limit: 10 })), ['both', 'live', 'whole'])
 })
 
 test('an edit, an unsend and a reaction that come live show what the finished import shows', { timeout: 40000 }, async t => {
