@@ -95,6 +95,18 @@ test('missed messages are fetched as soon as the network is back, once', { timeo
   assert.deepEqual([state.tries.length, state.extra], [2, true])
 })
 
+test('a full import that the owner asked for during an outage waits for its usual time', { timeout: 30000 }, async t => {
+  const net = await network(t)
+  const state = receiver(t)
+  await until(t, () => state.tries.length === 1)
+  await sleep(2000)
+  saveHistory('wanted')
+  await net.back()
+  await sleep(4000)
+  assert.ok(net.checks)
+  assert.equal(state.tries.length, 1)
+})
+
 test('a catch-up that fails although iCloud answers waits for its usual time', { timeout: 30000 }, async t => {
   const net = await network(t)
   await net.back()
@@ -124,7 +136,7 @@ test('extra tries also stay apart when catch-ups work in between', { timeout: 60
   const extra = []
   for (let i = 0; i < 2; i++) {
     const waiting = outage.extraWithin(50000)
-    await sleep(500)
+    await sleep(2000)
     await net.back()
     assert.equal(await waiting, true)
     extra.push(performance.now())
@@ -153,7 +165,7 @@ test('an extra try leaves the usual one at its time, also when the engine is gon
     const outage = new Outage()
     const start = performance.now()
     const first = outage.extraWithin(8000)
-    await sleep(500)
+    await sleep(2000)
     if (next === 'usual') await net.back()
     assert.equal(await first, true)
     assert.ok(!await outage[next](60000))
@@ -165,7 +177,7 @@ test('an extra try leaves the usual one at its time, also when the engine is gon
 test('after an outage, a server that accepts and stays silent does not pass as iCloud', { timeout: 30000 }, async t => {
   const net = await network(t)
   const waiting = new Outage().extraWithin(5000)
-  await sleep(500)
+  await sleep(2000)
   await net.silent()
   assert.equal(await waiting, false)
   assert.ok(net.checks)

@@ -696,6 +696,10 @@ test('extra tries never make a catch-up read all old messages again, and the usu
     for (let i = 0; i < times; i++) await assert.rejects(provider.syncHistory({ changes: true, extra }), { code: 'history_failed' })
     cloud(home, [ann, bo], all)
   }
+  await fail(5, false)
+  await fail(8, true)
+  await provider.syncHistory({ changes: true })
+  assert.equal(asked(), 'history-messages 1')
   await fail(6, false)
   await fail(8, true)
   await provider.syncHistory({ changes: true, extra: true })
