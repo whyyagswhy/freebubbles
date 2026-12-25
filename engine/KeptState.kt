@@ -20,18 +20,21 @@ internal fun keepOldState(state: Path) {
     val next = state.resolve("state-version.partial")
     Files.deleteIfExists(next)
     if (Files.exists(state.resolve("account.plist")) && !Files.exists(state.resolve("identity_migrated"))) {
-        val kept = state.resolveSibling("${state.fileName}-before-209")
-        val partial = state.resolveSibling("${state.fileName}-before-209.partial")
+        val name = "${state.fileName}-before-209"
+        val partial = state.resolveSibling("$name.partial")
         deleteTree(partial)
-        try {
-            copyPrivate(state, partial)
-        } catch (error: Exception) {
-            try { deleteTree(partial) } catch (_: Exception) {}
-            throw error
+        // A finished copy is never replaced. After going back, the state can be an unfinished restore, and an older copy the only good one.
+        val copies = generateSequence(1) { it + 1 }.map { state.resolveSibling(if (it == 1) name else "$name-$it") }
+        if (copies.takeWhile { Files.exists(it, NOFOLLOW_LINKS) }.none { same(state, it) }) {
+            try {
+                copyPrivate(state, partial)
+                Files.move(partial, copies.first { !Files.exists(it, NOFOLLOW_LINKS) }, ATOMIC_MOVE)
+            } catch (error: Exception) {
+                try { deleteTree(partial) } catch (_: Exception) {}
+                throw error
+            }
+            flush(state.toAbsolutePath().parent)
         }
-        deleteTree(kept)
-        Files.move(partial, kept, ATOMIC_MOVE)
-        flush(kept.parent)
     }
     Files.writeString(next, "209\n")
     flush(next)
@@ -67,6 +70,16 @@ private fun copyPrivate(from: Path, to: Path) {
         }
     })
 }
+
+private fun files(root: Path): Map<Path, Path> = Files.walk(root).use { paths ->
+    paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && !it.startsWith(root.resolve("logs")) }.toList().associateBy { root.relativize(it) }
+}
+
+private fun same(state: Path, copy: Path): Boolean = try {
+    val kept = files(copy)
+    val now = files(state)
+    now.keys == kept.keys && now.all { (name, file) -> Files.mismatch(file, kept.getValue(name)) == -1L }
+} catch (_: Exception) { false }
 
 private fun deleteTree(root: Path) {
     if (!Files.exists(root, NOFOLLOW_LINKS)) return

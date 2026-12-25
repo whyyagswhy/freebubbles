@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -110,7 +110,9 @@ function validateState(path, { allowEmpty = false } = {}) {
 
 // An update that stopped halfway leaves the adapter of another version. Each version brings its own.
 export async function repairAdapter() {
-  if (runtimeReady(installation()) && !engineReady()) await install(sessionPath(), { quiet: true })
+  const dest = installation()
+  const stopped = existsSync(dest) && readdirSync(dest).some(name => name.startsWith('.build.'))
+  if ((runtimeReady(dest) || stopped) && !engineReady()) await install(sessionPath(), { quiet: true })
 }
 
 export async function install(path, { allowEmpty = false, quiet = false } = {}) {
@@ -124,11 +126,14 @@ export async function install(path, { allowEmpty = false, quiet = false } = {}) 
     check(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch), 'unsupported_platform',
       'The bundled engine requires Linux x64 or ARM64.')
     const script = fileURLToPath(new URL('../engine/build.sh', import.meta.url))
-    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], { stdio: ['ignore', quiet ? 'ignore' : 2, quiet ? 'pipe' : 2] })
+    const child = spawn('bash', [script, ...(refresh ? ['--refresh'] : []), dest], {
+      stdio: ['ignore', quiet ? 'ignore' : 2, quiet ? 'pipe' : 2], env: { ...process.env, FREEBUBBLES_STATE: state }
+    })
     let log = ''
     child.stderr?.on('data', data => { log = (log + data).slice(-2000) })
     const [code] = await once(child, 'close')
     if (code !== 0 && log) console.error(log.trim())
+    check(code !== 3, 'state_not_kept', errors.state_not_kept)
     check(code === 0, 'build_failed', 'Engine installation failed. Check network access, available space, and the permissions on the engine directory. Then run freebubbles setup again.')
   }
   return state
@@ -247,7 +252,6 @@ export class Engine {
   peers = new Set()
   messages = new MessageQueue()
   skipped = 0
-  undecrypted = []
   serial = 0
 
   get received() { return this.messages.received }

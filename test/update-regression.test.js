@@ -178,6 +178,7 @@ console.log(createHash('sha256').update(readFileSync(0)).digest('hex') + '  -')
 const fs = require('node:fs')
 const [src, dest] = process.argv.slice(-2)
 if (process.env.FAIL_ADAPTER && dest.endsWith('/daemon.jar')) process.exit(1)
+if (process.env.KILL_AT && dest.endsWith(process.env.KILL_AT)) process.kill(process.ppid, 'SIGKILL')
 fs.renameSync(src, dest)
 `)
   const build = (args = [], extra) => f.run('bash', [join(src, 'build.sh'), ...args, dest], extra)
@@ -220,6 +221,20 @@ test('an adapter publish failure rolls a newly staged runtime back', t => {
   assert.equal(readFileSync(f.adapter, 'utf8'), 'old adapter')
 })
 
+test('an update that is killed never leaves the old adapter with the new runtime, and the next one finishes it', t => {
+  for (const at of ['/previous.jar', '/previous', '/installed/OpenBubbles', '/installed/daemon.jar']) {
+    const f = engineFixture(t)
+    writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
+    assert.equal(f.build([], { KILL_AT: at }).signal, 'SIGKILL', at)
+    const runtime = existsSync(f.ob) && readFileSync(join(f.ob, f.backend), 'utf8')
+    if (runtime === 'new runtime') assert.ok(!existsSync(f.adapter) || sha256(f.adapter) === sha256('engine/daemon.jar'), at)
+    assert.equal(f.build().status, 0, at)
+    assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'new runtime')
+    assert.equal(sha256(f.adapter), sha256('engine/daemon.jar'))
+    assert.deepEqual(readdirSync(dirname(f.adapter)).filter(name => name.startsWith('.build.')), [])
+  }
+})
+
 test('a new runtime waits until there is room to keep a copy of the sign-in', t => {
   const f = engineFixture(t)
   writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
@@ -234,7 +249,7 @@ test('a new runtime waits until there is room to keep a copy of the sign-in', t 
   f.fake('head', '#!/bin/sh\nprintf part\nexit 1\n')
   const env = { FREEBUBBLES_HOME: join(f.home, 'data') }
   const result = f.build([], env)
-  assert.equal(result.status, 1)
+  assert.equal(result.status, 3)
   assert.match(result.stderr, /No room to keep a copy of your sign-in.*Nothing was changed/)
   assert.equal(existsSync(f.downloads), false)
   assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')

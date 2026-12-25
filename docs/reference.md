@@ -9,6 +9,7 @@
 - `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again.
 - `freebubbles setup --contacts --no-history` imports only contacts.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
+- `undecrypted_messages` in `freebubbles status` counts messages of the last 30 days that Apple delivered but this machine could not decrypt. iCloud can still bring them.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
 
 | Error | Fix |
@@ -65,9 +66,16 @@ For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `fr
 
 ## Go back to version 0.6.3
 
-1. Stop the background service and every other freebubbles command.
-2. Install version 0.6.3.
-3. Rename `~/.freebubbles/state` to `state-new`, and copy `state-before-209` to `state`. With a custom `--state` folder, the copy is next to that folder.
+1. Turn off daily updates with `freebubbles update --no-auto`. Stop the background service and every other freebubbles command.
+2. Install version 0.6.3, for example with `npm install -g freebubbles@0.6.3`. If the service ran another copy of freebubbles, run `freebubbles service install` with this one after step 3.
+3. Put the copy in place. With a custom `--state` folder, do this next to that folder.
+
+   ```bash
+   cd ~/.freebubbles
+   cp -a state-before-209 state-old && mv state state-new && mv state-old state
+   ```
+
+   If there are several copies, such as `state-before-209-2`, take the newest.
 4. Start the service again, and send and receive one message.
 
 Your messages stay. What changed in the sign-in since the update is lost, such as a new sign-in or `freebubbles history unlock`. Do those again if `freebubbles status` asks for it.

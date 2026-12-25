@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=d2d920ab98195fc7c521fbb2135b2fc0d9311bdff7eb4beb85bda42f7cdded45
+adapter_sha=3a4a13c8004f27dec0afc6395a6d440bb223a19cb6ccb82cf3eb4255f807b4dd
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -31,15 +31,18 @@ JS
 
 # The first start of this engine keeps a copy of the saved sign-in. Without room for that, stop while the old engine is still in place.
 room_for_state() {
-  local session=${FREEBUBBLES_HOME:-"$HOME/.local/share/freebubbles"}/openbubbles/session.json state size
-  [[ -f $session ]] || return 0
-  state=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).state ?? ""' "$session")
+  local session=${FREEBUBBLES_HOME:-"$HOME/.local/share/freebubbles"}/openbubbles/session.json state=${FREEBUBBLES_STATE:-} size trial
+  [[ -n $state || ! -f $session ]] || state=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).state ?? ""' "$session")
   [[ -f $state/account.plist && ! -e $state/state-version ]] || return 0
+  state=$(CDPATH='' cd -- "$state" && pwd -P)
   size=$(du -sk --exclude=logs "$state" 2>/dev/null | cut -f1) || true
-  if ! trial=$(mktemp -- "$state-before-209.XXXXXXXX") || ! head -c "$((${size:-1024} * 1024))" /dev/urandom > "$trial"; then
-    die "No room to keep a copy of your sign-in next to $state. Nothing was changed. Free disk space, check that you can write there, and try again."
+  if trial=$(mktemp -- "$state-before-209.XXXXXXXX") && exec 8> "$trial" && rm -f -- "$trial" &&
+     head -c "$((${size:-1024} * 1024))" /dev/urandom >&8; then
+    exec 8>&-
+  else
+    printf 'build.sh: %s\n' "No room to keep a copy of your sign-in next to $state. Nothing was changed. Free disk space, check that you can write there, and try again." >&2
+    exit 3
   fi
-  rm -f -- "$trial"
 }
 
 complete() {
@@ -74,10 +77,10 @@ dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
 exec 9<"$dest"
 flock 9
+rm -rf -- "$dest"/.build.*
 work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
 replacing=false
 published=false
-trial=''
 cleanup() {
   if $replacing && ! $published && [[ -f $work/daemon.jar ]]; then
     if [[ ! -d $work/OpenBubbles && -d $dest/OpenBubbles ]]; then
@@ -86,8 +89,10 @@ cleanup() {
     if [[ -d $work/previous ]]; then
       mv -T -- "$work/previous" "$dest/OpenBubbles" || return
     fi
+    if [[ -f $work/previous.jar ]]; then
+      ln -- "$work/previous.jar" "$dest/daemon.jar" || return
+    fi
   fi
-  [[ -z $trial ]] || rm -f -- "$trial"
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -141,6 +146,8 @@ fi
 
 if [[ -d $work/OpenBubbles ]]; then
   replacing=true
+  # The old adapter keeps no copy of the sign-in, so it must never run with the new runtime. Without an adapter nothing starts.
+  [[ ! -f $dest/daemon.jar ]] || mv -T -- "$dest/daemon.jar" "$work/previous.jar"
   [[ ! -d $dest/OpenBubbles ]] || mv -T -- "$dest/OpenBubbles" "$work/previous"
   mv -T -- "$work/OpenBubbles" "$dest/OpenBubbles"
 fi

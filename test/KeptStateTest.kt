@@ -41,13 +41,19 @@ fun main(args: Array<String>) {
         keepOldState(first)
         check(kept.tree() == before - "logs/java_rCURRENT.log")
 
-        // After going back, the next update keeps what the old engine left last.
+        // A finished copy stays, also when a restore of it was cut short. The same state is not copied twice.
         val again = oldState(folder("again"))
-        val next = again.resolveSibling("state-before-209")
-        Files.createDirectory(next)
-        Files.writeString(next.resolve("account.plist"), "an earlier copy")
         keepOldState(again)
-        check(next.tree()["account.plist"] == again.tree()["account.plist"])
+        val good = again.resolveSibling("state-before-209")
+        val complete = good.tree()
+        Files.delete(again.resolve("state-version"))
+        keepOldState(again)
+        check(again.parent.toFile().list()!!.toSet() == setOf("state", "state-before-209"))
+        Files.delete(again.resolve("state-version"))
+        Files.delete(again.resolve("hw_info.plist"))
+        keepOldState(again)
+        check(good.tree() == complete)
+        check(again.resolveSibling("state-before-209-2").tree() == complete - "hw_info.plist")
 
         // A new sign-in has nothing to go back to, also after it is complete.
         val fresh = Files.createDirectory(folder("fresh").resolve("state"))

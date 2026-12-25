@@ -697,20 +697,18 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   await until(() => has(provider, 'missed'))
 })
 
-test('a message that could not be decrypted is reported, unless another copy of it is stored', { timeout: 60000 }, async t => {
+test('a message that could not be decrypted is counted until a copy of it is stored', { timeout: 60000 }, async t => {
   box(t)
   const undecrypted = message => ({ event: 'not_decrypted', ...(message && { message }) })
-  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([undecrypted('ARRIVES'), undecrypted('SECRET-ID'), undecrypted(), frame('ARRIVES')]))
-  const warnings = []
-  const warn = ({ message }) => warnings.push(message)
-  process.on('warning', warn)
-  t.after(() => process.off('warning', warn))
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([undecrypted('ARRIVES'), undecrypted('LATER'), undecrypted('LATER'), undecrypted(), frame('ARRIVES')]))
   const provider = open(t)
   provider.stayOnline({ owner: true })
-  await until(() => warnings.length)
-  assert.deepEqual(warnings.map(text => text.match(/^This machine could not decrypt 2 messages/)?.length), [1])
-  assert.doesNotMatch(warnings[0], /SECRET/)
-  assert.ok(has(provider, 'ARRIVES'))
+  await until(() => has(provider, 'ARRIVES'))
+  assert.equal(provider.status().undecrypted_messages, 2)
+  provider.db.prepare("INSERT INTO messages (id, chat, sender, time) VALUES ('later', ?, ?, ?)").run(friend, friend, new Date().toISOString())
+  assert.equal(provider.status().undecrypted_messages, 1)
+  provider.db.exec("UPDATE undecrypted SET time=datetime('now', '-31 days')")
+  assert.equal(provider.status().undecrypted_messages, undefined)
 })
 
 test('an engine that could not keep the old sign-in says what to do', { timeout: 30000 }, async t => {

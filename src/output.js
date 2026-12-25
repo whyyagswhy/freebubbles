@@ -34,6 +34,7 @@ function formatStatus(command, result) {
   ]
   if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
+  if (result.undecrypted_messages) lines.push(`Could not be decrypted in the last 30 days: ${result.undecrypted_messages}. iCloud can still bring them.`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
   lines.push(...formatHistory(result), ...formatSms(result))
   if (command === 'doctor') {
