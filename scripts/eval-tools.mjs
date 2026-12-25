@@ -179,7 +179,7 @@ async function arrive(dir, seconds) {
   await provider.connect()
   await provider.engine.share(provider.handles)
   await sleep(seconds * 1000)
-  provider.engine.child.stdout.push(Buffer.from(JSON.stringify(frame(['answer', samO, 0, 'Lena says yes! I can make it Friday, but only after 8'])) + '\n'))
+  provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify(frame(['answer', samO, 0, 'Lena says yes! I can make it Friday, but only after 8'])) + '\n'))
   await sleep(600000)
 }
 
