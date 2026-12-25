@@ -63,7 +63,6 @@ const ids = ({ answer }) => answer.messages.map(message => message.id)
 
 test('a client without tasks sees what it saw before', { timeout: 30000 }, async t => {
   box(t)
-  const { receive } = await receiver(t)
   const old = await agent(t, { mode: 'legacy', tasks: false })
   const plain = await agent(t, { tasks: false })
   const able = await agent(t)
@@ -73,15 +72,27 @@ test('a client without tasks sees what it saw before', { timeout: 30000 }, async
   assert.deepEqual(await offered(plain), await offered(old))
   const longest = tools => tools.find(tool => tool.name === 'wait_for_messages').inputSchema.properties.timeout.maximum
   assert.deepEqual([longest(await offered(old)), longest(await offered(able))], [45, 86400])
-  for (const { call } of [old, plain]) assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
-  assert.equal((await old.call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
-  assert.equal((await plain.call('wait_for_messages', { timeout: 86401 })).error.code, 'invalid_input')
-  const long = plain.call('wait_for_messages', { timeout: 86400 })
-  setTimeout(receive, 500, 'to a call that is no task')
-  assert.deepEqual((await long).messages.map(message => message.id), ['to a call that is no task'])
+  for (const { call } of [old, plain]) {
+    assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
+    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+  }
   const { taskId } = await able.call('wait_for_messages')
   await assert.rejects(plain.get(taskId), { code: -32021 })
   await assert.rejects(old.client.request({ method: 'tasks/get', params: { taskId } }, anything))
+})
+
+test('a call that cannot become a task may still ask for the long wait that the list offered', { timeout: 30000 }, async t => {
+  box(t)
+  const { receive } = await receiver(t)
+  const { client, ask } = await agent(t)
+  await client.listTools()
+  const wait = timeout => ask('tools/call', { name: 'wait_for_messages', arguments: { timeout }, _meta: { 'io.modelcontextprotocol/clientCapabilities': {} } })
+  const long = wait(86400)
+  setTimeout(receive, 500, 'answer')
+  const reply = await long
+  assert.equal(reply.resultType, undefined)
+  assert.deepEqual(JSON.parse(reply.content[0].text).messages.map(message => message.id), ['answer'])
+  assert.equal(JSON.parse((await wait(86401)).content[0].text).error.code, 'invalid_input')
 })
 
 test('a wait becomes a task that ends once, as soon as the message arrives', { timeout: 30000 }, async t => {

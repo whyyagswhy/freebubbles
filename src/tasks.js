@@ -75,13 +75,16 @@ async function follow(session, id, owner, options) {
   }
 }
 
-export function serveTasks(server, session, { owner, guard, ...options }) {
+export function serveTasks(server, session, { owner, guard, shown, ...options }) {
   server.use('tools/call', async (request, context, next) => {
     const tool = tools.find(({ name, later }) => later && name === request.params?.name)
     const input = request.params?.arguments ?? {}
-    // Claude Code lists the tools as a client that takes tasks, and then makes some calls that cannot become one.
-    if (tool?.later.shorten && !takesTasks(context)) return next({ ...request, params: { ...request.params, arguments: tool.later.shorten(input) } }, context)
-    if (!tool || !takesTasks(context)) return next(request, context)
+    if (!tool) return next(request, context)
+    if (!takesTasks(context)) {
+      // Claude Code can list the tools as a client that takes tasks and then make calls that cannot become one.
+      const shorter = shown.tasks && tool.later.shorten?.(input)
+      return next(shorter ? { ...request, params: { ...request.params, arguments: shorter } } : request, context)
+    }
     try {
       guard()
       return await start(prepare(session.current(), tool, options), tool, parseInput(tool, input, options.local, true), owner)
