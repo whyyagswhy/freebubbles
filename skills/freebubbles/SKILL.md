@@ -10,7 +10,8 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Goal | CLI | MCP tool |
 | --- | --- | --- |
 | Check the connection | `freebubbles status` | `get_status` |
-| See recent chats, or only unread ones | `freebubbles chats --unread` | `list_chats` |
+| Catch up: the unread messages of all chats | `freebubbles chats --unread` | `list_chats` |
+| See recent chats | `freebubbles chats` | `list_chats` |
 | Read a chat | `freebubbles read "Sam Lee" --limit 30` | `read_chat` |
 | Find something | `freebubbles search "pears" --from "Sam Lee"` | `search_messages` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
@@ -25,6 +26,8 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Wait for a message | `freebubbles wait --timeout 45` | `wait_for_messages` |
 
 **Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
+
+**Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`.
 
 **Send.** Be sure of the recipient and the text first. Then read `state` in the result. `react` returns the same states:
 

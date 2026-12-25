@@ -76,10 +76,20 @@ export class Archive {
     return { chat: row.chat, target: id }
   }
 
-  listChats({ query, unread, limit, offset }) {
+  // Several reads that belong together see one state, while the receiver writes from another process.
+  snapshot(read) {
+    this.db.exec('BEGIN')
+    try {
+      return read()
+    } finally {
+      this.db.exec('COMMIT')
+    }
+  }
+
+  listChats({ query, unread, before, limit, offset }) {
     const countUnread = this.unreadCounter()
     const chosen = this.matchingChats(query, unread && countUnread)
-    const page = (chosen ? this.orderChats(chosen) : this.latestChats(offset + limit) ?? this.orderChats())
+    const page = (chosen || before !== undefined ? this.orderChats(chosen, before) : this.latestChats(offset + limit) ?? this.orderChats())
       .slice(offset, offset + limit)
     const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return { chats: page.map(({ id, seq }) => ({
@@ -110,10 +120,11 @@ export class Archive {
     }
   }
 
-  orderChats(ids) {
+  orderChats(ids, before) {
     return this.db.prepare(`SELECT c.id, m.seq FROM ${ids ? 'json_each(?) j JOIN chats c ON c.id=j.value' : 'chats c'}
       LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE chat=c.id AND reaction IS NULL ${newestFirst} LIMIT 1)
-      ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []))
+      ${before === undefined ? '' : `WHERE (${messageTime}, m.seq) < (SELECT ${messageTime}, seq FROM messages WHERE seq=?)`}
+      ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []), ...(before === undefined ? [] : [before]))
   }
 
   unreadCounter() {
@@ -126,6 +137,11 @@ export class Archive {
       const seen = lastSeen.get(chat)
       return newer.get(chat, seen?.instant ?? '', seen?.seq ?? 0).unread
     }
+  }
+
+  unreadMessages({ id, unread }) {
+    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadRow} ${newestFirst} LIMIT ?`)
+      .iterate(id, unread).map(decode)
   }
 
   listContacts({ query, limit, offset }) {

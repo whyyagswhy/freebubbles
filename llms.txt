@@ -32,6 +32,10 @@ They import in the background after setup. A long history can take hours. In `fr
 
 If `keychain` is `needs_unlock`, old messages are locked, even when `next` says "Ready". `keychain_reason` says why, if known. If the owner wants them, ask the owner to run `freebubbles history unlock` in a terminal. Then run `freebubbles history import`. Unlocking asks for the passcode of one of their Apple devices, not the Apple ID password or a verification code.
 
+## What the owner missed
+
+`freebubbles chats --unread --json` returns the unread messages of all chats in one call and marks nothing read. `left_out` and `older` say if there is more.
+
 ## Wake up on new messages
 
 `freebubbles wait --timeout 45 --json` returns when a message arrives, or with an empty list. Pass the returned `cursor` as `--after` in the next call, so you miss nothing.
