@@ -24,6 +24,8 @@ It comes back by itself after a restart of the machine. If it would stop when yo
 2. Choose **Continue**, **Add**, then **Connect**.
 3. Type the pairing code and choose what Claude may do: read, ask or send.
 
+The connector also offers the freebubbles skill. Claude loads it when it helps, and may ask you first. Nothing needs to be installed.
+
 Claude Duet uses the same connector. The Free plan allows one custom connector and has no Duet. On Team and Enterprise, an owner first adds it under **Organization settings**, **Connectors**, **Add**, **Custom**, **Web**. Then each person chooses **Connect**.
 
 ## Add it to ChatGPT
