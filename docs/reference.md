@@ -3,7 +3,7 @@
 ## History
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.
-- Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
+- Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. When an outage makes that fail, it tries again as soon as iCloud can be reached. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
 - `--since 2024-01-31` skips older messages. `--attachments` also downloads files.

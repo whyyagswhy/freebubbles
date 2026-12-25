@@ -13,7 +13,7 @@ Follow the [code of conduct](CODE_OF_CONDUCT.md). [Report security problems priv
 
 ## Run it
 
-You need Node.js 24.13 or newer and Python 3, on Linux or macOS.
+You need Node.js 24.13 or newer, Python 3 and OpenSSL, on Linux or macOS.
 
 ```sh
 git clone https://github.com/whyyagswhy/freebubbles.git

@@ -8,6 +8,7 @@ import { connect, installedClients } from './connect.js'
 import { check, dataPath, directory, Problem } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
 import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
+import { Outage } from './network.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 import { importRunning, OpenBubbles } from './provider.js'
@@ -47,11 +48,12 @@ export function saveHistory(choice) {
 // Imports old messages, and then what Apple did not deliver live, such as messages sent while this machine was off.
 export async function followHistory(provider) {
   const wait = ms => sleep(ms, undefined, { ref: false })
+  let outage = new Outage()
   for (let pause = 60000, retry = pause; !provider.ended;) {
     try {
       await provider.online()
     } catch {
-      await wait(pause = 60000)
+      await outage.usual(pause = 60000)
       continue
     }
     const { engine } = provider
@@ -66,8 +68,14 @@ export async function followHistory(provider) {
     } catch (error) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
     }
-    if (synced) await Promise.race([wait(pause), engine.closed.promise])
-    else await wait(retry)
+    if (synced) {
+      outage = new Outage()
+      await Promise.race([wait(pause), engine.closed.promise])
+    } else if (choice !== 'imported') await wait(retry)
+    else if (await outage.extraWithin(retry)) {
+      pause = 60000
+      continue
+    }
     pause = !synced || engine.failure ? 60000 : Math.min(pause * 2, 3600000)
     retry = synced ? 60000 : Math.min(retry * 2, 3600000)
   }
