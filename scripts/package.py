@@ -11,7 +11,7 @@ files = """
 .gitignore LICENSE README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md llms.txt package.json package-lock.json npm-shrinkwrap.json install.sh
 bin/freebubbles docs/install.md docs/reference.md docs/remote.md
 docs/assets/hero.webp docs/assets/icon.webp docs/assets/social.png
-engine/Channel.kt engine/Daemon.kt engine/History.kt engine/Keychain.kt engine/build.sh engine/daemon.jar engine/Intake.kt
+engine/Channel.kt engine/Daemon.kt engine/History.kt engine/Keychain.kt engine/KeptState.kt engine/build.sh engine/daemon.jar engine/Intake.kt
 scripts/package.py skills/freebubbles/SKILL.md
 """.split() + [str(path.relative_to(root)) for folder in ("src", "test") for path in (root / folder).iterdir() if path.is_file()]
 archive = io.BytesIO()

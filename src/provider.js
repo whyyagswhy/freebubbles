@@ -860,7 +860,16 @@ export class OpenBubbles extends Reviewed {
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
+      this.reportUndecrypted(engine)
     }
+  }
+
+  // Another copy of the same message can still arrive, so the receiver looks some time later whether it is stored.
+  reportUndecrypted(engine) {
+    const stored = this.db.prepare('SELECT 1 FROM messages WHERE id IN ($id, lower($id)) UNION ALL SELECT 1 FROM events WHERE id IN ($id, lower($id))')
+    const lost = engine.undecrypted.splice(0).filter(id => !id || !stored.get({ id })).length
+    if (!lost) return
+    process.emitWarning(`This machine could not decrypt ${lost === 1 ? 'a message' : `${lost} messages`} that Apple delivered. A later catch-up from iCloud can still bring what is missing.`)
   }
 
   async end() {
@@ -884,6 +893,11 @@ export class OpenBubbles extends Reviewed {
   }
 
   async receive(event, engine = this.engine) {
+    if (event.event === 'not_decrypted') {
+      engine.undecrypted.push(event.message)
+      if (!this.stays) this.reportUndecrypted(engine)
+      return engine.ack(event.ack)
+    }
     let changed
     while (changed === undefined) {
       try {

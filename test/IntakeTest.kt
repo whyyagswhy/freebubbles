@@ -7,7 +7,7 @@ private const val PHONE = "tel:+15550100001"
 
 fun main() {
     val conversation = ConversationData(listOf(PHONE, ME, PEER, PHONE), "Team", "GROUP", null)
-    val receipt = MessageInst("TARGET", PEER, conversation, PushChatMessage.Delivered,
+    val receipt = MessageInst("TARGET", PEER, conversation, PushChatMessage.Delivered(false),
         1_797_889_000_123uL, null, false, false, null)
     val envelope = JSONObject("""
         {"id":"TARGET","sender":"$PEER","members":["$PEER","$PHONE"],"title":"Team",
@@ -33,7 +33,7 @@ fun main() {
         "application/octet-stream", "inline.bin", false)
     val parts = listOf(bold, animated, mention, IndexedMessagePart(MessagePart.Attachment(remote), 3u, null),
         IndexedMessagePart(MessagePart.Attachment(inline), 4u, null))
-    val normal = NormalMessage(parts, "raw-effect", "REPLY", "1:2", MessageType.Sms(true, PHONE, PEER),
+    val normal = NormalMessage(parts, "raw-effect", "REPLY", "1:2", MessageType.Sms(true, PHONE, PEER, false),
         "Subject", null, null, true, ScheduleMode(12345u, true), null)
     assertFrame(PushChatMessage.Message(normal), """
         {"event":"message","service":"sms","sms":{"is_phone":true,"using_number":"$PHONE","from_handle":"$PEER"},
@@ -57,7 +57,7 @@ fun main() {
     val both = listOf(ME, PHONE)
     check(receipt.intakeFrame(both)!!["own"] == PHONE)
     check(self.intakeFrame(both)!!["own"] == ME)
-    val addressed = CertifiedContext(1u, byteArrayOf(), PEER, ME, byteArrayOf(), byteArrayOf())
+    val addressed = CertifiedContext(1u, byteArrayOf(), PEER, ME, byteArrayOf(), byteArrayOf(), false)
     check(receipt.copy(certifiedContext = addressed).intakeFrame(both)!!["own"] == ME)
     val selfChat = self.copy(conversation = ConversationData(listOf(ME), null, null, null))
     val selfChatFrame = JSONObject(checkNotNull(selfChat.intakeFrame(listOf(ME))))
@@ -66,11 +66,17 @@ fun main() {
     check(!selfChatFrame.has("ack"))
 
     fun react(kind: Reaction, enable: Boolean) =
-        PushChatMessage.React(ReactMessage("REACTION_TARGET", 2u, ReactMessageType.React(kind, enable), "", null))
+        PushChatMessage.React(MessageType.IMessage, ReactMessage("REACTION_TARGET", 2u, false, ReactMessageType.React(kind, enable), "", null))
     assertFrame(react(Reaction.Heart, true),
         """{"event":"react","target":"REACTION_TARGET","part":2,"reaction":"heart","enable":true}""")
     assertFrame(react(Reaction.Emoji("🎉"), false),
         """{"event":"react","target":"REACTION_TARGET","part":2,"reaction":"emoji","emoji":"🎉","enable":false}""")
+    // A reaction to a link preview has no part. A forwarded SMS without the number that received it names the sending phone.
+    val toLink = PushChatMessage.React(MessageType.IMessage, ReactMessage("LINK", null, true, ReactMessageType.React(Reaction.Heart, true), "", null))
+    assertFrame(toLink, """{"event":"react","target":"LINK","reaction":"heart","enable":true}""")
+    val forwarded = receipt.copy(sender = ME, conversation = ConversationData(listOf(PHONE, ME), null, null, null),
+        message = PushChatMessage.Message(normal.copy(service = MessageType.Sms(false, ME, PHONE, false)))).intakeFrame(listOf(ME))!!
+    check(forwarded["members"] == listOf(PHONE) && forwarded["own"] == ME)
     assertFrame(PushChatMessage.Edit(EditMessage("EDIT_TARGET", 0u, listOf(bold))),
         """{"event":"edit","target":"EDIT_TARGET","part":0,"parts":[{"type":"text","idx":0,"text":"Hello","format":["bold"]}]}""")
     assertFrame(PushChatMessage.Unsend(UnsendMessage("UNSEND_TARGET", 1u)),
@@ -86,12 +92,12 @@ fun main() {
     assertFrame(PushChatMessage.EnableSmsActivation(true), """{"event":"enable_sms_activation","enabled":true}""")
     check(receipt.copy(message = PushChatMessage.EnableSmsActivation(true), verificationFailed = true)
         .intakeFrame(listOf(ME))?.get("verification_failed") == true)
-    assertFrame(PushChatMessage.SmsConfirmSent(false), """{"event":"sms_confirm_sent","ok":false}""")
-    check(receipt.copy(message = PushChatMessage.SmsConfirmSent(true), verificationFailed = true)
+    assertFrame(PushChatMessage.SmsConfirmSent(null), """{"event":"sms_confirm_sent","ok":false}""")
+    check(receipt.copy(message = PushChatMessage.SmsConfirmSent(SmsConfirmation("SMS", "SMS", "SMS")), verificationFailed = true)
         .intakeFrame(listOf(ME))?.get("verification_failed") == true)
-    assertFrame(PushChatMessage.Delivered, """{"event":"delivered"}""")
-    assertFrame(PushChatMessage.Read, """{"event":"read"}""")
-    assertFrame(PushChatMessage.MessageReadOnDevice, """{"event":"message_read_on_device"}""")
+    assertFrame(PushChatMessage.Delivered(false), """{"event":"delivered"}""")
+    assertFrame(PushChatMessage.Read(false), """{"event":"read"}""")
+    assertFrame(PushChatMessage.MessageReadOnDevice(false), """{"event":"message_read_on_device"}""")
     assertFrame(PushChatMessage.MarkUnread, """{"event":"mark_unread"}""")
     assertFrame(PushChatMessage.Error(ErrorMessage("FAILED", 12u, "Reason")),
         """{"event":"error","target":"FAILED","status":12,"reason":"Reason"}""")
@@ -234,27 +240,27 @@ fun main() {
 
     fun push(json: String) = JSONObject("""{"participants":["$PEER"],$json}""")
     val heart = pushMessage(push(""""kind":"react","target":"T","part":1,"reaction":"heart","text":"Hello"""")) as PushChatMessage.React
-    check(heart.v1.toUuid == "T" && heart.v1.toPart == 1uL && heart.v1.toText == "Hello")
-    check((heart.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Heart && it.enable })
+    check(heart.v2.toUuid == "T" && heart.v2.toPart == 1uL && heart.v2.toText == "Hello")
+    check((heart.v2.reaction as ReactMessageType.React).let { it.reaction == Reaction.Heart && it.enable })
     val removal = pushMessage(push(""""kind":"react","target":"T","reaction":"emoji","emoji":"🎉","enable":false""")) as PushChatMessage.React
-    check(removal.v1.toPart == 0uL && removal.v1.toText == "")
-    check((removal.v1.reaction as ReactMessageType.React).let { it.reaction == Reaction.Emoji("🎉") && !it.enable })
+    check(removal.v2.toPart == 0uL && removal.v2.toText == "")
+    check((removal.v2.reaction as ReactMessageType.React).let { it.reaction == Reaction.Emoji("🎉") && !it.enable })
     for (kind in listOf("like", "dislike", "laugh", "emphasize", "question")) {
         check(pushMessage(push(""""kind":"react","target":"T","reaction":"$kind"""")) is PushChatMessage.React)
     }
-    check(pushMessage(push(""""kind":"read","target":"T"""")) == PushChatMessage.Read)
-    check(pushId(push(""""kind":"read","target":"T""""), PushChatMessage.Read) == "T")
+    check(pushMessage(push(""""kind":"read","target":"T"""")) == PushChatMessage.Read(false))
+    check(pushId(push(""""kind":"read","target":"T""""), PushChatMessage.Read(false)) == "T")
     val chosen = "0F8FAD5B-D9CB-469F-A165-70867728950E"
     for (uuid in listOf(chosen, chosen.lowercase())) {
         check(pushId(push(""""kind":"typing","typing":true,"uuid":"$uuid""""), PushChatMessage.Typing(true, null)) == chosen)
     }
     val replaced = pushId(push(""""kind":"typing","typing":true,"uuid":"not-a-uuid""""), PushChatMessage.Typing(true, null))
     check(replaced != "NOT-A-UUID" && java.util.UUID.fromString(replaced).toString().uppercase() == replaced)
-    check(pushId(push(""""kind":"read","target":"T","uuid":"$chosen""""), PushChatMessage.Read) == "T")
+    check(pushId(push(""""kind":"read","target":"T","uuid":"$chosen""""), PushChatMessage.Read(false)) == "T")
     val typing = pushMessage(push(""""kind":"typing","typing":false""")) as PushChatMessage.Typing
     check(!typing.v1 && typing.v2 == null)
-    check(PushChatMessage.React(heart.v1).awaitsConfirmation() && PushChatMessage.Message(sent).awaitsConfirmation())
-    check(!PushChatMessage.Read.awaitsConfirmation() && !typing.awaitsConfirmation())
+    check(PushChatMessage.React(heart.v1, heart.v2).awaitsConfirmation() && PushChatMessage.Message(sent).awaitsConfirmation())
+    check(!PushChatMessage.Read(false).awaitsConfirmation() && !typing.awaitsConfirmation())
     for (bad in listOf(
         """"kind":"react","reaction":"heart"""", """"kind":"react","target":"T"""", """"kind":"react","target":"T","reaction":"sticker"""",
         """"kind":"react","target":"T","reaction":"emoji"""", """"kind":"react","target":"T","reaction":"emoji","emoji":" """",

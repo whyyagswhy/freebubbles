@@ -58,9 +58,19 @@ freebubbles --mode offline search "map"
 ## Where data lives
 
 - `~/.freebubbles/state` holds the Apple session. Anyone who copies it can send as you.
+- `~/.freebubbles/state-before-209` is the session as version 0.6.3 or older left it. Versions up to 0.6.3 cannot read the current one. Delete the copy when you do not want to go back.
 - `~/.local/share/freebubbles` holds the messages in plain text. `FREEBUBBLES_HOME` changes the location.
 
 For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `freebubbles setup --state PATH`.
+
+## Go back to version 0.6.3
+
+1. Stop the background service and every other freebubbles command.
+2. Install version 0.6.3.
+3. Rename `~/.freebubbles/state` to `state-new`, and copy `state-before-209` to `state`. With a custom `--state` folder, the copy is next to that folder.
+4. Start the service again, and send and receive one message.
+
+Your messages stay. What changed in the sign-in since the update is lost, such as a new sign-in or `freebubbles history unlock`. Do those again if `freebubbles status` asks for it.
 
 ## Sign out and remove everything
 

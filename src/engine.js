@@ -18,6 +18,7 @@ const errors = {
   not_signed_in: 'Run freebubbles setup on Linux to sign in. If you already signed in, check the selected state directory.',
   engine_busy: 'Another process is opening this session. Try again after it finishes.',
   engine_error: 'The messaging engine failed. Check the local installation and session.',
+  state_not_kept: 'The new engine did not start, because no copy of your sign-in could be kept. Your sign-in was not changed. Free disk space, and check that you can write to the folder that holds the state directory. freebubbles tries again by itself.',
   engine_missing: 'Run freebubbles setup on Linux to install or repair the engine.',
   engine_closed: 'The engine disconnected. Check history before retrying any send.',
   history_locked: 'Connected, but iCloud Keychain does not trust this box yet, so it cannot read Messages in iCloud. Run freebubbles history unlock in a private terminal, then freebubbles history import.',
@@ -246,6 +247,7 @@ export class Engine {
   peers = new Set()
   messages = new MessageQueue()
   skipped = 0
+  undecrypted = []
   serial = 0
 
   get received() { return this.messages.received }

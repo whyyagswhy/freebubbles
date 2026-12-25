@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=0bebb24221df1871e68c77107a8c5f88d9fff97ba5316fc545ce51203e04b129
+adapter_sha=d2d920ab98195fc7c521fbb2135b2fc0d9311bdff7eb4beb85bda42f7cdded45
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -29,6 +29,19 @@ JS
   verify "$3" "$2"
 }
 
+# The first start of this engine keeps a copy of the saved sign-in. Without room for that, stop while the old engine is still in place.
+room_for_state() {
+  local session=${FREEBUBBLES_HOME:-"$HOME/.local/share/freebubbles"}/openbubbles/session.json state size
+  [[ -f $session ]] || return 0
+  state=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).state ?? ""' "$session")
+  [[ -f $state/account.plist && ! -e $state/state-version ]] || return 0
+  size=$(du -sk --exclude=logs "$state" 2>/dev/null | cut -f1) || true
+  if ! trial=$(mktemp -- "$state-before-209.XXXXXXXX") || ! head -c "$((${size:-1024} * 1024))" /dev/urandom > "$trial"; then
+    die "No room to keep a copy of your sign-in next to $state. Nothing was changed. Free disk space, check that you can write there, and try again."
+  fi
+  rm -f -- "$trial"
+}
+
 complete() {
   [[ -f $1/lib/app/backend-jvm.jar && -x $1/lib/runtime/bin/java ]]
 }
@@ -45,13 +58,13 @@ if [[ ${1:-} == --refresh ]]; then refresh=true; shift; fi
 case $(node -p 'process.platform + "-" + process.arch') in
   linux-arm64)
     arch=aarch64
-    ob_sha=ef0ee2a75e95f215858347cce8e7bdb4451bf4a3a906fedc73824eca0d9d2447 ;;
+    ob_sha=eeaf0236c14c7ab21e9edb2608f30c128e9b7986c8b6481eeb7f7e39eb09f79a ;;
   linux-x64)
     arch=x64
-    ob_sha=fa22fc8c856520147de0c1e044f20ef9d213d711b90e93011d75eac9578567cc ;;
+    ob_sha=e8e1be3f45f1de29539eec5d39bad9891723af1e020584e689024eb6227229c2 ;;
   *) die 'Live mode requires Linux x64 or ARM64.' ;;
 esac
-ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B206/OpenBubbles-2.0.0%2B236-linux-$arch.tar.gz
+ob_url=https://github.com/OpenBubbles/site/releases/download/v2.0.0%2B209/OpenBubbles-2.0.0%2B236-linux-$arch.tar.gz
 
 src=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
@@ -64,6 +77,7 @@ flock 9
 work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
 replacing=false
 published=false
+trial=''
 cleanup() {
   if $replacing && ! $published && [[ -f $work/daemon.jar ]]; then
     if [[ ! -d $work/OpenBubbles && -d $dest/OpenBubbles ]]; then
@@ -73,6 +87,7 @@ cleanup() {
       mv -T -- "$work/previous" "$dest/OpenBubbles" || return
     fi
   fi
+  [[ -z $trial ]] || rm -f -- "$trial"
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -90,6 +105,7 @@ if [[ -e $ob || -L $ob ]]; then
     die "Existing engine files are not managed by this installer. Use a fresh destination."
 fi
 if $refresh || ! complete "$ob" || [[ $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
+  room_for_state
   fetch "$ob_url" "$ob_sha" "$work/openbubbles.tar.gz"
   tar -xzf "$work/openbubbles.tar.gz" -C "$work" \
     --exclude='OpenBubbles/lib/app/javafx-web-*.jar' \

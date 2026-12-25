@@ -697,6 +697,30 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   await until(() => has(provider, 'missed'))
 })
 
+test('a message that could not be decrypted is reported, unless another copy of it is stored', { timeout: 60000 }, async t => {
+  box(t)
+  const undecrypted = message => ({ event: 'not_decrypted', ...(message && { message }) })
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([undecrypted('ARRIVES'), undecrypted('SECRET-ID'), undecrypted(), frame('ARRIVES')]))
+  const warnings = []
+  const warn = ({ message }) => warnings.push(message)
+  process.on('warning', warn)
+  t.after(() => process.off('warning', warn))
+  const provider = open(t)
+  provider.stayOnline({ owner: true })
+  await until(() => warnings.length)
+  assert.deepEqual(warnings.map(text => text.match(/^This machine could not decrypt 2 messages/)?.length), [1])
+  assert.doesNotMatch(warnings[0], /SECRET/)
+  assert.ok(has(provider, 'ARRIVES'))
+})
+
+test('an engine that could not keep the old sign-in says what to do', { timeout: 30000 }, async t => {
+  const home = box(t)
+  writeFileSync(join(home, '.freebubbles/engine/OpenBubbles/lib/runtime/bin/java'), `#!/usr/bin/env node
+require('node:fs').writeSync(3, '{"error":"state_not_kept"}\\n')
+`)
+  await assert.rejects(open(t).connect(), { code: 'state_not_kept', message: /Your sign-in was not changed. Free disk space/ })
+})
+
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {
   const home = box(t)
   const text = 'one\u2028two\u2029three\u0085four\r\nfive caf\u00e9 \u65e5\u672c \ud83c\udf89'

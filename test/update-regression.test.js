@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -218,6 +218,33 @@ test('an adapter publish failure rolls a newly staged runtime back', t => {
   assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')
   assert.equal(readFileSync(join(f.ob, '.archive-sha256'), 'utf8'), f.previous)
   assert.equal(readFileSync(f.adapter, 'utf8'), 'old adapter')
+})
+
+test('a new runtime waits until there is room to keep a copy of the sign-in', t => {
+  const f = engineFixture(t)
+  writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
+  const data = join(f.home, 'data/openbubbles')
+  const state = join(f.home, 'account/state')
+  mkdirSync(data, { recursive: true })
+  mkdirSync(state, { recursive: true })
+  writeFileSync(join(data, 'session.json'), '{}')
+  writeFileSync(join(state, 'account.plist'), 'saved sign-in')
+  f.fake('node', readFileSync(join(f.bin, 'node'), 'utf8').replace('-p) echo linux-x64 ;;', `-p) if [ $# -gt 2 ]; then echo '${state}'; else echo linux-x64; fi ;;`))
+  f.fake('du', '#!/bin/sh\necho 4\n')
+  f.fake('head', '#!/bin/sh\nprintf part\nexit 1\n')
+  const env = { FREEBUBBLES_HOME: join(f.home, 'data') }
+  const result = f.build([], env)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /No room to keep a copy of your sign-in.*Nothing was changed/)
+  assert.equal(existsSync(f.downloads), false)
+  assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'old runtime')
+  assert.equal(readFileSync(f.adapter, 'utf8'), 'old adapter')
+  assert.deepEqual(readdirSync(dirname(state)), ['state'])
+
+  rmSync(join(f.bin, 'head'))
+  assert.equal(f.build([], env).status, 0)
+  assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'new runtime')
+  assert.deepEqual(readdirSync(dirname(state)), ['state'])
 })
 
 test('an incomplete managed runtime with a matching pin is repaired', t => {
