@@ -656,6 +656,22 @@ function receipt(field) {
     WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
 }
 
+const wrongSender = `sender='me' AND service='sms' AND content GLOB '*"from_handle":"[^"]*'`
+
+// These indexes hold only the rows that may still need a repair, so a connect does not read the whole store to find none.
+// They are part of the file: a row that an older version writes wrong gets in too, which a mark for "repaired" would miss.
+// GLOB takes any text. A JSON function in an index would refuse to store a message whose content it cannot read.
+function indexRepairs(db) {
+  try {
+    db.exec(`CREATE INDEX IF NOT EXISTS wrong_times ON messages(seq)
+        WHERE time<'1971' OR read<'1971' OR delivered<'1971' OR edited<'1971' OR unsent<'1971';
+      CREATE INDEX IF NOT EXISTS wrong_event_times ON events(seq) WHERE time<'1971';
+      CREATE INDEX IF NOT EXISTS wrong_senders ON messages(seq) WHERE ${wrongSender}`)
+  } catch (error) {
+    if (!cannotStore(error)) throw error
+  }
+}
+
 // Version 0.6.0 read the engine's milliseconds as nanoseconds, so live events got dates in January 1970.
 // What is left of such a date is exact to 1000 seconds. An import from iCloud brings the exact time.
 function repairTimes(db) {
@@ -668,7 +684,7 @@ function repairTimes(db) {
 
 // Version 0.6.0 stored every SMS that the iPhone passed on as sent by the owner.
 function repairSmsSenders(db, own) {
-  const wrong = db.prepare(`SELECT id, json_extract(content,'$.sms.from_handle') writer FROM messages WHERE sender='me' AND service='sms'
+  const wrong = db.prepare(`SELECT id, json_extract(content,'$.sms.from_handle') writer FROM messages WHERE ${wrongSender}
     AND json_extract(content,'$.sms.from_handle')<>'' AND json_extract(content,'$.verification_failed') IS NULL`).all()
   const put = db.prepare('UPDATE messages SET sender=? WHERE id=?')
   for (const { id, writer } of wrong) put.run(smsAuthor(writer, own), id)
@@ -780,6 +796,7 @@ export class OpenBubbles extends Reviewed {
       if (enroll) await enroll(engine)
       const status = await engine.call('status')
       if (!status?.connected) throw problem(status?.problem ?? 'not_signed_in')
+      if (engine.child) await this.write(() => indexRepairs(this.db))
       if (engine.child) await this.write(() => transaction(this.db, () => repairTimes(this.db)))
       this.handles = handles.parse(status.handles)
       this.account = await this.write(() => bindAccount(this.db, this.handles))
