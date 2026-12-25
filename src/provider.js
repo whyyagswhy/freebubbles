@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -1165,6 +1165,7 @@ export class OpenBubbles extends Reviewed {
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
+      if (source.cloud && !await intact(this.db, source.cloud, temp)) throw problem('download_failed', 'wrong_checksum')
       return use(temp, { name: row.name, mime: row.mime, size: info.size }, video)
     })
   }

@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, lstatSync } from 'node:fs'
+import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, memberGroup, retryBusy, transaction } from './data.js'
+import { check, handles, intact, memberGroup, retryBusy, transaction } from './data.js'
 import { currentChat, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -27,7 +27,8 @@ const cloudItem = z.preprocess(item => ({ kind: 'message', ...item }), z.discrim
 ]))
 const cloudFile = z.object({
   record: text, id: text, name: z.string().nullish(), mime: z.string().nullish(), uti: z.string().nullish(),
-  size: z.number().int().nonnegative().nullish()
+  size: z.number().int().nonnegative().nullish(),
+  md5: z.string().regex(/^[0-9a-f]{8,32}$/i).toLowerCase().nullish().catch(null)
 })
 
 function prepareStore(db) {
@@ -84,10 +85,14 @@ async function stage(db, method, schema, save) {
   } while (token)
 }
 
-async function fetchFile(record, path) {
+async function fetchFile(db, record, path) {
   const result = await request('history-download', { files: { [record]: path } })
   try {
     if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
+    if (!await intact(db, record, path)) {
+      rmSync(path)
+      return false
+    }
     chmodSync(path, 0o600)
     return true
   } catch {
@@ -107,7 +112,7 @@ async function download(db, directory) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
     await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
     const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    if (!await fetchFile(record, path)) continue
+    if (!await fetchFile(db, record, path)) continue
     await markAll(rows, 'downloaded', path)
     downloaded += rows.length
   }
@@ -258,8 +263,13 @@ async function importHistory(db, { since, attachments, changes }) {
     JSON.stringify((m.files ?? []).map((file, idx) => typeof file === 'string' ? { id: file, part: idx } : file)),
     m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})))
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
-  await stage(db, 'history-attachments', cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
-    f.uti ?? null, f.size ?? null))
+  const checksum = db.prepare('INSERT OR REPLACE INTO import_checksums VALUES (?,?)')
+  const noChecksum = db.prepare('DELETE FROM import_checksums WHERE record=?')
+  await stage(db, 'history-attachments', cloudFile, f => {
+    file.run(f.id, f.record, f.name ?? null, f.mime ?? null, f.uti ?? null, f.size ?? null)
+    if (f.md5) checksum.run(f.record, f.md5)
+    else noChecksum.run(f.record)
+  })
   const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result
