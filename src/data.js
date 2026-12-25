@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, createReadStream, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -17,6 +17,14 @@ export class Problem extends Error {
 export function check(ok, code, message, details) {
   if (!ok) throw new Problem(code, message, details)
 }
+
+export async function digestOf(path) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+export const savedFile = (folder, record) => join(folder, createHash('sha256').update(record).digest('hex'))
 
 export function dataPath(mode) {
   const root = process.env.FREEBUBBLES_HOME || join(homedir(), '.local', 'share', 'freebubbles')
