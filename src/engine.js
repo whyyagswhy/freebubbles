@@ -164,12 +164,17 @@ function receiverSocket() {
 
 // JSON may contain U+2028 and U+2029 as they are. Node's readline would end a line there.
 export async function* linesOf(input) {
+  for await (const lines of arrivalsOf(input)) yield* lines
+}
+
+// The lines that arrive together, as one list.
+async function* arrivalsOf(input) {
   let rest = ''
   for await (const chunk of input.setEncoding('utf8')) {
     if (!chunk.includes('\n')) { rest += chunk; continue }
     const lines = (rest + chunk).split('\n')
     rest = lines.pop()
-    yield* lines
+    yield lines
   }
 }
 
@@ -223,9 +228,8 @@ class MessageQueue {
     })
   }
 
-  // The first event is stored at once. The others of that turn are stored together, or one by one if that fails.
+  // The first event is stored at once. Those that arrived with it are stored together, or one by one if that fails.
   async drain(receive, engine) {
-    if (this.turn) await this.turn
     while (this.busy && !engine.failure) {
       const events = this.take()
       let stored = false
@@ -240,9 +244,8 @@ class MessageQueue {
         this.checkpoints.get(seq)?.resolve()
         this.checkpoints.delete(seq)
       }
-      if (this.busy) await yieldTurn()
+      if (this.busy && events.length === batchSize) await yieldTurn()
     }
-    this.turn = yieldTurn().then(() => { this.turn = undefined })
     this.spill?.db.close()
     this.spill = undefined
     this.memory.length = 0
@@ -347,15 +350,15 @@ export class Engine {
     output.on('error', () => this.close())
     input.on('error', () => this.close())
     try {
-      for await (const line of linesOf(input)) {
+      for await (const lines of arrivalsOf(input)) for (const line of lines) {
         if (this.failure) return
         let frame
         try {
           frame = JSON.parse(line)
         } catch {
-          return this.close(problem('invalid_response'))
+          return this.finish(problem('invalid_response'))
         }
-        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.finish(problem('invalid_response'))
         if (frame.event === 'change') { this.wake(); continue }
         if (frame.event === 'send_confirm') {
           const push = [...this.pending.values()].find(({ uuid }) => uuid && uuid === frame.uuid)
@@ -372,7 +375,7 @@ export class Engine {
           if (!busy) this.messages.drain(receive, this)
           continue
         }
-        if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
+        if (frame.error && frame.id === undefined) return this.finish(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
         if (frame.error) pending.reject(problem(frame.error, frame.reason))
@@ -382,12 +385,16 @@ export class Engine {
     } catch {
       return this.close()
     }
-    // The engine is gone. What it sent is still stored, unless the store is busy.
+    this.finish()
+  }
+
+  // Nothing more is read. What was read is still stored, unless the store is busy.
+  async finish(error) {
     for (let before; this.messages.busy && this.messages.completed !== before;) {
       before = this.messages.completed
       await yieldTurn()
     }
-    this.close()
+    this.close(error)
   }
 
   skipEvent() {

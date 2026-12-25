@@ -884,13 +884,9 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  // One commit for all, then the acknowledgements. If this returns false or fails, the caller uses receive() for each event.
-  // A receipt that comes before its message changes nothing. After a crash both can come again, and then it would.
+  // One commit for all, then the acknowledgements. If this fails, nothing is stored and the caller uses receive() for each event.
   async receiveBatch(events, engine) {
-    const receipts = new Set(events.filter(({ event }) => intake[event]?.length === 1).map(({ id }) => id))
-    if (events.some(({ event, id }) => receipts.has(id) && intake[event]?.length !== 1)) return false
-    const joined = (db, change) => change()
-    const changes = await this.write(() => transaction(this.db, () => events.map(event => this.record(event, joined))), engine)
+    const changes = await this.write(() => transaction(this.db, () => this.recordAll(events)), engine)
     engine.blocked = false
     if (changes.some(Boolean)) engine.notifyChange()
     for (const { ack } of events) if (ack) engine.ack(ack)
@@ -921,6 +917,18 @@ export class OpenBubbles extends Reviewed {
   replaceImported(id, { read, delivered }) {
     this.db.prepare('UPDATE messages SET read=?, delivered=? WHERE id=?').run(read, delivered, id)
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
+  }
+
+  // A receipt that comes before its message changes nothing. After a crash both could come again, and then it would.
+  recordAll(events) {
+    const message = this.db.prepare('SELECT 1 FROM messages WHERE id=?')
+    const early = []
+    const changes = events.map(event => {
+      if (intake[event.event]?.length === 1 && !message.get(event.id)) early.push(event.id)
+      return this.record(event, (db, change) => change())
+    })
+    check(!early.some(id => message.get(id)), 'early_receipt', 'Store these events one by one.')
+    return changes
   }
 
   record(input, within = transaction) {

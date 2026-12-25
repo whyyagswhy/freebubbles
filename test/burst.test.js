@@ -184,6 +184,17 @@ test('a send whose message did not fit in the queue is not confirmed to the engi
   assert.ok(!acks.includes('ack mine'))
 })
 
+test('receipts that come before their message are not stored together with it', async t => {
+  const early = [frame('delivered', 'sent', 1), { event: 'send_confirm', uuid: 'sent', ok: true, ack: 'ack sent' },
+    frame('read', 'late', 2), message('late', 3), message('known', 4), frame('read', 'known', 5)]
+  for (const [events, together] of [[early.slice(0, 2), false], [early.slice(2, 4), false], [early.slice(4), true]]) {
+    const { provider, engine, db } = receiver(t)
+    prepare(provider)
+    assert.equal(await provider.receiveBatch(events, engine).catch(() => false), together)
+    assert.equal(stored(db).length, together ? 3 : 2)
+  }
+})
+
 function random(seed) {
   return () => {
     seed = seed * 48271 % 2147483647
@@ -275,6 +286,12 @@ test('a burst reaches those who wait and the on-message command once and in orde
   setOnMessage(reader.db, ['sh', '-c', 'cat >> "$0"', log])
   runOnMessage(owner, { retryDelay: 10 }).catch(() => {})
   const commits = countCommits(t, owner.db)
+  let seen = 0
+  const { notifyChange } = owner.engine
+  t.mock.method(owner.engine, 'notifyChange', function () {
+    seen = stored(owner.db).length
+    notifyChange.call(this)
+  })
   const events = messages(250)
   let { cursor } = reader.status()
   const waiting = reader.waitForMessages({ after: cursor, timeout: 10000 })
@@ -287,6 +304,7 @@ test('a burst reaches those who wait and the on-message command once and in orde
     cursor = page.cursor
   }
   assert.deepEqual(got, ids(events))
+  assert.equal(seen, stored(owner.db).length, 'nobody was told about the last messages')
   assert.ok(commits() < 30, `${commits()} commits`)
   const runs = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).flatMap(line => ids(JSON.parse(line).messages)) : []
   await until(() => runs().length >= events.length)
