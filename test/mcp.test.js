@@ -96,7 +96,7 @@ test('a name finds the person, reads the chat and replies, and nothing leaks int
   assert.deepEqual(chat, { chat: friend, name: 'Ann Lee', cursor: 1,
     messages: [{ id: 'first', from: 'Ann Lee', time: '2026-01-01T00:00:00Z', text: 'Test 100%' }] })
   const sent = await call('send_message', { to: 'Ann Lee', text: 'On my way', reply_to: chat.messages.at(-1).id })
-  assert.deepEqual(Object.keys(sent), ['state', 'request_id', 'to', 'chat', 'message'])
+  assert.deepEqual(Object.keys(sent), ['state', 'request_id', 'to', 'chat', 'message', 'cursor'])
   assert.deepEqual([sent.state, sent.to, sent.chat], ['sent', 'Ann Lee', friend])
   const [push] = pushes()
   assert.deepEqual([push.participants, push.reply_to, push.parts[0].text], [[friend], 'first', 'On my way'])
@@ -278,6 +278,40 @@ test('waiting wakes on a new message, skips what the agent sent, and stops when 
   setTimeout(() => stop.abort(), 100)
   await assert.rejects(cancelled)
   assert.equal((await call('get_status')).connected, true)
+})
+
+test('an answer that comes before the wait starts is returned once, after a send, a repeat and an approval', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  const arrive = await running(t, live)
+  const { call } = await stdio(t)
+  const answer = async id => {
+    arrive(frame(id, friend, 'Yes'))
+    while (!live.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)) await sleep(10)
+  }
+  const ids = async after => {
+    assert.equal(typeof after, 'number')
+    const { messages, cursor } = await call('wait_for_messages', { after, timeout: 0 })
+    assert.deepEqual((await call('wait_for_messages', { after: cursor, timeout: 0 })).messages, [])
+    return messages.map(m => m.id)
+  }
+  saveAccess('openbubbles', 'send')
+  const question = { to: 'Ann Lee', text: 'Friday?', request_id: 'question-1' }
+  const sent = await call('send_message', question)
+  assert.equal(sent.state, 'sent')
+  await answer('quick')
+  assert.deepEqual(await ids(sent.cursor), ['quick'])
+  const repeat = await call('send_message', question)
+  assert.deepEqual([repeat.message, repeat.cursor], [sent.message, sent.cursor])
+  saveAccess('openbubbles', 'ask')
+  const asked = await call('send_message', { to: 'Ann Lee', text: 'And Sunday?' })
+  assert.equal(asked.state, 'needs_approval')
+  const approve = spawn('python3', ['test/terminal.py', 'approve', asked.request_id, 'y', '--mode', 'live'], { stdio: 'ignore', timeout: 10000 })
+  assert.deepEqual(await once(approve, 'exit'), [0, null])
+  await answer('later')
+  const approved = await call('get_request', { request_id: asked.request_id })
+  assert.deepEqual([approved.state, approved.cursor], ['sent', asked.cursor])
+  assert.deepEqual(await ids(approved.cursor), ['later'])
+  assert.equal(pushes().length, 2)
 })
 
 test('the server survives a service restart and still reads while the engine is gone', { timeout: 30000 }, async t => {

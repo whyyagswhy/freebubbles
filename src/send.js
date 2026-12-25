@@ -110,7 +110,7 @@ export async function act(context, command, { request_id, ...args }) {
       const [kind, params] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
-        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })
+        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID(), ...(command === 'send' && { cursor: provider.latest() }) })
       })
     }
     id = item.id
