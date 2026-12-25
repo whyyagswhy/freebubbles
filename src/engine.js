@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldTurn, setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
+import { ConfirmedLog } from './unread.js'
 
 const errors = {
   offline: 'This machine cannot reach Apple. freebubbles keeps trying and reconnects by itself.',
@@ -313,6 +314,8 @@ export class Engine {
       `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock, String(channel)
     ], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
+    this.confirmed = new ConfirmedLog(path)
+    this.closed.promise.then(() => this.confirmed.close())
     child.on('error', () => this.close(problem('engine_missing')))
     const input = child.stdio[channel]
     // A process that the engine started can keep the channel open after the engine is gone.
