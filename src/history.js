@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, memberGroup, retryBusy, transaction } from './data.js'
+import { check, handles, indexSenders, memberGroup, retryBusy, transaction } from './data.js'
 import { currentChat, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -233,6 +233,7 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
+  indexSenders(db)
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
