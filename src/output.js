@@ -7,10 +7,9 @@ function clean(value) {
   return printable(String(value ?? '').replace(/[\r\n\t]+/g, ' '))
 }
 
-const label = (name, id) => !id || name === id ? clean(name ?? id) : `${clean(name)}  (${clean(id)})`
+const label = (name, id) => !id || name === id ? clean(name ?? id) : `${clean(name).trim()}  (${clean(id)})`
 
-function formatMessage(m) {
-  const chat = m.chat ? ` [${label(m.chat_name, m.chat)}]` : ''
+function formatContent(m) {
   const parts = []
   if (m.text) parts.push(clean(m.text))
   if (m.reacted) parts.push(`[${clean(m.reacted)} on ${clean(m.to)}]`)
@@ -19,12 +18,20 @@ function formatMessage(m) {
   if (m.files) parts.push(`[files: ${m.files.map(file => clean(file.name)).join(', ')}]`)
   if (m.edited) parts.push('[edited]')
   if (m.unsent) parts.push('[unsent]')
-  return `${clean(m.id)}  ${clean(m.time ?? '')}${chat}  ${clean(m.from)}: ${parts.join(' ') || '[no text]'}`
+  if (m.truncated) parts.push(`[cut, all of it: message ${clean(m.id)}]`)
+  return parts.join(' ') || '[no text]'
 }
 
-function formatChat({ chat, name, unread, last }) {
-  const newest = last ? `\n    ${clean(last.time ?? '')}  ${clean(last.from)}: ${clean(last.text)}` : ''
-  return `${label(name, chat)}${unread ? `  ${unread} unread` : ''}${newest}`
+function formatMessage(m) {
+  const chat = m.chat ? ` [${label(m.chat_name, m.chat)}]` : ''
+  return `${clean(m.id)}  ${clean(m.time ?? '')}${chat}  ${clean(m.from)}: ${formatContent(m)}`
+}
+
+function formatChat({ chat, name, unread, last, messages, left_out, older }) {
+  const rows = messages ? messages.map(([time, from, text, details]) => ({ ...details, time, from, text })) : last ? [last] : []
+  return [`${label(name, chat)}${unread ? `  ${unread} unread` : ''}`,
+    ...(left_out ? [`    ${left_out} older: read this chat with --before ${older}`] : []),
+    ...rows.map(row => `    ${clean(row.time ?? '')}  ${clean(row.from)}: ${formatContent(row)}`)].join('\n')
 }
 
 function formatStatus(command, result) {
@@ -114,7 +121,7 @@ export function formatOutput(command, result) {
     case 'setup':
       return formatSetup(result).join('\n')
     case 'chats':
-      return result.chats.map(formatChat).join('\n') || 'No chats.'
+      return [...result.chats.map(formatChat), ...(result.next_offset ? [`More: --offset ${result.next_offset}`] : result.older ? [`More: --before ${result.older}`] : [])].join('\n') || 'No chats.'
     case 'doctor':
     case 'status':
       return formatStatus(command, result)

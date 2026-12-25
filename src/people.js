@@ -31,6 +31,12 @@ export class People {
       .map(chat => ({ ...chat, members: JSON.parse(chat.members) }))
   }
 
+  // The chat with each person. When two chats have the same person, the first one counts.
+  get directs() {
+    return this.directChats ??= new Map(this.chats.filter(chat => !this.isGroup(chat) && typeof chat.members[0] === 'string').toReversed()
+      .map(chat => [handleOf(chat.members[0]) ?? chat.members[0], chat]))
+  }
+
   name(handle) {
     return handle === 'me' ? 'me' : this.names.get(handle) ?? bare(handle)
   }
@@ -52,17 +58,18 @@ export class People {
   }
 
   chat(id) {
-    const row = this.db.prepare('SELECT id, title, members FROM chats WHERE id=?').get(id)
+    this.chatById ??= this.db.prepare('SELECT id, title, members FROM chats WHERE id=?')
+    const row = this.chatById.get(id)
     return row && { ...row, members: JSON.parse(row.members) }
   }
 
   direct(handle) {
-    const same = member => (handleOf(member) ?? member) === (handleOf(handle) ?? handle)
-    return this.chat(handle) ?? this.chats.find(chat => !this.isGroup(chat) && same(chat.members[0]))
+    return this.chat(handle) ?? this.directs.get(handleOf(handle) ?? handle)
   }
 
   last(id) {
-    return this.db.prepare(`SELECT time FROM messages WHERE chat=? ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`).get(id)?.time
+    this.lastTime ??= this.db.prepare(`SELECT time FROM messages WHERE chat=? ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`)
+    return this.lastTime.get(id)?.time
   }
 
   known() {
@@ -77,7 +84,7 @@ export class People {
       return parts.every(part => have.some(word => fits(word, part)))
     }
     const people = [...this.names].map(([handle, name]) => ({ handle, name }))
-    const groups = this.chats.filter(chat => this.title(chat) === chat.title).map(chat => ({ chat, name: chat.title }))
+    const groups = this.chats.filter(chat => !isUnplaced(chat.id) && this.title(chat) === chat.title).map(chat => ({ chat, name: chat.title }))
     const all = [...people, ...groups].map(entry => ({ ...entry, folded: fold(entry.name) }))
     const exact = all.filter(entry => entry.folded === wanted)
     if (exact.some(entry => entry.handle) || !parts.length || wanted === 'me') return exact

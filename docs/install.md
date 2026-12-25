@@ -54,9 +54,9 @@ Use one method per machine.
 | Script, follows `main` | The command in step 1 | `freebubbles update` |
 | npm | `npm install -g --ignore-scripts freebubbles` | `npm install -g --ignore-scripts freebubbles@latest` |
 | Homebrew | `brew install --formula whyyagswhy/tap/freebubbles` | `brew upgrade freebubbles` |
-| Release archive, currently 0.6.2 | [freebubbles-0.6.2.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.2/freebubbles-0.6.2.tar.gz) | Download the next release |
+| Release archive, currently 0.6.3 | [freebubbles-0.6.3.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.3/freebubbles-0.6.3.tar.gz) | Download the next release |
 
-The archive's SHA-256 is `c89646c1b1726d772dd0338efe71174c88059cb6ba62d911c3999f106f1f174f`. Unpack it, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
+The archive's SHA-256 is `578563ca838529b29f3166b342229cdbfcacd227f6ac79181e87afd6355b21d0`. Unpack it, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
 
 npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
 

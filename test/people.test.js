@@ -120,6 +120,41 @@ test('sending to a local number needs the whole number in the country of the own
     error => error.code === 'not_found' && error.details.candidates[0].handle === '+12079460000')
 })
 
+test('two chats with one person: the chat under their address counts, then the oldest', t => {
+  const [typed, loud] = ['+1 (555) 010-0001', 'MAILTO:ann@example.invalid']
+  const contacts = [[annPhone, 'Ann Lee']]
+  assert.equal(people(t, { contacts, chats: [[typed, [typed]], ['+15550100001', ['+15550100001']]] }).find('Ann Lee', true).chat.id, typed)
+  assert.equal(people(t, { contacts, chats: [[typed, [typed]], [annPhone, [annPhone]]] }).find('Ann Lee', true).chat.id, annPhone)
+  assert.equal(people(t, { contacts, chats: [[trap, [annPhone]]] }).find('Ann Lee', true).chat, undefined)
+  assert.equal(people(t, { contacts: [[loud, 'Ann Lee']], chats: [[loud, [loud]]] }).find(loud, true).chat.id, loud)
+})
+
+test('an imported chat with an unknown member does not break finding someone else', t => {
+  const book = people(t, { contacts: [[annPhone, 'Ann Lee']], chats: [['chat-ann', [annPhone]], ['chat-unknown', ['?'], 'Unknown']] })
+  book.db.prepare("UPDATE chats SET members='[null]' WHERE id='chat-unknown'").run()
+  assert.equal(chosen(book, annPhone), annPhone)
+  assert.equal(book.find(annPhone, true).chat.id, 'chat-ann')
+})
+
+test('a short code and an old chat without members are only found by their own ID', t => {
+  const old = 'history:0a1b2c3d'
+  const book = people(t, { contacts: [[bo, 'Bo']], chats: [['22395', ['22395']], [old, [], 'Bo']] })
+  assert.equal(chosen(book, '22395'), '22395')
+  assert.equal(chosen(book, '2239'), 'not_found')
+  assert.equal(chosen(book, 'Bo'), bo)
+  assert.equal(chosen(book, old), old)
+})
+
+test('a name that many people share is looked up without going through every chat for each of them', t => {
+  const numbers = Array.from({ length: 200 }, (_, i) => `tel:+1555020${1000 + i}`)
+  const book = people(t, { contacts: numbers.map((number, i) => [number, `Ann ${i}`]),
+    chats: [...numbers.map(number => ['chat ' + number, [number]]), ...numbers.map(number => ['history:' + number, []])] })
+  const [isGroup, prepare] = [t.mock.method(book, 'isGroup'), t.mock.method(book.db, 'prepare')]
+  assert.throws(() => book.find('Ann', true), { code: 'ambiguous', message: /^200 matches/ })
+  assert.ok(isGroup.mock.callCount() < 2000, `${isGroup.mock.callCount()} chats checked`)
+  assert.ok(prepare.mock.callCount() < 10, `${prepare.mock.callCount()} queries prepared`)
+})
+
 test('one name with two phone numbers is a question when sending, even if one of them has a chat', t => {
   const book = people(t, { contacts: [[annPhone, 'John Smith'], [bo, 'John Smith']], chats: [[bo, [bo]]] })
   assert.equal(chosen(book, 'John Smith'), 'ambiguous')
