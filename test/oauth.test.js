@@ -4,6 +4,8 @@ import { once } from 'node:events'
 import { createServer, request } from 'node:http'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { z } from 'zod'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { openDatabase } from '../src/data.js'
 import { changeAccess, createKey, createPairing, findConnection, idleLife, listAccess } from '../src/grants.js'
 import { openProvider } from '../src/provider.js'
@@ -572,4 +574,29 @@ test('limits go on working when the clock jumps back', { timeout: 30000 }, async
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 86400000 })
   performance.now = () => now.call(performance) + 61000
   assert.equal(await status(), 401)
+})
+
+test('a task belongs to the connection that started it and follows its access', { timeout: 20000 }, async t => {
+  const box = await start(t)
+  const { db } = box.provider
+  const extensions = { 'io.modelcontextprotocol/tasks': {} }
+  const open = async name => {
+    const { key } = await createKey(db, { name, access: 'ask' })
+    const client = new Client({ name, version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } }, capabilities: { extensions } })
+    client.acceptResultType('tools/call', 'task')
+    t.after(() => client.close())
+    await client.connect(new StreamableHTTPClientTransport(new URL(box.resource), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }))
+    return (method, params) => client.request({ method, params }, z.looseObject({}))
+  }
+  const [mine, theirs] = [await open('mine'), await open('theirs')]
+  const { taskId } = await mine('tools/call', { name: 'wait_for_messages', arguments: { timeout: 2 } })
+  await assert.rejects(theirs('tasks/get', { taskId }), { code: -32602 })
+  await assert.rejects(theirs('tasks/cancel', { taskId }), { code: -32602 })
+  await change(db, 'pause', 'mine')
+  await assert.rejects(mine('tasks/get', { taskId }), /paused/)
+  await change(db, 'resume', 'mine')
+  box.restart()
+  assert.equal((await mine('tasks/get', { taskId })).status, 'completed')
+  await change(box.provider.db, 'remove', 'mine')
+  await assert.rejects(mine('tasks/get', { taskId }))
 })

@@ -308,6 +308,9 @@ export function openDatabase(mode) {
     );
     CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY, owner TEXT, tool TEXT, input TEXT, state TEXT, note TEXT, created INTEGER, changed INTEGER, ends INTEGER, result TEXT
+    );
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
   `)
   migrateMessages(db)

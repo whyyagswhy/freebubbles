@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import test from 'node:test'
+import { z } from 'zod'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import { OpenBubbles } from '../src/provider.js'
+import { cli, liveFixture } from './support.js'
+
+const friend = 'mailto:friend@example.invalid'
+const other = 'tel:+15550100001'
+const extension = 'io.modelcontextprotocol/tasks'
+const modern = { pin: '2026-07-28' }
+const anything = z.looseObject({})
+
+const frame = (id, sender = friend) => ({ event: 'message', id, sender, members: [sender], service: 'imessage',
+  parts: [{ type: 'text', idx: 0, text: id }], time: new Date().toISOString() })
+
+function box(t) {
+  process.env.FAKE_REQUESTS = join(liveFixture(t), 'requests.ndjson')
+  assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+}
+
+async function receiver(t) {
+  const live = new OpenBubbles()
+  t.after(() => { live.engine.close(); live.db.close() })
+  await live.connect()
+  await live.engine.share(live.handles)
+  return { live, receive: (...args) => live.engine.child.stdio[3].push(Buffer.from(JSON.stringify(frame(...args)) + '\n')) }
+}
+
+const stdio = () => new StdioClientTransport({ command: 'bin/freebubbles', args: ['mcp'], env: { ...process.env }, stderr: 'inherit' })
+
+async function agent(t, { transport = stdio(), mode = modern, tasks = true } = {}) {
+  const client = new Client({ name: 'agent', version: '1' }, { versionNegotiation: { mode }, capabilities: tasks ? { extensions: { [extension]: {} } } : {} })
+  if (tasks) client.acceptResultType('tools/call', 'task')
+  t.after(() => client.close())
+  await client.connect(transport)
+  const ask = (method, params) => client.request({ method, params }, anything)
+  const call = async (name, args = {}) => {
+    const reply = await ask('tools/call', { name, arguments: args })
+    return reply.resultType === 'task' ? reply : JSON.parse(reply.content[0].text)
+  }
+  const get = taskId => ask('tasks/get', { taskId })
+  const finish = async taskId => {
+    for (;;) {
+      const task = await get(taskId)
+      if (task.status !== 'working') return { ...task, answer: task.result && JSON.parse(task.result.content[0].text) }
+    }
+  }
+  return { client, transport, ask, call, get, finish }
+}
+
+const ids = ({ answer }) => answer.messages.map(message => message.id)
+
+test('a client without tasks sees what it saw before', { timeout: 30000 }, async t => {
+  box(t)
+  const { receive } = await receiver(t)
+  const old = await agent(t, { mode: 'legacy', tasks: false })
+  const plain = await agent(t, { tasks: false })
+  const able = await agent(t)
+  assert.equal(old.client.getServerCapabilities().extensions, undefined)
+  assert.deepEqual(able.client.getServerCapabilities().extensions, { [extension]: {} })
+  const offered = async ({ client }) => (await client.listTools()).tools
+  assert.deepEqual(await offered(plain), await offered(old))
+  const longest = tools => tools.find(tool => tool.name === 'wait_for_messages').inputSchema.properties.timeout.maximum
+  assert.deepEqual([longest(await offered(old)), longest(await offered(able))], [45, 86400])
+  for (const { call } of [old, plain]) assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
+  assert.equal((await old.call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+  assert.equal((await plain.call('wait_for_messages', { timeout: 86401 })).error.code, 'invalid_input')
+  const long = plain.call('wait_for_messages', { timeout: 86400 })
+  setTimeout(receive, 500, 'to a call that is no task')
+  assert.deepEqual((await long).messages.map(message => message.id), ['to a call that is no task'])
+  const { taskId } = await able.call('wait_for_messages')
+  await assert.rejects(plain.get(taskId), { code: -32021 })
+  await assert.rejects(old.client.request({ method: 'tasks/get', params: { taskId } }, anything))
+})
+
+test('a wait becomes a task that ends once, as soon as the message arrives', { timeout: 30000 }, async t => {
+  box(t)
+  const { receive } = await receiver(t)
+  const { call, ask, get, finish } = await agent(t)
+  const started = performance.now()
+  const task = await call('wait_for_messages', { chat: friend })
+  assert.ok(performance.now() - started < 2000)
+  assert.deepEqual([task.status, task.pollIntervalMs], ['working', 1000])
+  assert.match(task.taskId, /^[0-9a-f-]{36}$/)
+  const done = finish(task.taskId)
+  receive('elsewhere', other)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const arrived = performance.now()
+  receive('answer')
+  const first = await done
+  assert.ok(performance.now() - arrived < 900, 'told by the change, not by the next look')
+  assert.deepEqual([first.status, ids(first)], ['completed', ['answer']])
+  receive('later')
+  await call('read_chat', { chat: friend })
+  assert.deepEqual((await get(task.taskId)).result, first.result, 'an ended task never changes')
+  await ask('tasks/cancel', { taskId: task.taskId })
+  assert.equal((await get(task.taskId)).status, 'completed')
+  const next = await call('wait_for_messages', { chat: friend, after: first.answer.cursor })
+  assert.deepEqual(next.messages.map(message => message.id), ['later'], 'a message that is there needs no task')
+})
+
+test('a wait outlives the client, the server and the engine, and loses and repeats nothing', { timeout: 60000 }, async t => {
+  box(t)
+  const { live, receive } = await receiver(t)
+  const first = await agent(t)
+  const { taskId } = await first.call('wait_for_messages')
+  const open = first.get(taskId).catch(() => {})
+  process.kill(first.transport.pid, 'SIGKILL')
+  await open
+  receive('while nobody looks')
+  await live.engine.call('status')
+  live.engine.close()
+  const again = await receiver(t)
+  const second = await agent(t)
+  const done = await second.finish(taskId)
+  assert.deepEqual(ids(done), ['while nobody looks'])
+  const next = await second.call('wait_for_messages', { after: done.answer.cursor })
+  const waiting = second.finish(next.taskId)
+  again.live.engine.close()
+  const last = await receiver(t)
+  last.receive('after a new engine')
+  assert.deepEqual(ids(await waiting), ['after a new engine'])
+})
+
+test('a wait that ran out, was stopped or is too old says so', { timeout: 30000 }, async t => {
+  box(t)
+  const { live } = await receiver(t)
+  const { ask, call, get, finish } = await agent(t)
+  const short = await call('wait_for_messages', { timeout: 1 })
+  const { answer } = await finish(short.taskId)
+  assert.deepEqual(answer, { messages: [], cursor: 1 })
+  const stopped = await call('wait_for_messages')
+  await ask('tasks/cancel', { taskId: stopped.taskId })
+  assert.equal((await get(stopped.taskId)).status, 'cancelled')
+  live.db.prepare('UPDATE tasks SET ends=? WHERE id=?').run(Date.now() - 86400001, short.taskId)
+  await assert.rejects(get(short.taskId), { code: -32602 })
+  await assert.rejects(get('made-up'), { code: -32602 })
+})

@@ -133,7 +133,7 @@ function serveMcp(app, provider, authorize, { maxWait, denied, limit = (req, res
     if (!req.auth) return denied(req, res)
     delete req.headers['x-api-key']
     limit(req, res, next)
-  }, transport(({ authInfo }) => createServer(session, { ...authInfo, maxWait })))
+  }, transport(({ authInfo, era }) => createServer(session, { ...authInfo, maxWait, era })))
   app.use((err, req, res, next) => {
     if (!res.headersSent) res.status(err.status ?? 500).json({ error: 'request_failed' })
     else res.end()
@@ -173,6 +173,7 @@ export function remoteApplication(provider, { origin, via }) {
         check(now, 'access_ended', 'The owner ended this connection.')
         check(!now.paused, 'paused', `This connection is paused. The owner turns it on again with: freebubbles remote resume ${now.name}`)
       },
+      owner: secret,
       ...(token && { origin })
     }
   }, {

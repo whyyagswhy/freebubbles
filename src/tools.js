@@ -21,6 +21,7 @@ const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
 const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
 const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
 export const longestWait = 45
+const longestTask = 86400
 
 export const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
 
@@ -122,6 +123,17 @@ export const tools = [
         chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
       const now = new People(provider.db)
       return { messages: messages.map(m => messageView(m, now)), cursor }
+    },
+    later: {
+      schema: { timeout: z.int().min(0).max(longestTask).default(longestTask).describe(`Seconds to wait, up to ${longestTask}, which is a day and the default. If it returns empty sooner, call again with after`) },
+      shorten: input => input.timeout > longestWait && input.timeout <= longestTask ? { ...input, timeout: longestWait } : input,
+      start: ({ provider, people }, { chat, after, timeout }) =>
+        ({ input: { chat: chat && people.findChat(chat).id, after: after ?? provider.latest() }, seconds: timeout, note: 'Waiting for a message' }),
+      look({ provider, people }, { chat, after }, over) {
+        const { messages, cursor } = provider.arrivals({ chat, after, limit: 50 })
+        if (!messages.length && !over) return { input: { chat, after: cursor } }
+        return { result: { messages: messages.map(m => messageView(m, people)), cursor } }
+      }
     }
   },
   {
@@ -191,10 +203,13 @@ export const tools = [
   }
 ].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema) }))
 
-export const schemaFor = (tool, local) => !local && tool.remote ? tool.schema.omit(tool.remote.without) : tool.schema
+export function schemaFor(tool, local, tasks) {
+  if (tasks && tool.later?.schema) return tool.schema.extend(tool.later.schema)
+  return !local && tool.remote ? tool.schema.omit(tool.remote.without) : tool.schema
+}
 
-export function parseInput(tool, input, local) {
-  const schema = schemaFor(tool, local)
+export function parseInput(tool, input, local, tasks) {
+  const schema = schemaFor(tool, local, tasks)
   const { data, error } = schema.safeParse(input)
   if (!error) return data
   check(error.issues[0].code !== 'unrecognized_keys', 'invalid_input',
@@ -202,17 +217,21 @@ export function parseInput(tool, input, local) {
   throw error
 }
 
-export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
-  const args = parseInput(tool, input, local)
+export function prepare(provider, tool, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
   if (tool.write || tool.saves || tool.reviewed) {
     check(provider.writable, 'read_only', setupFirst)
   }
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
-  const result = await tool.call(context, args)
-  return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
-    .filter(([, value]) => value !== undefined && value !== null))
+  return { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
+}
+
+export const tidy = (provider, result) => Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
+  .filter(([, value]) => value !== undefined && value !== null))
+
+export async function invoke(provider, tool, input, options = {}) {
+  const args = parseInput(tool, input, options.local)
+  return tidy(provider, await tool.call(prepare(provider, tool, options), args))
 }
 
 const hints = {
