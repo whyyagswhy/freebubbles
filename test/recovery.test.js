@@ -742,6 +742,33 @@ test('an update from iCloud brings only what is new, also when it comes in piece
   assert.deepEqual(ids(), [], 'the date limit holds also when nothing was newer')
 })
 
+test('extra tries never make a catch-up read all old messages again, and the usual ones still do after six', { timeout: 40000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_LOG = join(home, 'requests')
+  const asked = () => lines(process.env.FAKE_LOG).filter(line => line.startsWith('history-messages')).at(-1)
+  const all = [inCloud('old', 90)]
+  cloud(home, [ann, bo], all)
+  const provider = open(t)
+  await provider.connect()
+  await provider.syncHistory()
+  const fail = async (times, extra) => {
+    cloud(home, [ann, bo])
+    for (let i = 0; i < times; i++) await assert.rejects(provider.syncHistory({ changes: true, extra }), { code: 'history_failed' })
+    cloud(home, [ann, bo], all)
+  }
+  await fail(5, false)
+  await fail(8, true)
+  await provider.syncHistory({ changes: true })
+  assert.equal(asked(), 'history-messages 1')
+  await fail(6, false)
+  await fail(8, true)
+  await provider.syncHistory({ changes: true, extra: true })
+  assert.equal(asked(), 'history-messages 1')
+  await fail(6, false)
+  await provider.syncHistory({ changes: true })
+  assert.equal(asked(), 'history-messages ')
+})
+
 test('after a reconnect the receiver gets the messages that never arrived live', { timeout: 40000 }, async t => {
   const home = box(t)
   cloud(home, [ann, bo], [inCloud('old', 90)])

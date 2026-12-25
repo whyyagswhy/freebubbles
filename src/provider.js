@@ -1067,9 +1067,9 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  async syncHistory({ since, attachments = false, changes = false } = {}) {
+  async syncHistory({ since, attachments = false, changes = false, extra = false } = {}) {
     if (changes && !importFinished(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
-    const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
+    const workerData = { path: this.db.location(), since, changes, extra, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })
