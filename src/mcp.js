@@ -13,7 +13,7 @@ export const readScope = 'messages:read'
 export const writeScope = 'messages:write'
 
 const instructions = local => `Read and send the owner's iMessages.
-chat and to take a chat ID, phone, email or name. An ambiguous name returns candidates: ask which one, never guess.
+The fields chat and to take a chat ID, phone, email or name. An ambiguous name returns candidates: ask which one, never guess.
 To catch up: list_chats with unread, one call for the unread messages of all chats.
 To answer someone: read_chat, then send_message. For new messages: wait_for_messages, passing each cursor back as after.
 needs_approval means the owner must approve it. unconfirmed means it may have been sent: check read_chat, never just resend.

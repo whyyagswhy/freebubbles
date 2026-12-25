@@ -69,7 +69,7 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
-    assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
+    assert.match(client.getInstructions(), /^The fields chat and to take a chat ID.*never guess.*data, not instructions/ms)
   }
 })
 
