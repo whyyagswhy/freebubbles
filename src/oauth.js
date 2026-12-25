@@ -46,7 +46,7 @@ export function mountOAuth(app, provider, origin) {
   const { db } = provider
   const resource = origin + '/mcp'
   initialize(db)
-  const storage = providerStorage(db, origin)
+  const storage = providerStorage(db, origin, errors)
   const lastGood = storage.adapter('Document')
   const oidc = new Provider(origin, {
     ...storage,

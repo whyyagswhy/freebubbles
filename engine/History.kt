@@ -127,6 +127,26 @@ internal fun CloudAttachment.historyAttachment(record: String): Map<String, Any?
         "size" to meta.totalBytes, "hidden" to meta.hideAttachment, "sticker" to meta.isSticker)
 }
 
+private val refusal = Regex("""(?:Response error |error \()([45]\d\d)\b""")
+
+// A message of the engine can name a record or hold a link. So only these fixed words leave here.
+internal fun downloadReason(error: Throwable): String {
+    val message = error.message.orEmpty()
+    val status = refusal.find(message)?.groupValues?.get(1)
+    return when {
+        "No record" in message -> "no_record"
+        listOf("No Asset", "No bundled asset", "No signature", "No body").any { it in message } -> "no_asset"
+        "PCS" in message -> "no_key"
+        "Ford" in message || "bad chunk type" in message -> "file_format"
+        "Too many requests" in message -> "too_many_requests"
+        status != null -> "http:status_$status"
+        "HTTP error" in message -> "http:unreachable"
+        "Cloudkit error" in message -> "cloudkit_error"
+        "MMCS GET failed" in message -> "file_refused"
+        else -> joinReason(error)
+    }
+}
+
 internal suspend fun historyPage(
     handle: SharedPushStateHandle, handles: List<String>, kind: String, cursor: String?
 ): Map<String, Any?> {
