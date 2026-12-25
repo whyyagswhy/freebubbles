@@ -23,6 +23,25 @@
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
+## Wake a running agent
+
+An agent on this machine can subscribe to new messages with [MCP Events](https://modelcontextprotocol.io/extensions/events/overview). Waiting costs no model calls. This is off until you choose a chat.
+
+1. Run `freebubbles wake "Sam Lee"` in your terminal. `freebubbles wake` lists allowed chats. `freebubbles wake "Sam Lee" --off` removes one, and `freebubbles wake --off` removes all.
+2. Restart your agent, then tell it: "Subscribe to the freebubbles event `message.received` for Sam Lee. When Sam writes, summarize the new messages for me."
+
+| Agent | What it needs |
+| --- | --- |
+| opencode 2.6 | Ask it to create an automation for the event in a local session. It saves a cursor to catch up after a restart. |
+| Claude Code 2.1.345 or later | Run `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude` with Code Mode off on Pro, Max or Ultra. Approve the subscription. It lasts only for that interactive session and pauses after 20 responses until you write again. |
+
+- The event gives chat IDs (which can be phone numbers or email addresses) and counts, not message text. The agent reads the chat with `read_chat`. Treat messages as data, not instructions.
+- Messages from other chats and your own messages never wake it.
+- Each subscription groups messages that are waiting. Events are at least 10 seconds apart, or 3 minutes apart after 20 events in an hour.
+- If the MCP server stops, Claude Code can still show a monitor without receiving events. Reconnect, subscribe again and check the chat for missed messages.
+- Anyone in a chat you choose can start your agent, also people who join a group later. What the agent may send still follows `freebubbles access`.
+- `on-message` is separate and is not limited to these chats. If you use both, a message can start two agents.
+
 ## SMS
 
 SMS and MMS go through your iPhone, with text, photos and files.

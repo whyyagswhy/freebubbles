@@ -158,6 +158,17 @@ async function main() {
     await requireOwner()
     return print(setOnMessage(db, rest))
   }
+  if (command === 'wake') {
+    expect(rest.length ? 1 : 0, ['off'])
+    check(engine, 'unsupported_action', 'Run freebubbles setup first.')
+    const { allowWake, showWake, stopWake, wakeChats } = await import('./wake.js')
+    const [who] = rest
+    if (who === undefined) return print(v.off ? stopWake(db) : showWake(db))
+    if (!v.off) await requireOwner()
+    const { People } = await import('./people.js')
+    const chat = v.off && wakeChats(db).includes(who) ? who : new People(db, provider.handles).findChat(who, true).id
+    return print(v.off ? stopWake(db, chat) : allowWake(db, chat))
+  }
   if (command === 'history') {
     expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])
     check(['unlock', 'import'].includes(rest[0]), 'usage', 'Use freebubbles history import, or freebubbles read CHAT for one chat.')

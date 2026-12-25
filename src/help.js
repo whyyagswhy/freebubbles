@@ -19,6 +19,7 @@ Owner, in a terminal:
   access read|ask|send               What agents on this machine may do
   remote on|status|off               Claude, ChatGPT and other machines. See help remote
   on-message -- COMMAND              Run a command when a message arrives
+  wake CHAT                          Let new messages of a chat wake a connected agent
 
 connect [CLIENT], update, demo. More: freebubbles help COMMAND, help archive`
 
@@ -44,6 +45,10 @@ freebubbles demo                  Show that chat`,
                        After a restart it can get the same messages again
 on-message             Show the command and its last error
 on-message --off       Remove it`,
+  wake: `wake CHAT              Owner only. New messages in this chat may wake an agent that follows them with MCP Events
+                       Start the agent again after the first chat
+wake                   Show the chats
+wake [CHAT] --off      Stop it for one chat, or for all`,
   update: `update [--auto | --no-auto]     Update now, or turn the daily update on or off`,
   setup: `setup                  Owner, in a terminal. Signs in, starts the background service and adds your agent
 Run it again at any time. It continues or repairs.
