@@ -202,14 +202,14 @@ export function parseInput(tool, input, local) {
   throw error
 }
 
-export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
+export async function invoke(provider, tool, input, { mcp = false, local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
   const args = parseInput(tool, input, local)
   if (tool.write || tool.saves || tool.reviewed) {
     check(provider.writable, 'read_only', setupFirst)
   }
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
+  const context = { provider, mcp, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))
