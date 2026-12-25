@@ -110,6 +110,7 @@ export function formatOutput(command, result) {
       ...candidates.map(c => `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`),
       ...(request_id ? [`request_id: ${clean(request_id)}`] : []), ...formatLeft(result)].join('\n')
   }
+  if (result.importing) return `${formatOutput(command, { ...result, importing: undefined })}\n${clean(result.importing)}`
   switch (command) {
     case 'setup':
       return formatSetup(result).join('\n')

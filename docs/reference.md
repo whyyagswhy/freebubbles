@@ -10,6 +10,7 @@
 - `freebubbles setup --contacts --no-history` imports only contacts.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
+- While old messages import, `chats`, `read`, `search` and `message` show what has arrived so far, and `importing` in the result says that some are missing. Names of files, and messages whose chat iCloud does not name, come at the end. You can answer or react to an old message when the import is done.
 
 | Error | Fix |
 | --- | --- |
