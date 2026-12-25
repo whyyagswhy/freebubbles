@@ -1013,9 +1013,9 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  // Asks again for a page that failed, because two failed attempts in a row make the import drop every page it has.
+  // Asks again for a page that failed, because the next attempt comes a minute or more later.
   // A send cannot start during a request, so the pause lasts at least as long as the request did.
-  async historyPage(method, params, patience) {
+  async historyPage(method, { proof, ...params }, patience) {
     const { engine } = this
     const start = performance.now()
     let failed
@@ -1026,7 +1026,7 @@ export class OpenBubbles extends Reviewed {
       } catch (error) {
         const now = performance.now()
         failed ??= now
-        if (error.code !== 'history_failed' || !params.token || now - start >= patience) throw Object.assign(error, { waited: now - failed })
+        if (error.code !== 'history_failed' || !(params.token || proof) || now - start >= patience) throw Object.assign(error, { waited: now - failed })
         await changeOrTimeout(engine.closed.promise, Math.max(pause, now - asked))
       }
     }
@@ -1038,11 +1038,15 @@ export class OpenBubbles extends Reviewed {
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })
-    let lost = false
+    let lost = false, advanced = false
     try {
       for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
         if (request.published !== undefined) {
           if (request.published) this.engine.notifyChange()
+          continue
+        }
+        if (request.advanced) {
+          advanced = true
           continue
         }
         if (!request.method) return request
@@ -1063,7 +1067,7 @@ export class OpenBubbles extends Reviewed {
         worker.postMessage(result)
       }
     } catch (error) {
-      if (error instanceof Problem) throw error
+      if (error instanceof Problem) throw Object.assign(error, { advanced })
     } finally {
       await worker.terminate()
       lock.close()
