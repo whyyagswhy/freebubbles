@@ -68,6 +68,7 @@ export async function followHistory(provider) {
     let synced = false
     try {
       if (['wanted', 'imported'].includes(choice)) {
+        outage.begin(engine.child)
         await provider.syncHistory({ changes: choice === 'imported', extra: outage.due !== undefined })
         synced = true
         if (choice === 'wanted') saveHistory('imported')
@@ -77,7 +78,15 @@ export async function followHistory(provider) {
     }
     if (synced) {
       outage.over()
-      await Promise.race([wait(pause), engine.closed.promise])
+      const usual = performance.now() + pause
+      const stop = new AbortController()
+      const again = await Promise.race([wait(pause), engine.closed.promise.then(() => false), outage.reconnected(engine.child, stop.signal)])
+      stop.abort()
+      if (again) {
+        retry = 30000 // Doubles to the usual minute when the next usual try is due.
+        outage.due = usual
+        continue
+      }
     } else if (choice !== 'imported') await wait(retry)
     else if (await outage.extraWithin(retry)) {
       pause = 60000
