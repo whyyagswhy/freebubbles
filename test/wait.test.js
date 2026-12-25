@@ -24,7 +24,7 @@ async function pair(t) {
   await owner.engine.share(owner.handles)
   const reader = live(t)
   await reader.connect()
-  const receive = (id, { sender = peer, chat = peer, ...data } = {}) => owner.engine.child.stdout.push(Buffer.from(JSON.stringify({
+  const receive = (id, { sender = peer, chat = peer, ...data } = {}) => owner.engine.child.stdio[3].push(Buffer.from(JSON.stringify({
     event: 'message', id, sender, members: [chat], time: new Date().toISOString(), service: 'imessage', parts: [{ type: 'text', idx: 0, text: id }], ...data
   }) + '\n'))
   return { home, owner, reader, receive }

@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Engine } from '../src/engine.js'
 import { openProvider } from '../src/provider.js'
 import { cli, liveFixture, stored } from './support.js'
@@ -117,6 +118,21 @@ test('one file that fails or kills the engine does not keep the other files from
   const again = await provider.syncHistory({ attachments: true })
   assert.equal(again.downloaded_attachments, 1)
   assert.deepEqual(asked('history-download').map(({ files }) => Object.keys(files)[0]), ['record-1', 'record-2', 'record-1'])
+})
+
+test('an import in another process goes on after the receiver has replaced its engine', { timeout: 40000 }, async t => {
+  setUp(t)
+  process.env.FAKE_FULL = '1'
+  process.env.FAKE_DEADLY = 'record-1'
+  const receiver = open(t)
+  t.after(() => { receiver.ended = true; receiver.lock?.close() })
+  receiver.stayOnline({ owner: true })
+  while (!receiver.engine.server?.listening) await sleep(25)
+  const provider = open(t)
+  await provider.connect()
+  const imported = await provider.syncHistory({ attachments: true })
+  assert.deepEqual([imported.downloaded_attachments, imported.failed_attachments], [1, 1])
+  assert.equal(provider.engine.child, undefined)
 })
 
 test('an import stops when the engine dies on one file after the other', { timeout: 40000 }, async t => {

@@ -101,8 +101,8 @@ jobs:
           jars=("$engine"/OpenBubbles/lib/app/*.jar)
           cp=$(IFS=:; printf '%s' "${jars[*]}")
           "$engine"/kotlinc-*/bin/kotlinc -jvm-target 21 -classpath "$engine/daemon.jar:$cp" \
-            -Xfriend-paths="$engine/daemon.jar" -d "$RUNNER_TEMP/adapters.jar" test/HistoryTest.kt test/IntakeTest.kt
-          for suite in HistoryTestKt IntakeTestKt; do
+            -Xfriend-paths="$engine/daemon.jar" -d "$RUNNER_TEMP/adapters.jar" test/ChannelTest.kt test/HistoryTest.kt test/IntakeTest.kt
+          for suite in ChannelTestKt HistoryTestKt IntakeTestKt; do
             java -Djna.library.path="$engine/OpenBubbles/lib/app/resources" \
               -cp "$RUNNER_TEMP/adapters.jar:$engine/daemon.jar:$cp" "$suite"
           done

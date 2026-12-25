@@ -85,11 +85,13 @@ async function stage(db, method, schema, save) {
 }
 
 async function download(db, directory) {
-  const pending = db.prepare(`SELECT message, part, json_extract(source,'$.cloud') record FROM attachments
-    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY rowid`).all()
+  const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
+    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
   const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
   let downloaded = 0
-  for (const { message, part, record } of pending) {
+  for (const { message, part, state, record } of pending) {
+    // Before the attempt, so that a file that ends the import comes last in the next one.
+    if (state !== 'failed') await retryBusy(db, () => mark.run('failed', null, message, part), { worker: true })
     const path = join(directory, createHash('sha256').update(record).digest('hex'))
     const result = await request('history-download', { files: { [record]: path } })
     let saved = false
@@ -99,8 +101,9 @@ async function download(db, directory) {
     } catch {
       saved = false
     }
-    await retryBusy(db, () => mark.run(saved ? 'downloaded' : 'failed', saved ? path : null, message, part), { worker: true })
-    if (saved) downloaded++
+    if (!saved) continue
+    await retryBusy(db, () => mark.run('downloaded', path, message, part), { worker: true })
+    downloaded++
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
 }
