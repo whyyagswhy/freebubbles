@@ -1025,9 +1025,8 @@ export class OpenBubbles extends Reviewed {
         return await engine.call(method, params)
       } catch (error) {
         const now = performance.now()
-        if (error.code !== 'history_failed' || !params.token) throw error
         failed ??= now
-        if (now - start >= patience) throw Object.assign(error, { waited: now - failed })
+        if (error.code !== 'history_failed' || !params.token || now - start >= patience) throw Object.assign(error, { waited: now - failed })
         await changeOrTimeout(engine.closed.promise, Math.max(pause, now - asked))
       }
     }

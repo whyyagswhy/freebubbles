@@ -739,7 +739,7 @@ test('while a page waits to be asked for again, a send goes out and a stop is qu
   await until(() => asked.length === 4)
   const start = performance.now()
   await provider.end()
-  assert.ok(await ended instanceof Problem)
+  assert.ok((await ended).waited > 6000, 'the next attempt counts from the first failure, also when the engine closes')
   assert.ok(performance.now() - start < 5000, 'the next request was 8 seconds away')
   assert.equal(asked.length, 4)
   assert.equal(lockHeld('import.lock'), false)
