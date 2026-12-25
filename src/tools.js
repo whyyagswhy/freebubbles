@@ -199,6 +199,22 @@ export const tools = [
     call({ provider, people, local }, input) {
       const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
       return local ? { ...status, to } : status
+    },
+    later: {
+      every: 500,
+      start({ provider }, { request_id }) {
+        const { state, expires } = provider.proposal(request_id)
+        const demo = provider.mode === 'demo' ? '--mode demo ' : ''
+        return { input: { request_id }, seconds: state === 'pending' ? Math.ceil((expires - Date.now()) / 1000) + 120 : 0,
+          note: `Waiting for the owner, who must run freebubbles ${demo}approve in a terminal` }
+      },
+      look({ provider, people, local }, input, over) {
+        const item = provider.proposal(input.request_id)
+        const open = ['pending', 'sending'].includes(item.state) || item.result?.sms === 'pending'
+        if (open && !over) return { input }
+        const { to, ...status } = requestView(item, people, provider.mode)
+        return { result: local ? { ...status, to } : status }
+      }
     }
   }
 ].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema) }))

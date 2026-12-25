@@ -71,7 +71,7 @@ async function follow(session, id, owner, options) {
       if (JSON.stringify(input) !== row.input) await change(provider.db, id, { input: JSON.stringify(input) })
       return row
     }
-    await changeOrTimeout(news, Math.max(0, Math.min(left, row.ends - Date.now(), news ? 5000 : 1000)), options.signal)
+    await changeOrTimeout(news, Math.max(0, Math.min(left, row.ends - Date.now(), later.every ?? (news ? 5000 : 1000))), options.signal)
   }
 }
 
