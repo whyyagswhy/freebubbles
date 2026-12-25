@@ -318,8 +318,7 @@ export class Engine {
     // A process that the engine started can keep the channel open after the engine is gone.
     child.on('exit', async () => {
       await sleep(1000, undefined, { ref: false })
-      await Promise.race([this.received, sleep(5000, undefined, { ref: false })])
-      this.close()
+      await this.finish()
       input.destroy()
     })
     this.attach(input, child.stdin, receive)
@@ -327,7 +326,7 @@ export class Engine {
 
   async attach(input, output, receive) {
     this.output = output
-    output.on('error', () => this.close())
+    output.on('error', () => this.finish())
     input.on('error', () => this.close())
     try {
       for await (const line of linesOf(input)) {
@@ -364,6 +363,15 @@ export class Engine {
       }
     } catch {
       return this.close()
+    }
+    this.finish()
+  }
+
+  // What the engine said before it ended still counts. So its last messages are stored and its last answers passed on first.
+  async finish() {
+    if (this.child) {
+      if (this.messages.busy) await Promise.race([this.received, sleep(5000, undefined, { ref: false })])
+      await yieldTurn()
     }
     this.close()
   }
