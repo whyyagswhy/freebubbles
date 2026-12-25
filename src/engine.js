@@ -190,7 +190,6 @@ function openBacklog() {
 const batchSize = 32
 
 class MessageQueue {
-  draining = false
   overflow = false
   memory = []
   accepted = 0
@@ -224,12 +223,13 @@ class MessageQueue {
     })
   }
 
-  // The first event is stored at once. What arrived meanwhile is stored together, or one by one if that fails.
+  // The first event is stored at once. The others of that turn are stored together, or one by one if that fails.
   async drain(receive, engine) {
-    this.draining = true
+    if (this.turn) await this.turn
     while (this.busy && !engine.failure) {
       const events = this.take()
-      const stored = events.length > 1 && await engine.receiveBatch?.(events)
+      let stored = false
+      if (events.length > 1) try { stored = await engine.receiveBatch?.(events) } catch {}
       for (const event of events) {
         try {
           if (!stored) await receive(event)
@@ -240,9 +240,9 @@ class MessageQueue {
         this.checkpoints.get(seq)?.resolve()
         this.checkpoints.delete(seq)
       }
-      await yieldTurn()
+      if (this.busy) await yieldTurn()
     }
-    this.draining = false
+    this.turn = yieldTurn().then(() => { this.turn = undefined })
     this.spill?.db.close()
     this.spill = undefined
     this.memory.length = 0
@@ -363,12 +363,13 @@ export class Engine {
           if (push || !frame.ack) continue
         }
         if (typeof frame.event === 'string') {
+          const busy = this.messages.busy
           try {
             this.messages.push(frame, line)
           } catch {
             this.messages.overflow = true
           }
-          if (!this.messages.draining) this.messages.drain(receive, this)
+          if (!busy) this.messages.drain(receive, this)
           continue
         }
         if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
@@ -380,6 +381,11 @@ export class Engine {
       }
     } catch {
       return this.close()
+    }
+    // The engine is gone. What it sent is still stored, unless the store is busy.
+    for (let before; this.messages.busy && this.messages.completed !== before;) {
+      before = this.messages.completed
+      await yieldTurn()
     }
     this.close()
   }

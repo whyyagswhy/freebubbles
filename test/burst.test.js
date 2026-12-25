@@ -23,8 +23,11 @@ const messages = count => Array.from({ length: count }, (_, i) => message(`m${i}
 const ids = rows => rows.map(({ id }) => id)
 const stored = db => ids(db.prepare('SELECT id FROM messages ORDER BY seq').all())
 
-async function until(ready) {
-  while (!await ready()) await sleep(10)
+async function until(ready, start = performance.now()) {
+  while (!await ready()) {
+    assert.ok(performance.now() - start < 30000, 'waited too long')
+    await sleep(10)
+  }
 }
 
 // A provider whose engine is only a pair of streams. Without `batch` it stores one by one.
@@ -37,7 +40,8 @@ function receiver(t, { batch = true, onAck = () => {} } = {}) {
   const acks = []
   const input = new PassThrough({ highWaterMark: 1 << 24 })
   const output = new Writable({ write(line, _, done) {
-    const { event } = JSON.parse(line)
+    const { method, event } = JSON.parse(line)
+    if (method !== 'ack') return done()
     onAck(event, provider)
     acks.push(event)
     done()
@@ -50,7 +54,7 @@ function receiver(t, { batch = true, onAck = () => {} } = {}) {
     await yieldTurn()
     await engine.received
   }
-  return { home, provider, engine, db, acks, push, settled }
+  return { home, provider, engine, db, input, acks, push, settled }
 }
 
 function countCommits(t, db) {
@@ -148,6 +152,38 @@ test('a burst waits for another writer without holding up the engine', { timeout
   assert.deepEqual(stored(db), ids(events))
 })
 
+// The frames of one send, as the engine writes them. The confirmation has an ack, the copy of the message has none.
+const sent = (id, uuid) => [{ event: 'send_confirm', uuid, ok: true, ack: `ack ${uuid}` }, message(uuid, 0, { sender: 'me', ack: undefined }), { id, result: { message: uuid } }]
+
+test('a send is answered after the messages before it are stored, and what came before the end of the engine is kept', async t => {
+  const { engine, db, input, acks, push } = receiver(t)
+  const events = messages(80)
+  const send = engine.call('push', { uuid: 'mine' }).then(() => stored(db))
+  push([...events, ...sent(1, 'mine')])
+  input.end()
+  assert.deepEqual(await send, [...ids(events), 'mine'])
+  await engine.closed.promise
+  assert.deepEqual(acks, [...events.map(({ ack }) => ack), 'ack mine'])
+})
+
+test('a send whose message did not fit in the queue is not confirmed to the engine', async t => {
+  const { home, engine, db, acks, push } = receiver(t)
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'))
+  t.after(() => lock.close())
+  lock.exec('BEGIN IMMEDIATE')
+  const send = engine.call('push', { uuid: 'mine' })
+  const events = messages(80)
+  push(events)
+  await yieldTurn()
+  engine.messages.overflow = true
+  push(sent(1, 'mine'))
+  await yieldTurn()
+  lock.exec('COMMIT')
+  await assert.rejects(send, { code: 'engine_closed' })
+  assert.deepEqual(stored(db), ids(events))
+  assert.ok(!acks.includes('ack mine'))
+})
+
 function random(seed) {
   return () => {
     seed = seed * 48271 % 2147483647
@@ -203,23 +239,24 @@ function prepare({ db }) {
 }
 
 test('a burst in any order gives the same store as one event at a time', { timeout: 60000 }, async t => {
-  for (let seed = 1; seed <= 25; seed++) {
-    const bad = seed % 5 === 0
-    const events = anyOrder(random(seed), bad)
+  let together = 0
+  for (let seed = 1; seed <= 40; seed++) {
+    const events = anyOrder(random(seed), seed % 5 === 0)
     const results = []
     for (const batch of [false, true]) {
       const { provider, engine, db, acks, push, settled } = receiver(t, { batch })
       prepare(provider)
-      const commits = countCommits(t, db)
+      const { mock } = t.mock.method(provider, 'receiveBatch')
       push(events)
       await settled()
-      if (batch && !bad) assert.equal(commits(), 1 + Math.ceil((events.length - 1) / 32))
+      for (const { result } of mock.calls) if (await result.catch(() => false)) together++
       results.push({ acks, skipped: engine.skipped, ...contents(db) })
       engine.close()
       db.close()
     }
     assert.deepEqual(results[1], results[0], `seed ${seed}`)
   }
+  assert.ok(together > 30, `${together} batches`)
 })
 
 test('a burst reaches those who wait and the on-message command once and in order', { timeout: 30000 }, async t => {
@@ -260,11 +297,13 @@ test('a receiver that is killed at any point, also between commit and acknowledg
   const home = liveFixture(t)
   const journal = join(home, 'journal.json')
   const events = messages(200).map(({ ack, ...event }) => event)
+  // A receipt for a message that is not there yet has no effect, also if a crash brings both again.
+  const frames = events.flatMap((event, i) => i % 80 !== 3 ? [event] : [{ ...event, event: 'message_read_on_device' }, event])
   process.env.FAKE_EVENTS = join(home, 'events.json')
   writeFileSync(process.env.FAKE_EVENTS, '[]')
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
   process.env.FAKE_JOURNAL = journal
-  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify(events))
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify(frames))
   const killer = join(home, 'killer.mjs')
   writeFileSync(killer, `import { Engine } from '${new URL('../src/engine.js', import.meta.url)}'
 const { ack } = Engine.prototype
@@ -291,7 +330,7 @@ Engine.prototype.ack = function (token) {
     await until(() => !running())
     const { acked, delivered, pending } = JSON.parse(readFileSync(journal, 'utf8'))
     const store = new Set(stored(db))
-    const known = events.map((event, i) => [event.id, delivered[`script-${i}`]])
+    const known = frames.map((frame, i) => [frame.id, delivered[`script-${i}`], frame.event]).filter(([, , kind]) => kind === 'message')
     assert.deepEqual(known.filter(([id, ack]) => acked.includes(ack) && !store.has(id)), [], 'acknowledged, but not stored')
     ahead = Math.max(ahead, known.filter(([id, ack]) => !acked.includes(ack) && store.has(id)).length)
     if (round >= 10) {
@@ -301,4 +340,5 @@ Engine.prototype.ack = function (token) {
   }
   assert.ok(ahead > 1 && ahead <= 32, `${ahead} stored, but not acknowledged`)
   assert.deepEqual(stored(db).filter(id => id !== 'first'), ids(events))
+  assert.equal(db.prepare('SELECT count(*) n FROM messages WHERE read IS NOT NULL').get().n, 0)
 })

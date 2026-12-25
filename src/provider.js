@@ -884,15 +884,13 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  // One commit for all, then the acknowledgements. If anything fails, nothing is stored and the caller uses receive() for each.
+  // One commit for all, then the acknowledgements. If this returns false or fails, the caller uses receive() for each event.
+  // A receipt that comes before its message changes nothing. After a crash both can come again, and then it would.
   async receiveBatch(events, engine) {
+    const receipts = new Set(events.filter(({ event }) => intake[event]?.length === 1).map(({ id }) => id))
+    if (events.some(({ event, id }) => receipts.has(id) && intake[event]?.length !== 1)) return false
     const joined = (db, change) => change()
-    let changes
-    try {
-      changes = await this.write(() => transaction(this.db, () => events.map(event => this.record(event, joined))), engine)
-    } catch {
-      return false
-    }
+    const changes = await this.write(() => transaction(this.db, () => events.map(event => this.record(event, joined))), engine)
     engine.blocked = false
     if (changes.some(Boolean)) engine.notifyChange()
     for (const { ack } of events) if (ack) engine.ack(ack)
