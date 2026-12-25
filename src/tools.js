@@ -9,7 +9,7 @@ import { chatView, contactView, messageDetail, messageView, requestView } from '
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
-const chat = id.describe('Chat ID, or the phone, email or name of the person or group')
+const chat = id.describe('Name, phone, email or chat ID')
 const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
@@ -54,7 +54,7 @@ export const tools = [
     }
   },
   {
-    command: 'chats', args: ['query'], name: 'list_chats',
+    command: 'chats', args: ['query'], name: 'list_chats', upfront: true,
     title: 'List chats',
     description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent or unread conversations, or to find a group. To look up one person's phone or email, use find_contact.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
@@ -67,7 +67,7 @@ export const tools = [
     }
   },
   {
-    command: 'read', args: ['chat'], name: 'read_chat',
+    command: 'read', args: ['chat'], name: 'read_chat', upfront: true,
     title: 'Read a chat',
     description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
     schema: { chat, since, before, limit },
@@ -81,7 +81,7 @@ export const tools = [
     }
   },
   {
-    command: 'search', args: ['query'], name: 'search_messages',
+    command: 'search', args: ['query'], name: 'search_messages', upfront: true,
     title: 'Search messages',
     description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
     schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
@@ -125,7 +125,7 @@ export const tools = [
     }
   },
   {
-    command: 'send', args: ['to', 'text'], name: 'send_message', write: true, engine: true,
+    command: 'send', args: ['to', 'text'], name: 'send_message', upfront: true, write: true, engine: true,
     title: 'Send a message',
     hints: { destructiveHint: true },
     description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,

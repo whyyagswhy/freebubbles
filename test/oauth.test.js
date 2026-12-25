@@ -147,6 +147,7 @@ test('the owner picks read, ask or send for each connection', { timeout: 30000 }
     const { access_token, scope } = await signIn(box, claude, access)
     const { client, call } = await connect(t, box.resource, access_token)
     const { tools } = await client.listTools()
+    assert.ok(tools.every(tool => tool._meta.securitySchemes))
     const { state, error } = (await call('send_message', draft)).result
     return { scope, status: (await call('get_status')).result.access, sees: tools.some(tool => tool.name === 'send_message'), result: state ?? error.code }
   }
