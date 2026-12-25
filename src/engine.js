@@ -70,6 +70,9 @@ const smsSteps = {
 }
 export const smsFields = state => ({ sms: state, sms_next: smsSteps[state] })
 
+// The native part of the engine prints to descriptor 1, also what may be keys. So our frames have a descriptor of their own.
+const channel = 3
+
 const config = () => join(dataPath('openbubbles'), 'session.json')
 const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.freebubbles', 'engine')
 const currentJar = path => existsSync(path) && readFileSync(path).equals(readFileSync(new URL('../engine/daemon.jar', import.meta.url)))
@@ -307,11 +310,19 @@ export class Engine {
       '-Xms8m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1',
       '-XX:PerfDataSamplingInterval=5000', '-XX:+UnlockDiagnosticVMOptions', '-XX:AsyncDeflationInterval=5000',
       '-Xlog:cds=off', '-Dstdout.encoding=UTF-8',
-      `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock
-    ], { stdio: ['pipe', 'pipe', 'ignore'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
+      `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock, String(channel)
+    ], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
     child.on('error', () => this.close(problem('engine_missing')))
-    this.attach(child.stdout, child.stdin, receive)
+    const input = child.stdio[channel]
+    // A process that the engine started can keep the channel open after the engine is gone.
+    child.on('exit', async () => {
+      await sleep(1000, undefined, { ref: false })
+      await Promise.race([this.received, sleep(5000, undefined, { ref: false })])
+      this.close()
+      input.destroy()
+    })
+    this.attach(input, child.stdin, receive)
   }
 
   async attach(input, output, receive) {

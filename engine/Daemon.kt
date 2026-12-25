@@ -18,14 +18,11 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
-private val protocol = System.out
+private lateinit var channel: Channel
 
 private fun emit(vararg fields: Pair<String, Any?>) = emit(mapOf(*fields))
 
-private fun emit(fields: Map<String, Any?>) {
-    protocol.println(JSONObject(fields).toString(0))
-    protocol.flush()
-}
+private fun emit(fields: Map<String, Any?>) = channel.send(JSONObject(fields).toString(0))
 
 internal fun ConversationData.isGroupChat(): Boolean =
     participants.distinct().size > 2 || !cvName.isNullOrBlank()
@@ -500,8 +497,8 @@ private suspend fun serve(state: String) {
                     try {
                         downloadCloudAttachments(s.handle, targets)
                         emit("id" to id, "result" to mapOf("downloaded" to targets.values.count { File(it).isFile }))
-                    } catch (_: Throwable) {
-                        emit("id" to id, "error" to "download_failed")
+                    } catch (e: Throwable) {
+                        emit("id" to id, "error" to "download_failed", "reason" to downloadReason(e))
                     }
                 }
                 "keychain-status" -> {
@@ -561,6 +558,7 @@ private suspend fun serve(state: String) {
 }
 
 fun main(args: Array<String>) {
+    channel = Channel(args.getOrNull(2)?.toInt())
     System.setOut(System.err)
     try {
         val (state, lockPath) = args

@@ -95,7 +95,7 @@ test('a confirmation nobody waits for is acknowledged, so the engine can forget 
   box(t)
   const provider = open(t)
   await provider.connect()
-  provider.engine.child.stdout.push(Buffer.from('{"event":"send_confirm","uuid":"unknown","ok":true,"ack":"old"}\n'))
+  provider.engine.child.stdio[3].push(Buffer.from('{"event":"send_confirm","uuid":"unknown","ok":true,"ack":"old"}\n'))
   await until(() => requests().some(({ method, event }) => method === 'ack' && event === 'old'))
   assert.equal(provider.engine.skipped, 0)
 })
@@ -143,7 +143,7 @@ test('a full disk delays a message instead of losing it', { timeout: 30000 }, as
   const { page_count } = owner.db.prepare('PRAGMA page_count').get()
   owner.db.exec(`PRAGMA max_page_count=${page_count}`)
   const big = { ...frame('big'), parts: [{ type: 'text', idx: 0, text: 'x'.repeat(400000) }], ack: 'big-ack' }
-  owner.engine.child.stdout.push(Buffer.from(JSON.stringify(big) + '\n'))
+  owner.engine.child.stdio[3].push(Buffer.from(JSON.stringify(big) + '\n'))
   await until(() => owner.engine.problem)
   assert.match(owner.status().problem, /cannot be saved/)
   assert.ok(!requests().some(({ event }) => event === 'big-ack'))
@@ -219,7 +219,7 @@ test('a message that an import brought first still reaches whoever waits for it'
   provider.db.exec("UPDATE messages SET read='2026-01-01T00:00:00Z' WHERE id='both'")
   const after = provider.latest()
   const parts = [{ type: 'text', idx: 0, text: 'findable' }, { type: 'attachment', idx: 1, name: 'a.jpg', mime: 'image/jpeg', uti: 'public.jpeg', size: 3, source: { inline: 'eHh4' } }]
-  const deliver = () => provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
+  const deliver = () => provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
   deliver()
   const page = await provider.waitForMessages({ after, timeout: 5000 })
   assert.deepEqual(page.messages.map(({ id }) => id), ['both'])
@@ -245,7 +245,7 @@ test('a group SMS that was going out when the engine died waits for the iPhone',
   await provider.connect()
   provider.db.prepare("INSERT INTO proposals (id,action,expires,state,result) VALUES ('sms-group-1',?,?,'unknown',?)").run(JSON.stringify({
     kind: 'groupsend', service: 'sms', text: 'hi', destination: { members: ['tel:+15550100001', 'tel:+15550100002'] } }), Date.now(), '{"message":"SMS-1"}')
-  const emit = event => provider.engine.child.stdout.push(Buffer.from(JSON.stringify(event) + '\n'))
+  const emit = event => provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify(event) + '\n'))
   const state = () => provider.proposal('sms-group-1')
   emit({ event: 'send_confirm', uuid: 'SMS-1', ok: true, ack: 'one' })
   await until(() => state().state === 'accepted')
@@ -388,7 +388,7 @@ test('an SMS waits for the iPhone without holding up other sends', { timeout: 30
   const sms = act(context, 'send', { to: '+15550100001', text: 'by sms', sms: true })
   await until(() => pushes().length === 1)
   assert.equal((await act(context, 'send', { to: friend, text: 'meanwhile' })).state, 'sent')
-  provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
+  provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
     members: ['tel:+15550100001'], target: pushes()[0].uuid, isGroup: false, time: new Date().toISOString() }) + '\n'))
   assert.equal((await sms).state, 'sent')
 })
@@ -637,6 +637,66 @@ test('dates that an earlier version stored in 1970 are repaired, and an import b
   assert.equal(new People(provider.db).last(friend), times().time)
   await provider.syncHistory()
   assert.equal(times().time, '2026-12-21T21:41:07.250Z')
+})
+
+test('a connect repairs what an older version writes after the update, without reading the whole store', { timeout: 20000 }, async t => {
+  box(t)
+  const before = open(t)
+  await before.connect()
+  const phone = { is_phone: false, using_number: 'tel:+15550100009', from_handle: '+15550100001' }
+  const row = (id, data) => ({ id, chat: friend, sender: friend, time: '2026-12-20T10:00:00Z', text: id, content: {}, ...data })
+  append(before.db, { chats: [{ id: friend, title: friend, members: [friend] }], messages: [
+    row('date', { time: '1970-01-01T00:29:57.889Z' }), row('receipt'), row('text', { sender: 'me', service: 'sms', content: { sms: phone } }), row('right')] })
+  before.db.exec(`UPDATE messages SET read='1970-01-01T00:29:57.890Z' WHERE id='receipt';
+    INSERT INTO events (id,kind,chat,time) VALUES ('joined','change_participants','${friend}','1970-01-01T00:29:57.889Z')`)
+  before.engine.close()
+  await before.engine.exited()
+
+  const provider = open(t)
+  const { db } = provider
+  const statements = []
+  for (const name of ['exec', 'prepare']) {
+    const run = db[name].bind(db)
+    t.mock.method(db, name, sql => {
+      statements.push(sql)
+      return run(sql)
+    })
+  }
+  await provider.connect()
+  t.mock.restoreAll()
+  const rows = Object.fromEntries(db.prepare('SELECT id, sender, time, read FROM messages').all().map(({ id, ...data }) => [id, data]))
+  assert.equal(rows.date.time, '2026-12-21T21:36:40Z')
+  assert.equal(rows.receipt.read, '2026-12-21T21:53:20Z')
+  assert.equal(rows.text.sender, 'tel:+15550100001')
+  assert.deepEqual(rows.right, { sender: friend, time: '2026-12-20T10:00:00Z', read: null })
+  assert.equal(db.prepare("SELECT time FROM events WHERE id='joined'").get().time, '2026-12-21T21:36:40Z')
+  const plan = statements.filter(sql => /^\s*(SELECT|UPDATE|INSERT|DELETE)/.test(sql))
+    .flatMap(sql => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all()).map(step => step.detail).join('\n')
+  assert.match(plan, /messages/)
+  assert.doesNotMatch(plan, /SCAN (messages|events)(?! USING INDEX wrong_)/)
+})
+
+test('a message with damaged content is stored and does not stop the next connect', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  provider.db.prepare("INSERT INTO messages (id,sender,service,content) VALUES ('damaged','me','sms','{')").run()
+  provider.engine.child.kill('SIGKILL')
+  await provider.engine.exited()
+  await provider.reconnect()
+  assert.ok(has(provider, 'damaged'))
+})
+
+test('a disk without room for the repair indexes does not stop a connect or a repair', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  append(provider.db, { chats: [{ id: friend, title: friend, members: [friend] }], messages: [
+    { id: 'wrong', chat: friend, sender: friend, time: '1970-01-01T00:29:57.889Z', text: 'late', content: {} }] })
+  provider.db.exec('DROP INDEX IF EXISTS wrong_times; DROP INDEX IF EXISTS wrong_event_times; DROP INDEX IF EXISTS wrong_senders; VACUUM')
+  provider.db.exec(`PRAGMA max_page_count=${provider.db.prepare('PRAGMA page_count').get().page_count}`)
+  await provider.connect()
+  assert.equal(provider.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name GLOB 'wrong_*'").get().n, 0)
+  assert.equal(provider.db.prepare("SELECT time FROM messages WHERE id='wrong'").get().time, '2026-12-21T21:36:40Z')
 })
 
 test('an update from iCloud brings only what is new, also when it comes in pieces or fails first', { timeout: 40000 }, async t => {

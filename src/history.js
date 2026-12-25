@@ -84,23 +84,32 @@ async function stage(db, method, schema, save) {
   } while (token)
 }
 
+async function fetchFile(record, path) {
+  const result = await request('history-download', { files: { [record]: path } })
+  try {
+    if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
+    chmodSync(path, 0o600)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function download(db, directory) {
-  const pending = db.prepare(`SELECT message, part, json_extract(source,'$.cloud') record FROM attachments
-    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY rowid`).all()
+  const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
+    WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
   const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
+  const markAll = (rows, state, path) => rows.length && retryBusy(db, () => transaction(db, () => {
+    for (const { message, part } of rows) mark.run(state, path, message, part)
+  }), { worker: true })
   let downloaded = 0
-  for (const { message, part, record } of pending) {
+  for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
+    // Before the attempt, so that a file that ends the import comes last in the next one.
+    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
     const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    const result = await request('history-download', { files: { [record]: path } })
-    let saved = false
-    try {
-      saved = !result?.error && Boolean(lstatSync(path, { throwIfNoEntry: false })?.isFile())
-      if (saved) chmodSync(path, 0o600)
-    } catch {
-      saved = false
-    }
-    await retryBusy(db, () => mark.run(saved ? 'downloaded' : 'failed', saved ? path : null, message, part), { worker: true })
-    if (saved) downloaded++
+    if (!await fetchFile(record, path)) continue
+    await markAll(rows, 'downloaded', path)
+    downloaded += rows.length
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
 }

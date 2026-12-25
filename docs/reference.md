@@ -6,7 +6,7 @@
 - Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
-- `--since 2024-01-31` skips older messages. `--attachments` also downloads files.
+- `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again.
 - `freebubbles setup --contacts --no-history` imports only contacts.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
@@ -18,6 +18,13 @@
 | `keychain_unavailable` | Turn on iCloud Keychain (Passwords) on the iPhone. |
 | `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
 | `history_empty` | Turn on Messages in iCloud on the iPhone. |
+
+## Large results
+
+- `chats --unread` returns the unread messages of all chats as `[time, from, text]`, oldest first. A fourth value has the message ID with its files, or `truncated` if the text is cut. `message ID` shows such a message in full.
+- `chats --unread`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`). In a chat, it leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
+- If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
+- `read` takes a `--limit` of up to 500, the others up to 100.
 
 ## Wake a command on new messages
 

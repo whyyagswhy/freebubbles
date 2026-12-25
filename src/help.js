@@ -1,7 +1,7 @@
 const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and TO: chat ID, phone, email or name.
 
   status                             Connected? What to do next
-  chats [QUERY] [--unread]           Recent chats
+  chats [QUERY] [--unread]           Recent chats, or all unread messages
   read CHAT [--since 2d]             Messages in a chat
   search TEXT [--chat CHAT] [--from WHO] [--since DATE] [--until DATE]
   contacts NAME                      Find a person
