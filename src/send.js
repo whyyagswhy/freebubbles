@@ -73,25 +73,27 @@ const drafts = {
 }
 
 // The iPhone answers for an SMS after the engine is free again, usually within seconds.
-export async function sendNow(context, item) {
-  const sent = await deliver(context, item)
+export async function sendNow(context, item, expected = 'pending') {
+  const sent = await deliver(context, item, expected)
   return sent.result?.sms === 'pending' ? context.provider.smsAnswer(sent.id) : sent
 }
 
-async function deliver({ provider, level = () => 'send' }, item) {
+async function deliver({ provider, level = () => 'send' }, item, expected) {
   const deadline = performance.now() + busyFor
   for (;;) {
-    if (level() !== 'send') return provider.proposal(item.id)
+    if (level() !== 'send') break
     try {
       await provider.online?.()
-      if (level() !== 'send') return provider.proposal(item.id)
-      return await provider.decide(item, true)
+      if (level() !== 'send') break
+      return await provider.decide(item, true, expected)
     } catch (error) {
       if (error.code === 'not_pending') return provider.proposal(item.id)
       if (error.code !== 'engine_busy' || performance.now() > deadline) throw error
       await sleep(200)
     }
   }
+  if (expected === 'preparing') return retryBusy(provider.db, () => provider.claim(item, 'pending', null, expected))
+  return provider.proposal(item.id)
 }
 
 export async function act(context, command, { request_id, ...args }) {
@@ -110,15 +112,17 @@ export async function act(context, command, { request_id, ...args }) {
       const [kind, params] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
-        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })
+        if (repeat) return repeat
+        const state = command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
+        return provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
       })
     }
     id = item.id
     check(item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
     const repeated = !request_id && item === repeat && item.state !== 'pending'
-    if (item.state === 'pending') {
+    if (item.state === 'pending' || (!repeat && item.state === 'preparing')) {
       try {
-        item = await sendNow(context, item)
+        item = await sendNow(context, item, item.state)
       } catch (error) {
         await retryBusy(provider.db, () => provider.giveUp(id))
         throw error

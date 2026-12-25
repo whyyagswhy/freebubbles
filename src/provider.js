@@ -301,11 +301,11 @@ class Reviewed extends Archive {
   proposal(id) {
     const row = this.db.prepare('SELECT * FROM proposals WHERE id=?').get(id)
     check(row, 'unknown_request', 'No matching request in this mode.')
-    const state = row.state === 'pending' && row.expires <= Date.now() ? 'expired' : row.state
+    const state = ['pending', 'preparing'].includes(row.state) && row.expires <= Date.now() ? 'expired' : row.state
     return { ...row, state, action: JSON.parse(row.action), result: JSON.parse(row.result) }
   }
 
-  queue(request_id, action) {
+  queue(request_id, action, state = 'pending') {
     check(!['send', 'direct', 'groupsend'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
     const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
     for (const file of action.files ?? []) {
@@ -315,7 +315,7 @@ class Reviewed extends Archive {
     }
     const body = JSON.stringify(action)
     this.db.prepare(`INSERT OR IGNORE INTO proposals(id,action,expires,state)
-      VALUES (?,?,?,'pending')`).run(request_id, body, Date.now() + 300000)
+      VALUES (?,?,?,?)`).run(request_id, body, Date.now() + 300000, state)
     const item = this.proposal(request_id)
     check(JSON.stringify(item.action) === body, 'request_conflict', 'This ID belongs to a different request.')
     return item
@@ -338,13 +338,13 @@ class Reviewed extends Archive {
 
   // The one who asked was told that it failed. An approval now could send it a second time.
   giveUp(id) {
-    this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state='pending'").run(id)
+    this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state IN ('pending','preparing')").run(id)
   }
 
-  claim(item, state, apply) {
+  claim(item, state, apply, expected = 'pending') {
     return transaction(this.db, () => {
       const current = this.proposal(item.id)
-      check(current.state === 'pending' && JSON.stringify(current) === JSON.stringify(item),
+      check(current.state === expected && JSON.stringify(current) === JSON.stringify(item),
         'not_pending', 'Request changed, expired or already reviewed.')
       const result = apply ? apply(current.action) : null
       this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
@@ -735,12 +735,12 @@ export class OpenBubbles extends Reviewed {
   get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
   engine = new Engine()
 
-  propose(kind, { request_id, ...params }) {
+  propose(kind, { request_id, ...params }, state) {
     const action = { kind, ...params }
-    return this.queue(request_id, { ...action, ...this.prepare(action) })
+    return this.queue(request_id, { ...action, ...this.prepare(action) }, state)
   }
 
-  async decide(item, accept) {
+  async decide(item, accept, expected) {
     if (!accept) return this.claim(item, 'denied')
     const current = this.prepare(item.action)
     const { account, sender, destination } = item.action
@@ -752,14 +752,14 @@ export class OpenBubbles extends Reviewed {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
       action.group = claimed.chat
     }
-    await this.write(() => this.claim(item, 'sending', () => claimed))
+    await this.write(() => this.claim(item, 'sending', () => claimed, expected))
     const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
       .run(state, JSON.stringify(result), item.id).changes
     let result
     try {
       result = await this.deliver(action)
     } catch (error) {
-      const state = { engine_busy: 'pending', upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
+      const state = { engine_busy: item.state, upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
       if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
       return this.proposal(item.id)
     }
