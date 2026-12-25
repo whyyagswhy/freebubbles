@@ -163,18 +163,19 @@ function receiverSocket() {
 }
 
 // JSON may contain U+2028 and U+2029 as they are. Node's readline would end a line there.
-export async function* linesOf(input) {
-  for await (const lines of arrivalsOf(input)) yield* lines
-}
-
-// The lines that arrive together, as one list.
-async function* arrivalsOf(input) {
+// `queue.arriving` ends when all lines of one chunk are read.
+export async function* linesOf(input, queue = {}) {
   let rest = ''
   for await (const chunk of input.setEncoding('utf8')) {
     if (!chunk.includes('\n')) { rest += chunk; continue }
     const lines = (rest + chunk).split('\n')
     rest = lines.pop()
-    yield lines
+    queue.arriving = Promise.withResolvers()
+    try {
+      yield* lines
+    } finally {
+      queue.arriving.resolve()
+    }
   }
 }
 
@@ -218,20 +219,27 @@ class MessageQueue {
       this.spill.put.run(this.accepted + 1, line)
     }
     this.accepted++
+    if (this.accepted - this.completed < batchSize) return
+    this.arriving?.resolve()
+    this.arriving = Promise.withResolvers()
   }
 
+  // The next events, but none after the one that a send waits for.
   take() {
-    return Array.from({ length: Math.min(this.accepted - this.completed, batchSize) }, (_, i) => {
+    const [last = this.accepted] = this.checkpoints.keys()
+    return Array.from({ length: Math.min(last - this.completed, batchSize) }, (_, i) => {
       try {
         return this.memory.shift() ?? JSON.parse(this.spill.take.get(this.completed + 1 + i).line)
       } catch {}
     })
   }
 
-  // The first event is stored at once. Those that arrived with it are stored together, or one by one if that fails.
+  // Events that arrived together are stored together, or one by one if that fails.
   async drain(receive, engine) {
+    await this.arriving?.promise
     while (this.busy && !engine.failure) {
       const events = this.take()
+      const pause = events.length === batchSize || this.checkpoints.size > 0
       let stored = false
       if (events.length > 1) try { stored = await engine.receiveBatch?.(events) } catch {}
       for (const event of events) {
@@ -244,7 +252,7 @@ class MessageQueue {
         this.checkpoints.get(seq)?.resolve()
         this.checkpoints.delete(seq)
       }
-      if (this.busy && events.length === batchSize) await yieldTurn()
+      if (this.busy && pause) await yieldTurn()
     }
     this.spill?.db.close()
     this.spill = undefined
@@ -350,7 +358,7 @@ export class Engine {
     output.on('error', () => this.close())
     input.on('error', () => this.close())
     try {
-      for await (const lines of arrivalsOf(input)) for (const line of lines) {
+      for await (const line of linesOf(input, this.messages)) {
         if (this.failure) return
         let frame
         try {
@@ -391,6 +399,7 @@ export class Engine {
 
   // Nothing more is read. What was read is still stored, unless the store is busy.
   async finish(error) {
+    this.messages.arriving?.resolve()
     for (let before; this.messages.busy && this.messages.completed !== before;) {
       before = this.messages.completed
       await yieldTurn()

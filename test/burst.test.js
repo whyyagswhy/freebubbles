@@ -196,6 +196,28 @@ test('a confirmation that arrives together with the failure of its send is store
   assert.deepEqual(acks, ['ack sent'])
 })
 
+test('what a send does with its answer comes before the events after it', { timeout: 20000 }, async t => {
+  liveFixture(t)
+  const provider = new OpenBubbles()
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const { engine, db } = provider
+  const receive = events => engine.child.stdio[3].push(Buffer.from(events.map(event => JSON.stringify(event) + '\n').join('')))
+  for (const [i, before] of [[], messages(1), messages(40)].entries()) {
+    receive([message(`read ${i}`, i)])
+    await until(() => stored(db).includes(`read ${i}`))
+    const { write } = engine.output
+    const asked = Promise.withResolvers()
+    engine.output.write = line => JSON.parse(line).method === 'push' ? asked.resolve(JSON.parse(line).id) : write.call(engine.output, line)
+    const deciding = provider.decide(provider.propose('read', { chat: ann, target: `read ${i}`, request_id: `read-${i}` }), true)
+    receive([...before, { id: await asked.promise, result: { message: `read ${i}`, sent: true } }, frame('mark_unread', `read ${i}`, 9)])
+    assert.equal((await deciding).state, 'accepted')
+    engine.output.write = write
+    await engine.received
+    assert.equal(db.prepare('SELECT read FROM messages WHERE id=?').get(`read ${i}`).read, null)
+  }
+})
+
 test('an engine that reports a failure after messages closes with that reason and loses none of them', async t => {
   const { engine, db, push } = receiver(t)
   const events = messages(50)
