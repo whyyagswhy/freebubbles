@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { append, indexSearchChunk, openDatabase, searchBacklog } from '../src/data.js'
+import { append, indexSearchChunk, indexSenders, openDatabase, searchBacklog } from '../src/data.js'
 import { OpenBubbles } from '../src/provider.js'
 import { isolate, liveFixture } from './support.js'
 
@@ -92,6 +92,21 @@ test('a rare word of two letters from me is looked up, and a common one is read 
   }
   assert.equal(reads('zj'), 1)
   assert.equal(reads('q'), 0)
+})
+
+test('a common word from someone who writes little reads only what they wrote, and nothing breaks without that index', t => {
+  const rows = [{ text: 'plain old', sender: other }, { text: 'plain mine', sender: 'me' }, { text: 'plain older', sender: other, chat: 'd', time: null }, ...filler]
+  const provider = store(t, rows)
+  indexSenders(provider.db)
+  const from = [other]
+  const prepare = t.mock.method(provider.db, 'prepare')
+  assert.deepEqual(find(provider, 'plain', { from }), ['m0', 'm2'])
+  assert.ok(!prepare.mock.calls.some(call => call.arguments[0].includes('CROSS JOIN')))
+  const answers = () => [{ from }, { from: ['me'] }, { from: ['me', other] }, { from, chat: 'd' }, { from: ['nobody'] }].map(filter => find(provider, 'plain', filter))
+  const expected = [['m0', 'm2'], ['m1'], ['m1', 'm0', 'm2'], ['m2'], []]
+  assert.deepEqual(answers(), expected)
+  provider.db.exec('DROP INDEX by_sender')
+  assert.deepEqual(answers(), expected)
 })
 
 test('the index follows received messages, edits, unsends, chat moves and deletes', t => {
