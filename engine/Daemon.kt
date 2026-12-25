@@ -10,6 +10,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -387,22 +388,22 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
     }
 }
 
-private fun appleReachable(): Boolean = try {
+private fun reachApple(): Reach = try {
     Socket().use { it.connect(InetSocketAddress("courier.push.apple.com", 443), 3_000) }
-    true
-} catch (_: Throwable) { false }
+    Reach.YES
+} catch (_: SocketTimeoutException) { Reach.TIMEOUT } catch (_: Throwable) { Reach.NO }
 
 private suspend fun signedOut(session: Session): Boolean {
     val registration = try { getRegState(session.handle) } catch (_: Throwable) { null }
     return registration is RegisterState.Failed && registration.retryWait == null
 }
 
-private val link = Link(::look, reach = ::appleReachable)
+private val link = Link(::look, reach = ::reachApple)
 
 private suspend fun status(session: Session?, state: String): Map<String, Any?> {
     if (session == null) return mapOf("connected" to false, "handles" to emptyList<String>(), "problem" to when {
         !File(state, "account.plist").isFile -> null
-        appleReachable() -> "restore_failed"
+        reachApple() == Reach.YES -> "restore_failed"
         else -> "offline"
     })
     val verdict = link.verdict()

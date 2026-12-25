@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-private class Trial(var seen: Seen = Seen.NONE, var reachable: Boolean = false) {
+private class Trial(var seen: Seen = Seen.NONE, var reachable: Reach = Reach.NO) {
     var time = 0L
     private var checked = CountDownLatch(1)
     private val link = Link({ seen }, { time }) { reachable.also { checked.countDown() } }
@@ -30,12 +30,22 @@ private fun verdicts() {
     cut.seen = Seen.PUSH
     same(cut.at(4000), Verdict.FINE, "back again")
     cut.seen = Seen.NONE
-    cut.reachable = true
+    cut.reachable = Reach.YES
     cut.at(5000)
     same(cut.at(7000), Verdict.FINE, "a short reconnect")
     same(cut.at(15000), Verdict.OFFLINE, "Apple answers, but the engine does not get its connection back")
     cut.seen = Seen.PUSH
     same(cut.at(16000), Verdict.FINE, "back again without a restart")
+
+    val slow = Trial(reachable = Reach.TIMEOUT)
+    slow.at(0)
+    same(slow.at(9000), Verdict.CHECKING, "no answer yet, the engine may still get through")
+    slow.seen = Seen.PUSH
+    same(slow.at(9500), Verdict.FINE, "a slow connection that succeeds")
+    slow.seen = Seen.NONE
+    slow.at(10000)
+    same(slow.at(19000), Verdict.CHECKING, "a slow reconnect")
+    same(slow.at(20000), Verdict.OFFLINE, "packets lead nowhere")
 
     val blip = Trial(Seen.PUSH)
     for (n in 0L until 20) {
@@ -43,7 +53,7 @@ private fun verdicts() {
         check(blip.at(n * 15000) != Verdict.OFFLINE) { "each loss starts a new count" }
     }
 
-    val otherPort = Trial(reachable = true)
+    val otherPort = Trial(reachable = Reach.YES)
     otherPort.at(0)
     same(otherPort.at(3_600_000), Verdict.FINE, "a port that we do not know")
     val proxy = Trial(Seen.OTHER)

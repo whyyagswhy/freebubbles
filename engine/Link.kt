@@ -31,14 +31,16 @@ internal fun look(process: Path = Path.of("/proc/self")): Seen = try {
     if (PUSH_PORT in ports) Seen.PUSH else if (ports.isEmpty()) Seen.NONE else Seen.OTHER
 } catch (_: Exception) { Seen.UNKNOWN }
 
+internal enum class Reach { YES, NO, TIMEOUT }
+
 internal enum class Verdict { FINE, CHECKING, OFFLINE }
 
 // Only a claim that holds for a while counts, so a short reconnect stays silent. In doubt there is no claim.
 internal class Link(private val look: () -> Seen, private val now: () -> Long = { System.nanoTime() / 1_000_000 },
-    private val reach: () -> Boolean) {
+    private val reach: () -> Reach) {
     private var pushed = false
     private var since: Long? = null
-    @Volatile private var reachable: Boolean? = null
+    @Volatile private var reachable: Reach? = null
     private var check: Thread? = null
 
     fun verdict(): Verdict {
@@ -54,9 +56,11 @@ internal class Link(private val look: () -> Seen, private val now: () -> Long = 
         if (check?.isAlive != true) check = thread(isDaemon = true, name = "apple-reach") { reachable = reach() }
         val waited = now() - start
         return when (reachable) {
-            true -> if (pushed && waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.FINE
-            false -> if (waited >= UNREACHABLE_MS) Verdict.OFFLINE else Verdict.CHECKING
-            null -> if (waited < UNREACHABLE_MS) Verdict.CHECKING else Verdict.FINE
+            Reach.YES -> if (pushed && waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.FINE
+            Reach.NO -> if (waited >= UNREACHABLE_MS) Verdict.OFFLINE else Verdict.CHECKING
+            // A slow network looks the same at first, and the engine may still get through.
+            Reach.TIMEOUT -> if (waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.CHECKING
+            null -> if (waited < RECONNECT_MS) Verdict.CHECKING else Verdict.FINE
         }
     }
 

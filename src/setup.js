@@ -90,7 +90,7 @@ ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n
 If setup stops, run it again. It continues from there. This Linux machine has to stay on.`
 }
 
-export const offlineStep = "Check this machine's network. Nothing else is needed."
+export const offlineStep = "If this lasts longer than a minute, check this machine's network. A new setup is not needed."
 
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()

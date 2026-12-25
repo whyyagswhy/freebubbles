@@ -23,7 +23,7 @@ const recentRows = 3000
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
-const offlineCheckMs = 5000
+const offlineCheckMs = 11000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 

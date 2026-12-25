@@ -140,7 +140,7 @@ test('without a connection to Apple status says so, keeps the engine and recover
   for (const command of ['status', 'doctor']) {
     const { connected, problem, next, tell_owner, handles } = cli(command)
     assert.equal(connected, false)
-    assert.match(problem, /^No connection to Apple right now, .*reconnects by itself\.$/)
+    assert.match(problem, /^No connection to Apple found right now, .*reconnects by itself\.$/)
     assert.match(next, /network/)
     assert.equal(tell_owner, undefined)
     assert.deepEqual(handles, [me])
@@ -182,7 +182,7 @@ test('an app that connects from outside is told about the network, not about set
   const { connected, next } = await status.call({ provider, access: 'read', local: false })
   assert.equal(connected, false)
   assert.match(next, /network/)
-  assert.doesNotMatch(next, /setup/)
+  assert.doesNotMatch(next, /runs freebubbles setup/)
 })
 
 test('the text form of status and doctor names the problem', { timeout: 20000 }, t => {

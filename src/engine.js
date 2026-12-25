@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
 
 const errors = {
-  offline: 'No connection to Apple right now, so no messages arrive. freebubbles keeps trying and reconnects by itself.',
+  offline: 'No connection to Apple found right now, so new messages may not arrive. freebubbles keeps trying and reconnects by itself.',
   signed_out: 'Apple does not accept the saved sign-in. The owner runs freebubbles setup in a private terminal.',
   restore_failed: 'The saved sign-in did not load. freebubbles tries again by itself. If this lasts more than a day, the owner runs freebubbles setup in a private terminal.',
   storage: 'New messages cannot be saved. Check free disk space, then run freebubbles doctor. freebubbles tries again by itself.',
