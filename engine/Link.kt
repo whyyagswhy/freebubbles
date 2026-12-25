@@ -55,6 +55,8 @@ internal class Link(private val look: () -> Seen, private val now: () -> Long = 
         val start = since ?: now().also { since = it }
         if (check?.isAlive != true) check = thread(isDaemon = true, name = "apple-reach") { reachable = reach() }
         val waited = now() - start
+        // Apple answers and the engine never had its connection: nothing to claim, so a later loss counts from its own start.
+        if (reachable == Reach.YES && !pushed) since = null
         return when (reachable) {
             Reach.YES -> if (pushed && waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.FINE
             Reach.NO -> if (waited >= UNREACHABLE_MS) Verdict.OFFLINE else Verdict.CHECKING

@@ -53,6 +53,16 @@ private fun verdicts() {
         check(blip.at(n * 15000) != Verdict.OFFLINE) { "each loss starts a new count" }
     }
 
+    val early = Trial()
+    early.at(0)
+    early.reachable = Reach.YES
+    early.at(4000)
+    early.at(5000)
+    early.reachable = Reach.NO
+    early.at(9000)
+    same(early.at(10000), Verdict.CHECKING, "a short loss right after a start without a network")
+    same(early.at(13000), Verdict.OFFLINE, "a longer one")
+
     val otherPort = Trial(reachable = Reach.YES)
     otherPort.at(0)
     same(otherPort.at(3_600_000), Verdict.FINE, "a port that we do not know")
