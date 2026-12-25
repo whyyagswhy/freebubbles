@@ -41,7 +41,7 @@ To retry after an error, pass the `request_id` from the error as `--request-id`.
 
 **SMS** goes through the owner's iPhone. A chat that came by SMS is answered by SMS. For someone without iMessage, add `--sms` (`sms: true` in MCP) and use their phone number. If `sms` in `status` is not `on`, give the owner the steps in `sms_next`.
 
-**Wait.** Pass the returned `cursor` as `--after` in the next call, so you miss nothing.
+**Wait.** Pass the returned `cursor` as `--after` in the next call, so you miss nothing. `send` returns a `cursor` too: use it for the first `wait`, and an answer that came right after the message is not missed.
 
 **Older messages.** If `status` shows `history` as `locked`, ask the owner to run `freebubbles history unlock` in their own terminal. It asks for the passcode of one Apple device, not the Apple ID password or a verification code. Never ask for it. Then run `freebubbles history import`. Otherwise old messages import by themselves.
 

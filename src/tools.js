@@ -185,8 +185,8 @@ export const tools = [
     description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
     call({ provider, people, local }, input) {
-      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
-      return local ? { ...status, to } : status
+      const { to, cursor, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
+      return local ? { ...status, to, cursor } : status
     }
   }
 ].map(tool => ({ ...tool, reviewed: tool.reviewed || tool.write, schema: z.strictObject(tool.schema) }))
