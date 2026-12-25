@@ -26,12 +26,19 @@ let checking
 const reachable = () => checking ??= connects().finally(() => { checking = undefined })
 
 // Waits between catch-ups that fail. The usual tries keep their times. If iCloud was out of reach, extra ones come between them:
-// one when it is back, and while that fails, more after 10, 20, 40... seconds.
+// one when it is back, and while that fails, more after 10, 20, 40... seconds. That distance keeps growing until an hour goes by
+// without an extra try, also when catch-ups work in between, so a network that comes and goes does not cause many.
 export class Outage {
   seen = false
   pause = 1000
-  gap = 10000
-  earliest = 0
+  earliest = -Infinity
+
+  // After a catch-up that worked.
+  over() {
+    this.seen = false
+    this.pause = 1000
+    this.due = undefined
+  }
 
   // Waits for the next usual try, `ms` after the last one.
   async usual(ms, signal) {
@@ -49,18 +56,23 @@ export class Outage {
   }
 
   async extra(signal) {
-    const never = new Promise(() => {})
-    if (this.earliest > this.due) return never
-    await sleep(Math.max(0, this.earliest - performance.now()), undefined, { ref: false, signal })
-    while (!await reachable()) {
-      this.seen = true
-      await sleep(this.pause, undefined, { ref: false, signal })
-      this.pause = Math.min(this.pause * 1.05, 30000)
+    const wait = ms => sleep(ms, undefined, { ref: false, signal })
+    for (;;) {
+      while (!await reachable()) {
+        this.seen = true
+        await wait(this.pause)
+        this.pause = Math.min(this.pause * 1.05, 30000)
+      }
+      signal.throwIfAborted()
+      if (!this.seen || this.earliest > this.due) return new Promise(() => {})
+      const now = performance.now()
+      if (this.earliest <= now) {
+        this.gap = now - this.earliest > 3600000 ? 10000 : this.gap * 2
+        this.earliest = now + this.gap
+        this.pause = 1000
+        return
+      }
+      await wait(this.earliest - now)
     }
-    signal.throwIfAborted()
-    if (!this.seen) return never
-    this.pause = 1000
-    this.earliest = performance.now() + this.gap
-    this.gap *= 2
   }
 }

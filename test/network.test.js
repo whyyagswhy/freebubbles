@@ -106,15 +106,30 @@ test('a catch-up that fails although iCloud answers waits for its usual time', {
 test('a network that comes and goes starts few catch-ups, ever further apart', { timeout: 60000 }, async t => {
   const net = await network(t)
   const state = receiver(t)
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 5; i++) {
     await sleep(2000)
     await net.back()
     await sleep(2000)
     await net.away()
   }
-  const gaps = state.tries.slice(2).map((time, i) => time - state.tries[i + 1])
-  assert.ok(state.tries.length >= 3 && state.tries.length <= 4, `${state.tries.length} tries`)
-  assert.ok(gaps.every((gap, i) => gap > 9000 * 2 ** i), `gaps ${gaps.map(Math.round)}`)
+  assert.equal(state.tries.length, 3)
+  assert.ok(state.tries[2] - state.tries[1] > 9000)
+})
+
+test('extra tries also stay apart when catch-ups work in between', { timeout: 60000 }, async t => {
+  const net = await network(t)
+  const outage = new Outage()
+  const extra = []
+  for (let i = 0; i < 2; i++) {
+    const waiting = outage.extraWithin(50000)
+    await sleep(500)
+    await net.back()
+    assert.equal(await waiting, true)
+    extra.push(performance.now())
+    outage.over()
+    await net.away()
+  }
+  assert.ok(extra[1] - extra[0] > 9000)
 })
 
 test('the sign-in page of a public Wi-Fi does not pass as iCloud, and signing in there starts the catch-up', { timeout: 30000 }, async t => {

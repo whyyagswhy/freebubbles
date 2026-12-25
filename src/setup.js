@@ -48,7 +48,7 @@ export function saveHistory(choice) {
 // Imports old messages, and then what Apple did not deliver live, such as messages sent while this machine was off.
 export async function followHistory(provider) {
   const wait = ms => sleep(ms, undefined, { ref: false })
-  let outage = new Outage()
+  const outage = new Outage()
   for (let pause = 60000, retry = pause; !provider.ended;) {
     try {
       await provider.online()
@@ -70,7 +70,7 @@ export async function followHistory(provider) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
     }
     if (synced) {
-      outage = new Outage()
+      outage.over()
       await Promise.race([wait(pause), engine.closed.promise])
     } else if (choice !== 'imported') await wait(retry)
     else if (await outage.extraWithin(retry)) {
