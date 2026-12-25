@@ -95,7 +95,7 @@ test('a confirmation nobody waits for is acknowledged, so the engine can forget 
   box(t)
   const provider = open(t)
   await provider.connect()
-  provider.engine.child.stdout.push(Buffer.from('{"event":"send_confirm","uuid":"unknown","ok":true,"ack":"old"}\n'))
+  provider.engine.child.stdio[3].push(Buffer.from('{"event":"send_confirm","uuid":"unknown","ok":true,"ack":"old"}\n'))
   await until(() => requests().some(({ method, event }) => method === 'ack' && event === 'old'))
   assert.equal(provider.engine.skipped, 0)
 })
@@ -143,7 +143,7 @@ test('a full disk delays a message instead of losing it', { timeout: 30000 }, as
   const { page_count } = owner.db.prepare('PRAGMA page_count').get()
   owner.db.exec(`PRAGMA max_page_count=${page_count}`)
   const big = { ...frame('big'), parts: [{ type: 'text', idx: 0, text: 'x'.repeat(400000) }], ack: 'big-ack' }
-  owner.engine.child.stdout.push(Buffer.from(JSON.stringify(big) + '\n'))
+  owner.engine.child.stdio[3].push(Buffer.from(JSON.stringify(big) + '\n'))
   await until(() => owner.engine.problem)
   assert.match(owner.status().problem, /cannot be saved/)
   assert.ok(!requests().some(({ event }) => event === 'big-ack'))
@@ -219,7 +219,7 @@ test('a message that an import brought first still reaches whoever waits for it'
   provider.db.exec("UPDATE messages SET read='2026-01-01T00:00:00Z' WHERE id='both'")
   const after = provider.latest()
   const parts = [{ type: 'text', idx: 0, text: 'findable' }, { type: 'attachment', idx: 1, name: 'a.jpg', mime: 'image/jpeg', uti: 'public.jpeg', size: 3, source: { inline: 'eHh4' } }]
-  const deliver = () => provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
+  const deliver = () => provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify({ ...frame('both'), parts, ack: 'both-ack' }) + '\n'))
   deliver()
   const page = await provider.waitForMessages({ after, timeout: 5000 })
   assert.deepEqual(page.messages.map(({ id }) => id), ['both'])
@@ -245,7 +245,7 @@ test('a group SMS that was going out when the engine died waits for the iPhone',
   await provider.connect()
   provider.db.prepare("INSERT INTO proposals (id,action,expires,state,result) VALUES ('sms-group-1',?,?,'unknown',?)").run(JSON.stringify({
     kind: 'groupsend', service: 'sms', text: 'hi', destination: { members: ['tel:+15550100001', 'tel:+15550100002'] } }), Date.now(), '{"message":"SMS-1"}')
-  const emit = event => provider.engine.child.stdout.push(Buffer.from(JSON.stringify(event) + '\n'))
+  const emit = event => provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify(event) + '\n'))
   const state = () => provider.proposal('sms-group-1')
   emit({ event: 'send_confirm', uuid: 'SMS-1', ok: true, ack: 'one' })
   await until(() => state().state === 'accepted')
@@ -388,7 +388,7 @@ test('an SMS waits for the iPhone without holding up other sends', { timeout: 30
   const sms = act(context, 'send', { to: '+15550100001', text: 'by sms', sms: true })
   await until(() => pushes().length === 1)
   assert.equal((await act(context, 'send', { to: friend, text: 'meanwhile' })).state, 'sent')
-  provider.engine.child.stdout.push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
+  provider.engine.child.stdio[3].push(Buffer.from(JSON.stringify({ event: 'sms_confirm_sent', ok: true, id: 'answer', ack: 'answer', sender: 'me',
     members: ['tel:+15550100001'], target: pushes()[0].uuid, isGroup: false, time: new Date().toISOString() }) + '\n'))
   assert.equal((await sms).state, 'sent')
 })
