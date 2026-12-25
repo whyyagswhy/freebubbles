@@ -216,8 +216,8 @@ test('cancel returns to the app without access, and an unknown page explains its
 
 test('a sign-in code that is taken by another request, used again or expired is refused as invalid_grant', { timeout: 30000 }, async t => {
   const box = await start(t)
-  const refused = async (res, reason) => assert.deepEqual([res.status, await res.json()],
-    [400, { error: 'invalid_grant', error_description: reason }])
+  const refused = async res => assert.deepEqual([res.status, await res.json()],
+    [400, { error: 'invalid_grant', error_description: 'grant request is invalid' }])
   const approve = async () => {
     const { submit } = await visitConsent(box, claude)
     return (await submit({ code: await box.code(), access: 'ask' })).exchange
@@ -237,16 +237,16 @@ test('a sign-in code that is taken by another request, used again or expired is 
       return row
     } }
   })
-  await refused(await box.token(raced), 'grant request is invalid')
+  await refused(await box.token(raced))
   assert.equal(db.prepare.mock, undefined, 'the code was used between its lookup and its use')
 
   const exchange = await approve()
   assert.equal((await box.token(exchange)).status, 200)
-  await refused(await box.token(exchange), 'grant request is invalid')
+  await refused(await box.token(exchange))
 
   const late = await approve()
   clock(t)(61)
-  await refused(await box.token(late), 'grant request is invalid')
+  await refused(await box.token(late))
 })
 
 test('sign-in requires PKCE, the exact address and a known callback', { timeout: 30000 }, async t => {
