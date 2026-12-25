@@ -56,18 +56,21 @@ export async function followHistory(provider) {
     }
     const { engine } = provider
     const choice = oldMessages()
-    let synced = false
+    let synced = false, waited = 0
     try {
       if (['wanted', 'imported'].includes(choice)) {
-        await provider.syncHistory({ changes: choice === 'imported' })
+        await provider.syncHistory({ changes: choice === 'imported', patience: choice === 'wanted' ? 420000 : 0 })
         synced = true
         if (choice === 'wanted') saveHistory('imported')
       }
     } catch (error) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
+      waited = error.waited ?? 0
     }
+    // The time spent on asking again for a page counts, so it never puts the next attempt off.
+    for (; waited >= retry; retry = Math.min(retry * 2, 3600000)) waited -= retry
     if (synced) await Promise.race([wait(pause), engine.closed.promise])
-    else await wait(retry)
+    else await wait(retry - waited)
     pause = !synced || engine.failure ? 60000 : Math.min(pause * 2, 3600000)
     retry = synced ? 60000 : Math.min(retry * 2, 3600000)
   }

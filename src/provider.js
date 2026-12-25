@@ -1013,7 +1013,27 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  async syncHistory({ since, attachments = false, changes = false } = {}) {
+  // Asks again for a page that failed, because two failed attempts in a row make the import drop every page it has.
+  // A send cannot start during a request, so the pause lasts at least as long as the request did.
+  async historyPage(method, params, patience) {
+    const { engine } = this
+    const start = performance.now()
+    let failed
+    for (let pause = 1000; ; pause = Math.min(pause * 2, 60000)) {
+      const asked = performance.now()
+      try {
+        return await engine.call(method, params)
+      } catch (error) {
+        const now = performance.now()
+        if (error.code !== 'history_failed' || !params.token) throw error
+        failed ??= now
+        if (now - start >= patience) throw Object.assign(error, { waited: now - failed })
+        await changeOrTimeout(engine.closed.promise, Math.max(pause, now - asked))
+      }
+    }
+  }
+
+  async syncHistory({ since, attachments = false, changes = false, patience = 3000 } = {}) {
     if (changes) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
@@ -1029,7 +1049,7 @@ export class OpenBubbles extends Reviewed {
         const { method, ...params } = request
         let result
         try {
-          result = await this.engine.call(method, params)
+          result = await this.historyPage(method, params, patience)
         } catch (error) {
           if (method !== 'history-download' || this.engine.failure || !(error instanceof Problem)) throw error
           result = { error: error.code }
