@@ -163,13 +163,19 @@ function receiverSocket() {
 }
 
 // JSON may contain U+2028 and U+2029 as they are. Node's readline would end a line there.
-export async function* linesOf(input) {
+// `queue.arriving` ends when all lines of one chunk are read.
+export async function* linesOf(input, queue = {}) {
   let rest = ''
   for await (const chunk of input.setEncoding('utf8')) {
     if (!chunk.includes('\n')) { rest += chunk; continue }
     const lines = (rest + chunk).split('\n')
     rest = lines.pop()
-    yield* lines
+    queue.arriving = Promise.withResolvers()
+    try {
+      yield* lines
+    } finally {
+      queue.arriving.resolve()
+    }
   }
 }
 
@@ -186,6 +192,8 @@ function openBacklog() {
     throw error
   }
 }
+
+const batchSize = 32
 
 class MessageQueue {
   overflow = false
@@ -211,22 +219,45 @@ class MessageQueue {
       this.spill.put.run(this.accepted + 1, line)
     }
     this.accepted++
+    if (this.accepted - this.completed < batchSize) return
+    this.arriving?.resolve()
+    this.arriving = Promise.withResolvers()
   }
 
-  async drain(receive, engine) {
-    while (this.busy && !engine.failure) {
-      const seq = this.completed + 1
+  // The next events, but none after the one that a send waits for.
+  take() {
+    const [last = this.accepted] = this.checkpoints.keys()
+    return Array.from({ length: Math.min(last - this.completed, batchSize) }, (_, i) => {
       try {
-        const event = this.memory.shift() ?? JSON.parse(this.spill.take.get(seq).line)
-        await receive(event)
-      } catch {
-        if (!engine.failure) engine.skipEvent()
+        return this.memory.shift() ?? JSON.parse(this.spill.take.get(this.completed + 1 + i).line)
+      } catch {}
+    })
+  }
+
+  // Events that arrived together are stored together, or one by one if that fails.
+  async drain(receive, engine) {
+    if (this.rest) await this.rest
+    await this.arriving?.promise
+    let full = false
+    while (this.busy && !engine.failure) {
+      const events = this.take()
+      full = events.length === batchSize
+      const pause = full || this.checkpoints.size > 0
+      let stored = false
+      if (events.length > 1) try { stored = await engine.receiveBatch?.(events) } catch {}
+      for (const event of events) {
+        try {
+          if (!stored) await receive(event)
+        } catch {
+          if (!engine.failure) engine.skipEvent()
+        }
+        const seq = ++this.completed
+        this.checkpoints.get(seq)?.resolve()
+        this.checkpoints.delete(seq)
       }
-      this.completed = seq
-      this.checkpoints.get(seq)?.resolve()
-      this.checkpoints.delete(seq)
-      if (this.busy && seq % 32 === 0) await yieldTurn()
+      if (this.busy && pause) await yieldTurn()
     }
+    this.rest = full ? yieldTurn() : undefined
     this.spill?.db.close()
     this.spill = undefined
     this.memory.length = 0
@@ -252,8 +283,9 @@ export class Engine {
 
   get problem() { return this.blocked ? 'storage' : this.reported }
 
-  async start(state, receive, { allowEmpty = false, owner = false, standby = () => false } = {}) {
+  async start(state, receive, { allowEmpty = false, owner = false, standby = () => false, receiveBatch } = {}) {
     if (this.child && this.child.exitCode === null) return
+    this.receiveBatch = receiveBatch
     const path = validateState(state, { allowEmpty })
     this.socket = receiverSocket()
     if (owner) {
@@ -330,15 +362,15 @@ export class Engine {
     output.on('error', () => this.close())
     input.on('error', () => this.close())
     try {
-      for await (const line of linesOf(input)) {
+      for await (const line of linesOf(input, this.messages)) {
         if (this.failure) return
         let frame
         try {
           frame = JSON.parse(line)
         } catch {
-          return this.close(problem('invalid_response'))
+          return await this.finish(problem('invalid_response'))
         }
-        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return this.close(problem('invalid_response'))
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return await this.finish(problem('invalid_response'))
         if (frame.event === 'change') { this.wake(); continue }
         if (frame.event === 'send_confirm') {
           const push = [...this.pending.values()].find(({ uuid }) => uuid && uuid === frame.uuid)
@@ -355,17 +387,32 @@ export class Engine {
           if (!busy) this.messages.drain(receive, this)
           continue
         }
-        if (frame.error && frame.id === undefined) return this.close(problem(frame.error))
+        if (frame.error && frame.id === undefined) return await this.finish(problem(frame.error))
         const pending = this.pending.get(frame.id)
         if (!pending) continue
-        if (frame.error) pending.reject(problem(frame.error, frame.reason))
-        else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
-        else pending.resolve(frame.result)
+        pending.uuid = undefined
+        if (frame.error) pending.refusal = problem(frame.error, frame.reason)
+        const settle = () => frame.error ? pending.reject(pending.refusal) : pending.resolve(frame.result)
+        if (pending.method !== 'push') settle()
+        // A confirmation can arrive together with the failure of its send. Then it is stored first, and it counts.
+        else if (frame.error) this.messages.arriving.promise.then(() => this.received).then(settle)
+        else this.received.then(settle)
       }
     } catch {
       return this.close()
     }
-    this.close()
+    this.finish()
+  }
+
+  // Nothing more is read. What was read is still stored, unless the store is busy.
+  async finish(error) {
+    this.messages.arriving?.resolve()
+    let before
+    do {
+      before = this.messages.completed
+      await yieldTurn()
+    } while (this.messages.busy && this.messages.completed !== before)
+    this.close(error)
   }
 
   skipEvent() {
@@ -421,7 +468,7 @@ export class Engine {
       'keychain-status', 'sms-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
-      if (this.messages.busy) pending.reject(error)
+      if (this.messages.busy) pending.reject(pending.refusal ?? error)
       else this.close(error)
     }, method === 'history-download' ? 1800000 : slow ? 300000 : params.service === 'sms' ? 120000 : 60000)
     try {
@@ -493,6 +540,7 @@ export class Engine {
 
   async exited() {
     if (this.child && this.child.exitCode === null && this.child.signalCode === null) await once(this.child, 'exit')
+    if (this.child) await this.closed.promise
   }
 
   close(error = problem('engine_closed')) {
@@ -500,7 +548,7 @@ export class Engine {
     this.failure = error
     this.closed.resolve(error)
     this.wake()
-    for (const pending of this.pending.values()) pending.reject(error)
+    for (const pending of this.pending.values()) pending.reject(pending.refusal ?? error)
     this.output?.end()
     this.server?.close()
     for (const peer of this.peers) peer.destroy()
