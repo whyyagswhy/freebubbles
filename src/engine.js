@@ -387,7 +387,8 @@ export class Engine {
         const pending = this.pending.get(frame.id)
         if (!pending) continue
         pending.uuid = undefined
-        const settle = () => frame.error ? pending.reject(problem(frame.error, frame.reason)) : pending.resolve(frame.result)
+        if (frame.error) pending.refusal = problem(frame.error, frame.reason)
+        const settle = () => frame.error ? pending.reject(pending.refusal) : pending.resolve(frame.result)
         if (pending.method !== 'push') settle()
         // A confirmation can arrive together with the failure of its send. Then it is stored first, and it counts.
         else if (frame.error) this.messages.arriving.promise.then(() => this.received).then(settle)
@@ -463,7 +464,7 @@ export class Engine {
       'keychain-status', 'sms-status', 'clique-bottles', 'clique-join', 'download', 'upload'].includes(method)
     const timeout = setTimeout(() => {
       const error = problem(method === 'push' ? 'unconfirmed' : 'engine_closed')
-      if (this.messages.busy) pending.reject(error)
+      if (this.messages.busy) pending.reject(pending.refusal ?? error)
       else this.close(error)
     }, method === 'history-download' ? 1800000 : slow ? 300000 : params.service === 'sms' ? 120000 : 60000)
     try {
@@ -542,7 +543,7 @@ export class Engine {
     this.failure = error
     this.closed.resolve(error)
     this.wake()
-    for (const pending of this.pending.values()) pending.reject(error)
+    for (const pending of this.pending.values()) pending.reject(pending.refusal ?? error)
     this.output?.end()
     this.server?.close()
     for (const peer of this.peers) peer.destroy()

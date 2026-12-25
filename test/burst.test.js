@@ -224,6 +224,20 @@ test('a confirmation that arrives together with the failure of its send counts',
   assert.equal(provider.engine.skipped, 0)
 })
 
+test('a refused send stays refused when the engine ends while the store is busy', { timeout: 20000 }, async t => {
+  const { provider, engine, decide } = await sender(t)
+  const lock = new DatabaseSync(provider.db.location())
+  t.after(() => lock.close())
+  const deciding = decide('send', { text: 'mine' }, ({ id }) => {
+    lock.exec('BEGIN IMMEDIATE')
+    return [message('before', 1), { id, error: 'upload_failed' }, { error: 'signed_out' }]
+  })
+  assert.equal((await engine.closed.promise).code, 'signed_out')
+  lock.exec('COMMIT')
+  await assert.rejects(deciding, { code: 'upload_failed' })
+  assert.equal(provider.db.prepare('SELECT state FROM proposals').get().state, 'failed')
+})
+
 test('what a send does with its answer comes before the events after it', { timeout: 20000 }, async t => {
   const { engine, db, decide } = await sender(t)
   for (const before of [[], messages(1), messages(40)]) {
