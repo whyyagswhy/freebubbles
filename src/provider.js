@@ -21,6 +21,7 @@ const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const recentRows = 3000
 const mostCandidates = 5000
+const fromOthers = "m.sender<>'me' AND m.sender IN (SELECT value FROM json_each(?))"
 const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters, and the index does not.
 const sendLimitMs = 120000
 const checkEveryMs = 15000
@@ -212,6 +213,10 @@ export class Archive {
     const recent = newest(window)
     let { found } = recent
     if (found.length < limit && recent.scanned === window) {
+      if (from && this.wroteLittle(from)) {
+        return this.rows(pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m INDEXED BY by_sender
+          ${where ? `${where} AND` : 'WHERE'} ${fromOthers} ${order}`).iterate(...args, JSON.stringify(from))).found)
+      }
       if (from && [...query].length < 3 && (unindexed.test(query) || this.hasManyHits(query))) return this.rows(newest(-1).found)
       const [candidates, ...terms] = searchCandidates(query)
       ;({ found } = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM (${candidates}) s CROSS JOIN messages m ON m.seq=s.hit
@@ -224,6 +229,12 @@ export class Archive {
   rows(found) {
     const row = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return found.map(seq => row.get(seq))
+  }
+
+  wroteLittle(from) {
+    if (from.includes('me') || !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_sender'").get()) return false
+    return this.db.prepare(`SELECT count(*) n FROM (SELECT 1 FROM messages m INDEXED BY by_sender WHERE ${fromOthers} LIMIT ?)`)
+      .get(JSON.stringify(from), recentRows + 1).n <= recentRows
   }
 
   hasManyHits(query) {

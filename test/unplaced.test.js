@@ -109,6 +109,21 @@ test('old messages join the group that our own data proves, and catch-ups change
   check()
 })
 
+test('an import makes the index of senders, and works when it cannot', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const indexed = () => Boolean(provider.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_sender'").get())
+  const search = () => provider.messages({ query: 'text', from: [ann], limit: 5 }).messages.map(m => m.id)
+  provider.db.exec('CREATE TABLE by_sender (taken)')
+  icloud([record(1)], [item('older', 'chat1', 9), item('newer', 'chat1', 8)])
+  await provider.syncHistory()
+  assert.equal(indexed(), false)
+  assert.deepEqual(search(), ['newer', 'older'])
+  provider.db.exec('DROP TABLE by_sender')
+  await update(provider)
+  assert.equal(indexed(), true)
+  assert.deepEqual(search(), ['newer', 'older'])
+})
+
 test('when the proofs disagree, or lead to a person, the messages stay apart', { timeout: 40000 }, async t => {
   const provider = await open(t)
   provider.record({ ...live('to one person', 1, 40), members: [ann], isGroup: false, conversation: undefined })
