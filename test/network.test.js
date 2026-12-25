@@ -52,6 +52,8 @@ async function network(t) {
   await close()
   Object.assign(icloud, { host: '127.0.0.1', port, ca: [apple.cert, other.cert] })
   t.after(close)
+  // Checks are shared, so one that the receiver of the test before has just started must end first.
+  await sleep(500)
   return state
 }
 
@@ -99,7 +101,7 @@ test('a full import that the owner asked for during an outage waits for its usua
   const net = await network(t)
   const state = receiver(t)
   await until(t, () => state.tries.length === 1)
-  await sleep(2000)
+  await sleep(500)
   saveHistory('wanted')
   await net.back()
   await sleep(4000)
@@ -136,7 +138,7 @@ test('extra tries also stay apart when catch-ups work in between', { timeout: 60
   const extra = []
   for (let i = 0; i < 2; i++) {
     const waiting = outage.extraWithin(50000)
-    await sleep(2000)
+    await sleep(500)
     await net.back()
     assert.equal(await waiting, true)
     extra.push(performance.now())
@@ -165,7 +167,7 @@ test('an extra try leaves the usual one at its time, also when the engine is gon
     const outage = new Outage()
     const start = performance.now()
     const first = outage.extraWithin(8000)
-    await sleep(2000)
+    await sleep(500)
     if (next === 'usual') await net.back()
     assert.equal(await first, true)
     assert.ok(!await outage[next](60000))
@@ -177,7 +179,7 @@ test('an extra try leaves the usual one at its time, also when the engine is gon
 test('after an outage, a server that accepts and stays silent does not pass as iCloud', { timeout: 30000 }, async t => {
   const net = await network(t)
   const waiting = new Outage().extraWithin(5000)
-  await sleep(2000)
+  await sleep(500)
   await net.silent()
   assert.equal(await waiting, false)
   assert.ok(net.checks)
