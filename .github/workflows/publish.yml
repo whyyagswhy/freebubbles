@@ -1,0 +1,108 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag, the commit and the lockfiles
+        run: |
+          version=$(jq -r .version package.json)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::package.json has an unsupported version"; exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "::error::Run this on the tag v$version, which matches package.json"; exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit is not on main"; exit 1
+          fi
+          if ! cmp package-lock.json npm-shrinkwrap.json; then
+            echo "::error::package-lock.json and npm-shrinkwrap.json differ"; exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+
+  # This job can publish, so it never installs or runs a dependency.
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node 24.24.0 brings npm 11.21.3. Trusted publishing needs npm 11.5.1 or later.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Pack, publish and compare
+        run: |
+          served() {
+            curl -fsS --retry 3 --max-time 30 https://registry.npmjs.org/freebubbles |
+              jq -r --arg version "$version" '.versions[$version].dist.integrity // empty'
+          }
+
+          test "$(npm --version)" = 11.21.3
+          npm pack --json --ignore-scripts > "$RUNNER_TEMP/pack.json"
+          version=$(jq -r '.[0].version' "$RUNNER_TEMP/pack.json")
+          tarball=$(jq -r '.[0].filename' "$RUNNER_TEMP/pack.json")
+          packed=$(jq -r '.[0].integrity' "$RUNNER_TEMP/pack.json")
+
+          existing=$(served)
+          if [ -n "$existing" ]; then
+            echo "::notice::freebubbles@$version is already on npm. Nothing was published."
+            if [ "$existing" != "$packed" ]; then
+              echo "::warning::npm serves $existing, but this commit packs to $packed"
+            fi
+            exit 0
+          fi
+
+          # Without --tag, npm uses latest and refuses to move it back to an older version.
+          tag=()
+          if [[ "$version" == *-* ]]; then tag=(--tag next); fi
+          npm publish "./$tarball" --ignore-scripts "${tag[@]}"
+
+          for _ in {1..60}; do
+            actual=$(served) || actual=
+            if [ "$actual" = "$packed" ]; then
+              echo "::notice::npm serves freebubbles@$version with the packed integrity"
+              exit 0
+            fi
+            if [ -n "$actual" ]; then
+              echo "::error::npm serves $actual, but the packed file is $packed"; exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::npm accepted freebubbles@$version but does not serve it yet"
+          exit 1
