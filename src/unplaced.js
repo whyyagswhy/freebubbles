@@ -24,11 +24,13 @@ export function noteLoose(db) {
     DROP TABLE copies`)
 }
 
+const loose = column => `${column} IN (SELECT id FROM import_loose)`
+
 // A reply or a reaction is in the same chat as its message. Loose items prove nothing for each other.
-const answers = `SELECT l.key, m.chat FROM import_loose l JOIN messages o ON o.id=l.id JOIN messages m ON m.id=o.reply_to WHERE m.id NOT IN (SELECT id FROM import_loose)
-  UNION SELECT l.key, m.chat FROM messages m CROSS JOIN import_loose l ON l.id=m.reply_to WHERE m.id NOT IN (SELECT id FROM import_loose)
-  UNION SELECT l.key, m.chat FROM import_loose l JOIN events o ON o.id=l.id JOIN messages m ON m.id=o.target WHERE m.id NOT IN (SELECT id FROM import_loose)
-  UNION SELECT l.key, e.chat FROM events e CROSS JOIN import_loose l ON l.id=e.target WHERE e.id NOT IN (SELECT id FROM import_loose)`
+// CROSS JOIN keeps the order of the tables. Otherwise SQLite reads all messages of all groups, one by one.
+const answers = `SELECT l.key, m.chat FROM replies r CROSS JOIN import_loose l ON l.id=r.id CROSS JOIN messages m ON m.id=r.target
+    WHERE NOT ${loose('m.id')}
+  UNION SELECT l.key, r.chat FROM replies r CROSS JOIN import_loose l ON l.id=r.target WHERE NOT ${loose('r.id')}`
 
 // Applies temp.moves (id, source, chat). What joins a group goes to temp.fresh.
 function move(db) {
@@ -51,11 +53,13 @@ export function placeHistory(db) {
       JOIN (SELECT key, ${currentChat('d.key')} chat FROM (SELECT DISTINCT key FROM import_loose) d) k ON k.key=l.key
       WHERE k.chat IN (SELECT id FROM chats);
     INSERT OR IGNORE INTO temp.fresh SELECT id FROM settled;
-    CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
-      UNION SELECT e.id, e.chat, s.chat FROM settled s JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
+    CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s CROSS JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
+      UNION SELECT e.id, e.chat, s.chat FROM settled s CROSS JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
   move(db)
   db.exec(`DELETE FROM import_loose WHERE id IN (SELECT id FROM settled);
     DROP TABLE settled;
+    CREATE TEMP TABLE replies AS SELECT id, chat, reply_to target FROM messages WHERE reply_to IS NOT NULL AND (${loose('id')} OR ${loose('reply_to')})
+      UNION ALL SELECT id, chat, target FROM events WHERE target IS NOT NULL AND (${loose('id')} OR ${loose('target')});
     CREATE TEMP TABLE proofs AS SELECT l.key, l.chat FROM (SELECT * FROM import_links UNION SELECT * FROM (${answers}) WHERE ${named('chat')}
       UNION SELECT DISTINCT key, 'group:' || key FROM import_loose) l JOIN chats c ON c.id=l.chat;
     CREATE INDEX temp.proofs_key ON proofs(key);
@@ -66,7 +70,7 @@ export function placeHistory(db) {
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN messages m ON m.id=l.id
       WHERE m.chat<>h.chat AND l.live IS NULL
       UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat AND l.live IS NULL;
-    DROP TABLE proofs; DROP TABLE homes`)
+    DROP TABLE proofs; DROP TABLE homes; DROP TABLE replies`)
   move(db)
   db.exec(`UPDATE chats SET title=coalesce((SELECT json_extract(data,'$.name') FROM events
     WHERE chat=chats.id AND kind='rename_message' ORDER BY time DESC, seq DESC LIMIT 1), '') WHERE id ${unplaced}`)
