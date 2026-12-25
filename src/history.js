@@ -162,7 +162,7 @@ function routeFromCloud(db, missed) {
 }
 
 function publish(db, since) {
-  db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
+  db.exec(`PRAGMA cache_size=-32768; DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
     CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat IN (SELECT key FROM import_keys) exact, coalesce(p.chat, i.direct) resolved FROM import_items i
