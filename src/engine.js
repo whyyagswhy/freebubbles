@@ -387,9 +387,11 @@ export class Engine {
         const pending = this.pending.get(frame.id)
         if (!pending) continue
         pending.uuid = undefined
-        if (frame.error) pending.reject(problem(frame.error, frame.reason))
-        else if (pending.method === 'push') this.received.then(() => pending.resolve(frame.result))
-        else pending.resolve(frame.result)
+        const settle = () => frame.error ? pending.reject(problem(frame.error, frame.reason)) : pending.resolve(frame.result)
+        if (pending.method !== 'push') settle()
+        // A confirmation can arrive together with the failure of its send. Then it is stored first, and it counts.
+        else if (frame.error) this.messages.arriving.promise.then(() => this.received).then(settle)
+        else this.received.then(settle)
       }
     } catch {
       return this.close()
@@ -400,10 +402,11 @@ export class Engine {
   // Nothing more is read. What was read is still stored, unless the store is busy.
   async finish(error) {
     this.messages.arriving?.resolve()
-    for (let before; this.messages.busy && this.messages.completed !== before;) {
+    let before
+    do {
       before = this.messages.completed
       await yieldTurn()
-    }
+    } while (this.messages.busy && this.messages.completed !== before)
     this.close(error)
   }
 

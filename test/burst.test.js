@@ -159,11 +159,11 @@ test('a send is answered after the messages before it are stored, and what came 
   const { engine, db, input, acks, push } = receiver(t)
   const events = messages(80)
   const send = engine.call('push', { uuid: 'mine' }).then(() => stored(db))
-  push([...events, ...sent(1, 'mine')])
+  push([...events, ...sent(1, 'mine'), { event: 'send_confirm', uuid: 'mine', ok: true, ack: 'ack again' }])
   input.end()
   assert.deepEqual(await send, [...ids(events), 'mine'])
   await engine.closed.promise
-  assert.deepEqual(acks, [...events.map(({ ack }) => ack), 'ack mine'])
+  assert.deepEqual(acks, [...events.map(({ ack }) => ack), 'ack mine', 'ack again'])
 })
 
 test('a send whose message did not fit in the queue is not confirmed to the engine', async t => {
@@ -184,37 +184,54 @@ test('a send whose message did not fit in the queue is not confirmed to the engi
   assert.ok(!acks.includes('ack mine'))
 })
 
-test('a confirmation that arrives together with the failure of its send is stored', async t => {
-  const { provider, engine, db, acks, push, settled } = receiver(t)
-  prepare(provider)
-  const send = engine.call('push', { uuid: 'sent' })
-  push([{ id: 1, error: 'unconfirmed' }, sent(1, 'sent')[0]])
-  await assert.rejects(send, { code: 'unconfirmed' })
-  await settled()
-  assert.ok(stored(db).includes('sent'))
-  assert.equal(provider.proposal('one').state, 'accepted')
-  assert.deepEqual(acks, ['ack sent'])
-})
-
-test('what a send does with its answer comes before the events after it', { timeout: 20000 }, async t => {
+// A connected provider whose engine leaves the answer of each send to the test.
+async function sender(t) {
   liveFixture(t)
   const provider = new OpenBubbles()
   t.after(() => { provider.engine.close(); provider.db.close() })
   await provider.connect()
-  const { engine, db } = provider
+  const { engine } = provider
+  const { write } = engine.output
+  let asked
+  t.mock.method(engine.output, 'write', line => {
+    const request = JSON.parse(line)
+    return request.method === 'push' ? asked.resolve(request) : write.call(engine.output, line)
+  })
   const receive = events => engine.child.stdio[3].push(Buffer.from(events.map(event => JSON.stringify(event) + '\n').join('')))
-  for (const [i, before] of [[], messages(1), messages(40)].entries()) {
-    receive([message(`read ${i}`, i)])
-    await until(() => stored(db).includes(`read ${i}`))
-    const { write } = engine.output
-    const asked = Promise.withResolvers()
-    engine.output.write = line => JSON.parse(line).method === 'push' ? asked.resolve(JSON.parse(line).id) : write.call(engine.output, line)
-    const deciding = provider.decide(provider.propose('read', { chat: ann, target: `read ${i}`, request_id: `read-${i}` }), true)
-    receive([...before, { id: await asked.promise, result: { message: `read ${i}`, sent: true } }, frame('mark_unread', `read ${i}`, 9)])
-    assert.equal((await deciding).state, 'accepted')
-    engine.output.write = write
+  receive([message('hello', 0)])
+  await until(() => stored(provider.db).includes('hello'))
+  const decide = async (kind, input, answer) => {
+    asked = Promise.withResolvers()
+    const request_id = crypto.randomUUID()
+    const deciding = provider.decide(provider.propose(kind, { chat: ann, request_id, ...input }), true)
+    receive(answer(await asked.promise))
+    return deciding
+  }
+  return { provider, engine, db: provider.db, decide }
+}
+
+test('a confirmation that arrives together with the failure of its send counts', { timeout: 20000 }, async t => {
+  const { provider, db, decide } = await sender(t)
+  for (const before of [[], messages(1), messages(20)]) {
+    let uuid
+    const { state } = await decide('send', { text: 'mine' }, request => {
+      ({ uuid } = request)
+      return [...before, { id: request.id, error: 'unconfirmed' }, sent(1, uuid)[0]]
+    })
+    assert.equal(state, 'accepted')
+    assert.ok(stored(db).includes(uuid))
+  }
+  assert.equal(provider.engine.skipped, 0)
+})
+
+test('what a send does with its answer comes before the events after it', { timeout: 20000 }, async t => {
+  const { engine, db, decide } = await sender(t)
+  for (const before of [[], messages(1), messages(40)]) {
+    const { state } = await decide('read', { target: 'hello' }, ({ id }) =>
+      [...before, { id, result: { message: 'hello', sent: true } }, frame('mark_unread', 'hello', 9)])
+    assert.equal(state, 'accepted')
     await engine.received
-    assert.equal(db.prepare('SELECT read FROM messages WHERE id=?').get(`read ${i}`).read, null)
+    assert.equal(db.prepare('SELECT read FROM messages WHERE id=?').get('hello').read, null)
   }
 })
 
