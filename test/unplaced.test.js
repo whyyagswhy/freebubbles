@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { saveAccess } from '../src/access.js'
@@ -7,6 +8,7 @@ import { formatOutput } from '../src/output.js'
 import { People } from '../src/people.js'
 import { OpenBubbles } from '../src/provider.js'
 import { act } from '../src/send.js'
+import { indexReplies } from '../src/unplaced.js'
 import { cli, liveFixture } from './support.js'
 
 const me = 'mailto:me@example.invalid'
@@ -524,6 +526,20 @@ test('an import works when the index of replies cannot be made', { timeout: 4000
   provider.db.exec('DROP TABLE by_reply')
   await update(provider)
   assert.ok(provider.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_reply'").get())
+})
+
+test('the index of replies does not take the last space of a disk', async t => {
+  const { db } = await open(t)
+  const made = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='by_reply'").get())
+  t.after(syncBuiltinESMExports)
+  const disk = t.mock.method(fs, 'statfsSync', () => ({ bavail: 2, bsize: 4096 }))
+  syncBuiltinESMExports()
+  indexReplies(db)
+  assert.equal(made(), false)
+  disk.mock.restore()
+  syncBuiltinESMExports()
+  indexReplies(db)
+  assert.equal(made(), true)
 })
 
 test('messages stay in their group when iCloud no longer has its chat record', { timeout: 40000 }, async t => {
