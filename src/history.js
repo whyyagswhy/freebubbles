@@ -111,11 +111,12 @@ function reconcileGroups(db) {
     WHERE h.chat LIKE 'group:%' AND h.chat<>m.chat AND m.chat NOT GLOB 'history:*'`).all()
   const move = db.prepare(`UPDATE messages AS m SET chat=h.chat FROM history h
     WHERE m.chat=? AND m.id=h.id AND h.chat LIKE 'group:%'`)
-  const prune = db.prepare('DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=?)')
+  const prune = db.prepare(`DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=chats.id)
+    AND NOT EXISTS (SELECT 1 FROM temp.fresh f JOIN temp.history h ON h.id=f.id WHERE h.chat=chats.id)`)
   for (const { id, members } of groups) {
     if (id.startsWith('group:') && id !== memberGroup(members)) continue
     move.run(id)
-    prune.run(id, id)
+    prune.run(id)
   }
 }
 
