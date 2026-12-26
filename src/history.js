@@ -51,8 +51,8 @@ function prepareStore(db) {
   if (missing('import_chats', 'group_id', 'own').length || mixed) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
-const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
-const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
+const staging = { 'history-chats': ['import_chats', 'import_keys'], 'history-messages': ['import_items'], 'history-attachments': ['import_files'] }
+const discard = (db, tables = ['import_state', ...Object.values(staging).flat()]) => db.exec(tables.map(table => `DELETE FROM ${table};`).join(''))
 const lastImport = db => db.prepare("SELECT token since FROM import_state WHERE phase='changes'").get()
 
 async function request(method, params) {
@@ -61,25 +61,32 @@ async function request(method, params) {
   return result
 }
 
-async function stage(db, method, schema, save) {
+async function stage(db, method, limit, schema, save, refresh = false) {
   const state = db.prepare('SELECT token, done, coalesce(stalled, 0) stalled FROM import_state WHERE phase=?')
   const record = db.prepare(`INSERT INTO import_state VALUES (?,?,?,?)
     ON CONFLICT(phase) DO UPDATE SET token=excluded.token, done=excluded.done, stalled=excluded.stalled`)
   const resumed = state.get(method)
-  if (resumed?.done) return
-  if (resumed?.token) await retryBusy(db, () => record.run(method, resumed.token, 0, resumed.stalled + 1), { worker: true })
-  const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish() })
+  if (resumed?.done && !refresh) return
+  const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish(), restarted: z.boolean().optional() })
   let token = resumed?.token ?? undefined
+  let checkToken = token && resumed.stalled >= limit
+  if (token && !checkToken) await retryBusy(db, () => record.run(method, token, 0, resumed.stalled + 1), { worker: true })
+  let replaying = false
   do {
-    const { items, next, token: latest } = page.parse(await request(method, { token }))
+    const { items, next, token: latest, restarted } = page.parse(await request(method, { token, checkToken }))
     check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
     await retryBusy(db, () => transaction(db, () => {
+      if (restarted) discard(db, staging[method])
       for (const item of items) {
         const parsed = schema.safeParse(item)
         if (parsed.success) save(parsed.data)
       }
       record.run(method, next ?? latest ?? null, next === null ? 1 : 0, 0)
     }), { worker: true })
+    checkToken = false
+    replaying ||= restarted
+    const advanced = next === null ? items.length > 0 || latest !== token : !replaying
+    if (advanced) parentPort.postMessage({ advanced: true })
     token = next
   } while (token)
 }
@@ -235,12 +242,13 @@ function publish(db, since) {
 
 // After a full import, the tokens and the date limit stay, so that the next request with `changes` brings only what is new in iCloud.
 async function importHistory(db, { since, attachments, changes }) {
+  let limit
   await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
     const last = lastImport(db)
-    const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
+    limit = last ? 6 : 1
     if (last && changes) since = last.since ?? undefined
-    if (stalled || (last && !changes)) discard(db)
+    if (last && !changes) discard(db)
   }), { worker: true })
   indexReplies(db)
   indexSenders(db)
@@ -249,19 +257,22 @@ async function importHistory(db, { since, attachments, changes }) {
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
   const oldKey = db.prepare('INSERT OR IGNORE INTO import_links VALUES (lower(?),?)')
-  await stage(db, 'history-chats', cloudChat, ({ id, keys, old_keys, members, title, service, group_id, own }) => {
+  const refreshChats = Boolean(db.prepare("SELECT 1 FROM import_state WHERE phase='history-chats' AND done=1 AND token IS NOT NULL").get())
+  const chats = () => stage(db, 'history-chats', limit, cloudChat, ({ id, keys, old_keys, members, title, service, group_id, own }) => {
     chat.run(id, title ?? null, JSON.stringify(members), group_id ?? null, service === 'sms' ? null : own ?? null)
     for (const name of keys) key.run(name, id)
     for (const name of old_keys) oldKey.run(name, id)
-  })
+  }, refreshChats)
+  if (!refreshChats) await chats()
   const item = db.prepare('INSERT OR IGNORE INTO import_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-  await stage(db, 'history-messages', cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
+  await stage(db, 'history-messages', limit, cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
     new Date(m.time).toISOString(), m.service ?? null, m.text ?? null, m.reply_to ?? null, m.reaction ?? null,
     JSON.stringify((m.files ?? []).map((file, idx) => typeof file === 'string' ? { id: file, part: idx } : file)),
     m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})))
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
-  await stage(db, 'history-attachments', cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
+  await stage(db, 'history-attachments', limit, cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
     f.uti ?? null, f.size ?? null))
+  if (refreshChats) await chats()
   const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result

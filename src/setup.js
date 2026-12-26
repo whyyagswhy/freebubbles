@@ -66,6 +66,7 @@ export async function followHistory(provider) {
     } catch (error) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
       waited = error.waited ?? 0
+      if (error.advanced) retry = 60000
     }
     // The time spent on asking again for a page counts, so it never puts the next attempt off.
     for (; waited >= retry; retry = Math.min(retry * 2, 3600000)) waited -= retry

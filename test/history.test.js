@@ -110,7 +110,7 @@ test('download saves an attachment that came from the iCloud import', t => {
   assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
 })
 
-test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
+test('an interrupted import resumes from its token, and starts a list over only when iCloud refuses the token', t => {
   const home = fixture(t)
   cli('setup')
   process.env.FAKE_LOG = join(home, 'requests')
@@ -121,9 +121,8 @@ test('an interrupted import resumes from its token and restarts after a stalled 
   delete process.env.FAKE_FAILURE
   const log = requests(home).length
   assert.equal(cli('history', 'import').imported_messages, 2)
-  const restarted = requests(home).slice(log)
-  assert.ok(restarted.includes('history-chats '))
-  assert.ok(restarted.includes('history-messages '))
+  assert.deepEqual(requests(home).slice(log).filter(line => line.startsWith('history-')),
+    ['history-messages page2', 'history-attachments'])
 
   process.env.FAKE_FAILURE = 'history_failed'
   assert.equal(cli('history', 'import').error.code, 'history_failed')
