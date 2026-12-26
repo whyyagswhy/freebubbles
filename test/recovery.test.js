@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { saveAccess } from '../src/access.js'
-import { append, processLock } from '../src/data.js'
+import { append, lockHeld, Problem, processLock } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
@@ -755,6 +756,85 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   assert.equal(has(provider, 'missed'), undefined)
   provider.engine.child.kill('SIGKILL')
   await until(() => has(provider, 'missed'))
+})
+
+// Every request for page 2 fails after `ms`, until `left` of them have.
+function breakPage(engine, left, ms = 0) {
+  const call = engine.call.bind(engine)
+  const asked = []
+  engine.call = async (method, params) => {
+    if (params?.token !== 'page2' || engine.failure) return call(method, params)
+    const request = { start: performance.now() }
+    asked.push(request)
+    if (asked.length > left) return call(method, params)
+    await sleep(ms)
+    request.end = performance.now()
+    throw new Problem('history_failed', 'The line is down.')
+  }
+  return asked
+}
+
+for (const [where, ms, patience] of [['a terminal', 0], ['the background', 1300, 3000]]) test(`a page that fails in ${where} is asked for again, so the import goes on and keeps its pages`, { timeout: 30000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_LOG = join(home, 'requests')
+  const provider = open(t)
+  await provider.connect()
+  const asked = breakPage(provider.engine, 1, ms)
+  assert.equal((await provider.syncHistory({ patience })).imported_messages, 2)
+  assert.equal(asked.length, 2)
+  assert.ok(asked[1].start - asked[0].end >= Math.max(ms, 1000) - 10, 'sends get as much time as the failed request took')
+  assert.deepEqual(lines(process.env.FAKE_LOG).filter(line => line.startsWith('history-')),
+    ['history-chats ', 'history-messages ', 'history-messages page2', 'history-attachments'])
+})
+
+test('while a page waits to be asked for again, a send goes out and a stop is quick', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const asked = breakPage(provider.engine, Infinity)
+  const ended = provider.syncHistory({ patience: 420000 }).catch(error => error)
+  await until(() => asked.length === 3)
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: friend, text: 'now' })).state, 'sent')
+  await until(() => asked.length === 4)
+  const start = performance.now()
+  await provider.end()
+  assert.ok((await ended).waited > 6000, 'the next attempt counts from the first failure, also when the engine closes')
+  assert.ok(performance.now() - start < 5000, 'the next request was 8 seconds away')
+  assert.equal(asked.length, 4)
+  assert.equal(lockHeld('import.lock'), false)
+})
+
+test('time spent on asking again for a page never puts the next attempt off', { timeout: 30000 }, async t => {
+  box(t)
+  const attempts = async (choice, spent) => {
+    saveHistory(choice)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    syncBuiltinESMExports()
+    const minutes = []
+    let now = 0
+    const provider = { online() {}, engine: {}, async syncHistory({ patience }) {
+      minutes.push(Math.round(now / 60000))
+      if (patience) now += spent
+      throw Object.assign(new Problem('history_failed', 'The line is down.'), patience && { waited: spent })
+    } }
+    const following = followHistory(provider)
+    while (now < 250 * 60000) {
+      await new Promise(setImmediate)
+      t.mock.timers.tick(1000)
+      now += 1000
+    }
+    provider.ended = true
+    t.mock.timers.tick(3600000)
+    await following
+    t.mock.timers.reset()
+    syncBuiltinESMExports()
+    return minutes
+  }
+  const today = [0, 1, 3, 7, 15, 31, 63, 123, 183, 243]
+  assert.deepEqual(await attempts('imported', 423000), today)
+  assert.deepEqual(await attempts('wanted', 0), today)
+  assert.deepEqual(await attempts('wanted', 423000), [0, 15, 31, 63, 123, 183, 243])
 })
 
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {
