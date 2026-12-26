@@ -44,12 +44,10 @@ export function createServer(session, { access = 'read', guard = () => {}, local
   const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {}, ...(era === 'modern' && tasksCapability) }, instructions: instructions(local) })
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
     (!tool.write || level() !== 'read'))
-  const shown = { tasks: false }
-  server.setRequestHandler('tools/list', (request, context) => {
-    shown.tasks = era === 'modern' && takesTasks(context)
-    return { tools: tools.filter(offered).map(tool => describe(tool, { local, origin, tasks: shown.tasks })) }
-  })
-  if (era === 'modern') serveTasks(server, session, { owner, guard, shown, local, access: allowed })
+  const modern = era === 'modern'
+  server.setRequestHandler('tools/list', (request, context) =>
+    ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin, tasks: modern && takesTasks(context) })) }))
+  if (modern) serveTasks(server, session, { owner, guard, local, access: allowed })
   server.setRequestHandler('tools/call', async ({ params }, context) => {
     let result
     try {
@@ -57,7 +55,7 @@ export function createServer(session, { access = 'read', guard = () => {}, local
       check(tool && (local || !tool.saves), 'unknown_tool', 'Choose a tool from tools/list.')
       check(!tool.write || local || session.provider.writable, 'read_only', 'This is an offline archive. It cannot send.')
       check(local || !tool.write || allowed() !== 'read', 'insufficient_scope', 'Sending requires messages:write.')
-      result = await session.run(tool, params.arguments ?? {}, { local, access: allowed, maxWait, signal: context.mcpReq.signal })
+      result = await session.run(tool, params.arguments ?? {}, { local, modern, access: allowed, maxWait, signal: context.mcpReq.signal })
       if (!tool.write) guard()
       delete result.handles
     } catch (error) {

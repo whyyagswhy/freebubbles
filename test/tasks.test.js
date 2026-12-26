@@ -7,8 +7,9 @@ import test from 'node:test'
 import { z } from 'zod'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { openDatabase } from '../src/data.js'
-import { OpenBubbles } from '../src/provider.js'
+import { append, openDatabase } from '../src/data.js'
+import { OpenBubbles, Simulator } from '../src/provider.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, isolate, liveFixture, service } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -76,10 +77,9 @@ test('a client without tasks sees what it saw before', { timeout: 30000 }, async
   const extended = await offered(able)
   assert.ok(Buffer.byteLength(JSON.stringify({ tools: extended })) < 12000)
   assert.deepEqual([longest(await offered(old)), longest(extended)], [45, 86400])
-  for (const { call } of [old, plain]) {
-    assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
-    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
-  }
+  for (const { call } of [old, plain]) assert.deepEqual((await call('wait_for_messages', { timeout: 1 })).messages, [])
+  assert.equal((await old.call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+  assert.equal((await plain.call('wait_for_messages', { timeout: 86401 })).error.code, 'invalid_input')
   const { taskId } = await able.call('wait_for_messages')
   await assert.rejects(plain.get(taskId), { code: -32021 })
   await assert.rejects(old.client.request({ method: 'tasks/get', params: { taskId } }, anything))
@@ -104,10 +104,9 @@ test('HTTP keeps the old limits without tasks and separates local tokens', async
   const old = await open('read', { tasks: false, mode: 'legacy' })
   const plain = await open('read', { tasks: false })
   assert.deepEqual((await old.client.listTools()).tools, (await plain.client.listTools()).tools)
-  for (const { call } of [old, plain]) {
-    assert.deepEqual((await call('wait_for_messages', { timeout: 0 })).messages, [])
-    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
-  }
+  for (const { call } of [old, plain]) assert.deepEqual((await call('wait_for_messages', { timeout: 0 })).messages, [])
+  assert.equal((await old.call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+  assert.equal((await plain.call('wait_for_messages', { timeout: 86401 })).error.code, 'invalid_input')
   const writer = await open('write')
   const reader = await open('read')
   const { taskId } = await writer.call('wait_for_messages')
@@ -118,18 +117,79 @@ test('HTTP keeps the old limits without tasks and separates local tokens', async
   assert.equal(resultType, 'complete')
 })
 
-test('a call that cannot become a task may still ask for the long wait that the list offered', { timeout: 30000 }, async t => {
-  box(t)
-  const { receive } = await receiver(t)
-  const { client, ask } = await agent(t)
-  await client.listTools()
-  const wait = timeout => ask('tools/call', { name: 'wait_for_messages', arguments: { timeout }, _meta: { 'io.modelcontextprotocol/clientCapabilities': {} } })
-  const long = wait(86400)
-  setTimeout(receive, 500, 'answer')
-  const reply = await long
-  assert.equal(reply.resultType, undefined)
-  assert.deepEqual(JSON.parse(reply.content[0].text).messages.map(message => message.id), ['answer'])
-  assert.equal(JSON.parse((await wait(86401)).content[0].text).error.code, 'invalid_input')
+for (const via of ['stdio', 'HTTP']) {
+  test(`each ${via} call uses its own capabilities and the same default`, { timeout: 30000 }, async t => {
+    const home = isolate(t)
+    let transport
+    if (via === 'stdio') {
+      transport = new StdioClientTransport({ command: process.execPath, args: ['bin/freebubbles', '--mode', 'demo', 'mcp'], env: { ...process.env } })
+    } else {
+      const { resource } = await service(t)
+      const token = await readFile(join(home, 'demo', 'read.token'), 'utf8')
+      transport = new StreamableHTTPClientTransport(new URL(resource), { requestInit: { headers: { Authorization: `Bearer ${token}` } } })
+    }
+    const { ask } = await agent(t, { transport })
+    const request = (capable, method, params = {}) => ask(method, {
+      ...params, _meta: { 'io.modelcontextprotocol/clientCapabilities': capable ? { extensions: { [extension]: {} } } : {} }
+    })
+    const list = async capable => (await request(capable, 'tools/list')).tools
+      .find(t => t.name === 'wait_for_messages').inputSchema.properties.timeout
+    const wait = (capable, args = {}) => request(capable, 'tools/call', { name: 'wait_for_messages', arguments: args })
+    const without = await list(false)
+    const defaulted = await wait(true)
+    assert.deepEqual([without.default, without.maximum, defaulted.resultType, defaulted.ttlMs], [30, 45, 'task', 86430000])
+    await request(true, 'tasks/cancel', { taskId: defaulted.taskId })
+    const withTasks = await list(true)
+    assert.deepEqual([withTasks.default, withTasks.maximum], [30, 86400])
+    const long = await wait(true, { timeout: 86400 })
+    assert.deepEqual([long.resultType, long.ttlMs], ['task', 172800000])
+    await request(true, 'tasks/cancel', { taskId: long.taskId })
+    const reply = await wait(false, { timeout: 86400, after: 0 })
+    assert.equal(reply.resultType, undefined)
+    assert.deepEqual(JSON.parse(reply.content[0].text).messages.map(m => m.id), ['m1', 'm2'])
+    for (const timeout of [86401, 46.5, '46']) {
+      assert.equal(JSON.parse((await wait(false, { timeout })).content[0].text).error.code, 'invalid_input')
+    }
+  })
+}
+
+function demoMessage(db, id) {
+  assert.equal(append(db, { chats: [], messages: [{ chat: 'picnic', id, sender: 'jo',
+    time: new Date().toISOString(), text: id, content: {} }] }).inserted, 1)
+}
+
+test('a capped modern wait gives exact retry arguments without dropping the next arrival', async t => {
+  isolate(t)
+  const demo = new Simulator()
+  t.after(() => demo.db.close())
+  const wait = args => invoke(demo, tools.find(t => t.name === 'wait_for_messages'), args, { modern: true, maxWait: 1 })
+  const empty = await wait({ chat: 'picnic', timeout: 86400 })
+  assert.deepEqual([empty.messages, empty.remaining_seconds, empty.retry], [[], 86399, { chat: 'picnic', after: 2, timeout: 1 }])
+  demoMessage(demo.db, 'arrived between calls')
+  const next = await wait(empty.retry)
+  assert.deepEqual(next.messages.map(m => m.id), ['arrived between calls'])
+  assert.equal(next.retry, undefined)
+  assert.deepEqual((await wait({ after: next.cursor, timeout: 0 })).messages, [])
+})
+
+test('a poll after the deadline preserves late arrivals without authorizing an action', { timeout: 20000 }, async t => {
+  const home = isolate(t)
+  const demo = new Simulator()
+  t.after(() => demo.db.close())
+  const { resource } = await service(t, { shared: demo })
+  const token = await readFile(join(home, 'demo', 'read.token'), 'utf8')
+  const { call, get } = await agent(t, { transport: new StreamableHTTPClientTransport(new URL(resource),
+    { requestInit: { headers: { Authorization: `Bearer ${token}` } } }) })
+  const task = await call('wait_for_messages', { chat: 'picnic', timeout: 1 })
+  demo.db.prepare('UPDATE tasks SET ends=? WHERE id=?').run(Date.now() - 1, task.taskId)
+  demoMessage(demo.db, 'late catch-up')
+  const complete = await get(task.taskId)
+  const answer = JSON.parse(complete.result.content[0].text)
+  assert.deepEqual([answer.deadline_passed, ids({ answer })], [true, ['late catch-up']])
+  assert.match(answer.next, /not permission/)
+  assert.deepEqual((await get(task.taskId)).result, complete.result)
+  assert.deepEqual((await call('wait_for_messages', { after: answer.cursor, timeout: 0 })).messages, [])
+  assert.equal(demo.db.prepare('SELECT count(*) AS n FROM proposals').get().n, 0)
 })
 
 test('a wait becomes a task that ends once, as soon as the message arrives', { timeout: 30000 }, async t => {
