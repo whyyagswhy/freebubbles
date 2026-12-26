@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
-import { Server } from '@modelcontextprotocol/server'
+import { CLIENT_CAPABILITIES_META_KEY, ResourceNotFoundError, Server } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
@@ -8,6 +8,7 @@ import { check } from './data.js'
 import { configured } from './engine.js'
 import { openProvider } from './provider.js'
 import { failure, invoke, parseInput, schemaFor, tools } from './tools.js'
+import { digestResource, digestUri, readDigestResource, supportsApps, uiCapabilities } from './unread-app.js'
 
 export const readScope = 'messages:read'
 export const writeScope = 'messages:write'
@@ -25,26 +26,51 @@ function schemaOf(tool, local) {
     ['minLength', 'maxLength', 'minItems', 'maxItems'].includes(key) || value === Number.MAX_SAFE_INTEGER ? undefined : value))
 }
 
-function describe(tool, { local, origin }) {
+function describe(tool, { local, origin, apps }) {
   const securitySchemes = [{ type: 'oauth2', scopes: tool.write ? [readScope, writeScope] : [readScope] }]
+  const ui = apps && { visibility: ['model'], ...(tool.name === 'list_chats' && { resourceUri: digestUri }) }
   return {
     name: tool.name, title: tool.title, description: !local && tool.remote?.description || tool.description,
     inputSchema: schemaOf(tool, local),
     annotations: { title: tool.title, readOnlyHint: !tool.hints, destructiveHint: false, openWorldHint: Boolean(tool.write), ...tool.hints },
-    ...(origin && { securitySchemes, _meta: { securitySchemes } })
+    ...(origin && { securitySchemes }),
+    ...((origin || ui) && { _meta: { ...(origin && { securitySchemes }), ...(ui && { ui }) } })
   }
 }
 
-export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait } = {}) {
+export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait, era } = {}) {
   const level = typeof access === 'function' ? access : () => access
   const allowed = () => {
     guard()
     return level()
   }
-  const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {} }, instructions: instructions(local) })
+  const canNegotiateApps = era === 'modern' || local
+  const server = new Server({ name: 'freebubbles', version: pkg.version }, {
+    capabilities: { tools: {}, ...(canNegotiateApps && uiCapabilities) }, instructions: instructions(local)
+  })
+  const apps = ({ mcpReq: { envelope } }) => canNegotiateApps && supportsApps(
+    era === 'modern' ? envelope?.[CLIENT_CAPABILITIES_META_KEY] : server.getClientCapabilities())
+  if (canNegotiateApps) {
+    server.setRequestHandler('resources/list', (_request, context) => {
+      guard()
+      return { resources: apps(context) ? [digestResource] : [] }
+    })
+    server.setRequestHandler('resources/templates/list', () => {
+      guard()
+      return { resourceTemplates: [] }
+    })
+    server.setRequestHandler('resources/read', ({ params: { uri } }, context) => {
+      guard()
+      if (!apps(context) || uri !== digestUri) throw new ResourceNotFoundError(uri)
+      return { contents: [readDigestResource()] }
+    })
+  }
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
     (!tool.write || level() !== 'read'))
-  server.setRequestHandler('tools/list', () => ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin })) }))
+  server.setRequestHandler('tools/list', (_request, context) => {
+    const options = { local, origin, apps: apps(context) }
+    return { tools: tools.filter(offered).map(tool => describe(tool, options)) }
+  })
   server.setRequestHandler('tools/call', async ({ params }, context) => {
     let result
     try {
@@ -119,7 +145,7 @@ class LocalSession extends Session {
 export async function runStdio(mode) {
   const session = new LocalSession(mode)
   const ended = Promise.withResolvers()
-  serveStdio(() => createServer(session, { local: true, access: () => readAccess(session.provider.storage) }))
+  serveStdio(({ era }) => createServer(session, { era, local: true, access: () => readAccess(session.provider.storage) }))
   process.stdin.once('end', ended.resolve).once('close', ended.resolve)
   process.stdout.once('error', ended.resolve)
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, ended.resolve)

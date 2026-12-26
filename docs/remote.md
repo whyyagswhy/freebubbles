@@ -71,6 +71,12 @@ Claude Code on another machine can sign in: run `claude mcp add --transport http
 
 Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size. A remote app cannot send photos or files.
 
+## Unread digest
+
+An MCP Apps host that advertises `text/html;profile=mcp-app` can show a card for `list_chats` with `unread: true`. Expand a chat to see the messages already in the result. Opening the card or expanding a chat does not fetch more messages or mark anything read.
+
+The card works over stdio and MCP `2026-07-28` HTTP. Older stateless HTTP connections and clients that do not render the card still get the same plain tool result.
+
 ## If it does not work
 
 Run `freebubbles remote status`. It says what is wrong and what to run.

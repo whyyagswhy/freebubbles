@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Unread iMessages</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --surface: light-dark(#fff, #191d26);
+    --ink: light-dark(#18233a, #f0f4ff);
+    --muted: light-dark(#52617a, #abb8d0);
+    --line: light-dark(#dde5f1, #343e51);
+    --accent: light-dark(#174db1, #a9c8ff);
+    --wash: light-dark(#eaf2ff, #273b5e);
+    --hover: light-dark(#f6f8fd, #222937);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+  main { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  header { padding: 15px 16px 13px; }
+  .label { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+  h1 { margin: 3px 0 0; font-size: 22px; letter-spacing: -.04em; line-height: 1.2; }
+  p { margin: 0; }
+  .note, time, .preview { color: var(--muted); font-size: 13px; }
+  header p { margin-top: 5px; }
+  #chats { max-block-size: 27rem; overflow: auto; }
+  details { border-top: 1px solid var(--line); }
+  summary {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto 10px; align-items: center;
+    gap: 12px; min-height: 58px; padding: 9px 16px; cursor: pointer; list-style: none;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover, details[open] summary { background: var(--hover); }
+  summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+  summary strong, .preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { padding: 2px 8px; border-radius: 20px; color: var(--accent); background: var(--wash); font-size: 12px; font-weight: 700; }
+  .chevron { width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  details[open] .chevron { transform: rotate(225deg); }
+  .messages { margin: 0; padding: 0 16px; list-style: none; }
+  .messages li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .messages li:last-child { border: 0; }
+  .sender { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; overflow-wrap: anywhere; }
+  .text { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .incomplete { padding: 8px 16px; }
+  footer { padding: 9px 16px; border-top: 1px solid var(--line); }
+</style>
+<main hidden>
+  <header>
+    <div class="label">Freebubbles · Unread</div>
+    <h1>Unread iMessages</h1>
+    <p id="status" class="note" role="status"></p>
+  </header>
+  <div id="chats"></div>
+  <footer id="more" class="note" hidden>More unread chats may be available. This card only shows the returned page.</footer>
+</main>
+<script>
+  const card = document.querySelector('main')
+  const status = document.querySelector('#status')
+  const list = document.querySelector('#chats')
+  const more = document.querySelector('#more')
+  const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+  const protocolVersion = '2026-01-26'
+  let hostOrigin, observer
+  let unread = false
+
+  function element(tag, text = '', className = '') {
+    const node = document.createElement(tag)
+    node.textContent = text
+    node.className = className
+    return node
+  }
+
+  function messageText([, , text, details]) {
+    if (text) return text
+    if (details?.files?.length) return 'Attachment'
+    if (details?.reacted) return `Reaction: ${details.reacted}`
+    if (details?.unreacted) return `Removed reaction: ${details.unreacted}`
+    return 'No text'
+  }
+
+  function chatRow(chat) {
+    const row = element('details')
+    row.name = 'chat'
+    const summary = element('summary')
+    const label = element('span')
+    const name = element('strong', chat.name || chat.chat)
+    const preview = element('span', messageText(chat.messages.at(-1) ?? []), 'preview')
+    name.dir = preview.dir = 'auto'
+    const count = element('span', chat.unread, 'badge')
+    count.setAttribute('aria-label', `${chat.unread} unread`)
+    const arrow = element('span', '', 'chevron')
+    arrow.setAttribute('aria-hidden', 'true')
+    label.append(name, preview)
+    summary.append(label, count, arrow)
+    row.append(summary)
+    const messages = element('ol', '', 'messages')
+    for (const message of chat.messages) {
+      const [time, from, , details] = message
+      const item = element('li')
+      const byline = element('div', '', 'sender')
+      byline.append(element('bdi', from))
+      const date = new Date(time)
+      if (Number.isFinite(date.getTime())) {
+        const stamp = element('time', clock.format(date))
+        stamp.dateTime = time
+        byline.append(stamp)
+      }
+      const body = element('p', messageText(message), 'text')
+      body.dir = 'auto'
+      item.append(byline, body)
+      if (details?.truncated) item.append(element('p', 'Text shortened in this digest.', 'note'))
+      messages.append(item)
+    }
+    if (chat.left_out > 0) row.append(element('p', `${chat.left_out} older unread ${chat.left_out === 1 ? 'message' : 'messages'} not included.`, 'note incomplete'))
+    row.append(messages)
+    return row
+  }
+
+  function render(result) {
+    let digest
+    try {
+      if (!result?.isError) digest = JSON.parse(result?.content?.find(block => block.type === 'text')?.text)
+    } catch {}
+    list.replaceChildren()
+    more.hidden = true
+    if (!Array.isArray(digest?.chats) || !digest.chats.every(chat =>
+      Number.isSafeInteger(chat?.unread) && Array.isArray(chat.messages) && chat.messages.every(Array.isArray))) {
+      status.textContent = 'Digest unavailable. See the chat for the tool result.'
+      return
+    }
+    const { chats, older } = digest
+    more.hidden = older === undefined
+    if (!chats.length) {
+      status.textContent = 'No unread chats in this result.'
+      return
+    }
+    const count = chats.reduce((n, chat) => n + chat.unread, 0)
+    status.textContent = `${count} unread in ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}${more.hidden ? '' : ' on this page'}.`
+    list.append(...chats.map(chatRow))
+  }
+
+  function send(fields) {
+    parent.postMessage({ jsonrpc: '2.0', ...fields }, hostOrigin && hostOrigin !== 'null' ? hostOrigin : '*')
+  }
+
+  function applyContext(context) {
+    if (['light', 'dark'].includes(context?.theme)) document.documentElement.style.colorScheme = context.theme
+  }
+
+  function receive(event) {
+    const msg = event.data
+    if (event.source !== parent || (hostOrigin !== undefined && event.origin !== hostOrigin) || msg?.jsonrpc !== '2.0') return
+    if (hostOrigin === undefined) {
+      if (msg.id !== 1 || msg.method || msg.result?.protocolVersion !== protocolVersion) return
+      hostOrigin = event.origin
+      applyContext(msg.result.hostContext)
+      send({ method: 'ui/notifications/initialized', params: {} })
+      observer = new ResizeObserver(() => {
+        send({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(card.getBoundingClientRect().height) } })
+      })
+      observer.observe(card)
+      return
+    }
+    switch (msg.method) {
+      case 'ui/notifications/tool-input':
+        unread = msg.params?.arguments?.unread === true
+        card.hidden = !unread
+        if (unread) status.textContent = 'Loading unread chats…'
+        break
+      case 'ui/notifications/tool-result':
+        if (unread) render(msg.params)
+        break
+      case 'ui/notifications/tool-cancelled':
+        if (unread) render()
+        break
+      case 'ui/notifications/host-context-changed':
+        applyContext(msg.params)
+        break
+      case 'ping':
+        if (msg.id !== undefined) send({ id: msg.id, result: {} })
+        break
+      case 'ui/resource-teardown':
+        observer.disconnect()
+        list.replaceChildren()
+        card.hidden = true
+        window.removeEventListener('message', receive)
+        if (msg.id !== undefined) send({ id: msg.id, result: {} })
+        break
+    }
+  }
+
+  if (window !== parent) {
+    window.addEventListener('message', receive)
+    send({ id: 1, method: 'ui/initialize', params: {
+      protocolVersion, appInfo: { name: 'Freebubbles unread digest', version: '1' }, appCapabilities: { availableDisplayModes: ['inline'] }
+    } })
+  }
+</script>
+</html>

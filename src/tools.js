@@ -94,7 +94,7 @@ export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
     title: 'Check iMessage status',
-    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
+    description: `Check connection, send access (read, ask or send), SMS (on, off, no_phone or unknown), and setup. Use after a failure or when asked about setup. Other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? nextStep(state) : { next: state.connected ? undefined : setupFirst }
       if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
@@ -108,7 +108,7 @@ export const tools = [
   {
     command: 'chats', args: ['query'], name: 'list_chats',
     title: 'List chats',
-    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent conversations or to find a group. With unread it returns the unread messages of all chats: one call to catch up, without read_chat. To look up one person's phone or email, use find_contact.`,
+    description: `List chats newest first with members, last message and unread count. Use unread to catch up in one call without read_chat. Use find_contact for a phone or email.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
       unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
@@ -124,7 +124,7 @@ export const tools = [
   {
     command: 'read', args: ['chat'], name: 'read_chat',
     title: 'Read a chat',
-    description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
+    description: `Read one chat's newest messages in sent order without marking them read. Use before replying or to verify a send. Use search_messages to find words.`,
     schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
     call({ provider, people }, { chat, since, before, limit }) {
       const row = people.findChat(chat)
@@ -138,7 +138,7 @@ export const tools = [
   {
     command: 'search', args: ['query'], name: 'search_messages',
     title: 'Search messages',
-    description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
+    description: `Find an exact word or phrase in one or all chats, newest first. Use read_chat to follow a conversation.`,
     schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
       from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
       until: when.optional().describe('Only before this time. A date includes that whole day'),
@@ -153,7 +153,7 @@ export const tools = [
   {
     command: 'contacts', args: ['query'], name: 'find_contact',
     title: 'Find a contact',
-    description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    description: `Find people by name, phone or email. Returns each match's phones, emails and chat, if any. Use to tell apart shared names. Use list_chats for groups.`,
     schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
       const { contacts } = provider.listContacts({ query, limit, offset: 0 })
@@ -163,14 +163,14 @@ export const tools = [
   {
     command: 'message', args: ['message'], name: 'get_message',
     title: 'Get one message',
-    description: `Get one message in full, with its reactions, edits, and when it was delivered and read. Use it when a result says truncated, or to see whether someone has read what you sent.`,
+    description: `Read a full message with reactions, edits, delivery and read times. Use when a result says truncated or to check a read receipt.`,
     schema: { message },
     call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
   },
   {
     command: 'wait', name: 'wait_for_messages', receives: true,
     title: 'Wait for new messages',
-    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
+    description: `Wait for new messages, excluding sends from these tools. Returns when messages arrive or empty on timeout. Use read_chat for existing messages.`,
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
@@ -220,7 +220,7 @@ export const tools = [
   {
     name: 'view_photo', reviewed: true, engine: true,
     title: 'Look at a photo',
-    description: `See a photo from a message as an image, made smaller. Use it when the files of a message list a photo and what it shows matters. For videos and other files only the name and size are available, unless save_attachment is offered.`,
+    description: `Show a message photo as a smaller image. Other files and videos have only names and sizes unless save_attachment is offered.`,
     schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first') },
     call: ({ provider }, { message, part }) =>
       provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
