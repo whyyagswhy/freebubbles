@@ -812,26 +812,39 @@ export class OpenBubbles extends Reviewed {
     return this.queue(request_id, { ...action, ...this.prepare(action) })
   }
 
-  async decide(item, accept) {
+  async decide(item, accept, { checkSend } = {}) {
     if (!accept) return this.claim(item, 'denied')
     const current = this.prepare(item.action)
     const { account, sender, destination } = item.action
     check(current.account === account && current.sender === sender && JSON.stringify(current.destination) === JSON.stringify(destination),
       'destination_changed', 'The account or recipients changed. Create a new request.')
     const action = { ...item.action, uuid: randomUUID().toUpperCase() }
+    let accessStopped = false
+    action.checkSend = checkSend && (() => {
+      try {
+        checkSend()
+      } catch (error) {
+        accessStopped = true
+        throw error
+      }
+    })
     const claimed = { message: action.uuid }
     if (action.kind === 'groupsend') {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
       action.group = claimed.chat
     }
-    await this.write(() => this.claim(item, 'sending', () => claimed))
+    await this.write(() => {
+      action.checkSend?.()
+      return this.claim(item, 'sending', () => claimed)
+    })
     const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
       .run(state, JSON.stringify(result), item.id).changes
     let result
     try {
       result = await this.deliver(action)
     } catch (error) {
-      const state = { engine_busy: 'pending', upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
+      const state = accessStopped || error.code === 'engine_busy' ? item.state
+        : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
       if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
       return this.proposal(item.id)
     }
@@ -1217,12 +1230,13 @@ export class OpenBubbles extends Reviewed {
     return row.id
   }
 
-  async push({ kind, destination, sender, service = 'imessage', group: created }, request) {
+  async push({ kind, destination, sender, service = 'imessage', group: created, checkSend }, request) {
     const own = kind === 'read' && request.participants
     const group = !own && service === 'imessage' && isGroup(kind, destination) ? {
       ...(destination.title && destination.title !== destination.members.join(', ') && { group_name: destination.title }),
       group_id: created?.slice('group:'.length).toUpperCase() ?? this.route(destination.id)?.group_id
     } : {}
+    checkSend?.()
     const result = await this.engine.call('push', { ...request, ...group, participants: own || destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
     return result
