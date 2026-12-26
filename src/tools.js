@@ -87,7 +87,8 @@ function unreadPage(provider, people, { limit = 100, ...input }) {
   }
   return { chats: shown.map(({ row, view, found, older }) => ({ ...view, messages: found.map(item => item.view).toReversed(),
     ...(older !== undefined && { left_out: row.unread - found.length, older }) })),
-  ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }) }
+  ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }),
+  cursor: provider.latest() }
 }
 
 export const tools = [
@@ -108,7 +109,7 @@ export const tools = [
   {
     command: 'chats', args: ['query'], name: 'list_chats',
     title: 'List chats',
-    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent conversations or to find a group. With unread it returns the unread messages of all chats: one call to catch up, without read_chat. To look up one person's phone or email, use find_contact.`,
+    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Pass the first page's cursor as after to wait_for_messages for new arrivals.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
       unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),

@@ -8,8 +8,9 @@ import test from 'node:test'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { readAccess, saveAccess } from '../src/access.js'
+import { append } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
-import { OpenBubbles } from '../src/provider.js'
+import { openProvider, OpenBubbles } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, connect, isolate, liveFixture, service } from './support.js'
 
@@ -72,6 +73,45 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
   }
 })
+
+for (const version of ['2025-11-25', '2026-07-28']) {
+  for (const transport of ['stdio', 'HTTP']) {
+    test(`an unread digest hands off to a filtered wait over ${transport} ${version}`, { timeout: 30000 }, async t => {
+      const chat = 'group:00000000-0000-4000-8000-000000000001'
+      const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+      const message = (n, to, text) => ({ id: id(n), chat: to, sender: friend, time: '2026-01-01T12:02:00Z', text, content: {} })
+      const home = isolate(t)
+      const provider = openProvider('demo')
+      t.after(() => provider.db.close())
+      const mode = version === '2025-11-25' ? 'legacy' : { pin: version }
+      append(provider.db, { chats: [{ id: chat, title: 'Synthetic team', members: [friend, neighbor] }],
+        messages: [message(1, chat, 'Earlier team note'), message(2, 'picnic', 'Unrelated history')] })
+      let client, call
+      if (transport === 'stdio') {
+        ({ client, call } = await stdio(t, ['--mode', 'demo'], mode))
+      } else {
+        const { resource } = await service(t, { shared: provider })
+        const remote = await connect(t, resource, readFileSync(join(home, 'demo', 'read.token'), 'utf8'), mode)
+        client = remote.client
+        call = async (...args) => {
+          const { isError, result } = await remote.call(...args)
+          assert.ok(!isError, JSON.stringify(result))
+          return result
+        }
+      }
+      assert.equal(client.getNegotiatedProtocolVersion(), version)
+      const digest = await call('list_chats', { unread: true, query: 'Synthetic team' })
+      assert.deepEqual(digest.chats.map(row => [row.chat, row.messages.map(message => message[2])]), [[chat, ['Earlier team note']]])
+
+      append(provider.db, { chats: [], messages: [message(3, 'picnic', 'Unrelated arrival'), message(4, chat, 'New team note')] })
+      const wait = after => call('wait_for_messages', { chat, after, timeout: 0 })
+      const arrived = await wait(digest.cursor)
+      assert.deepEqual(arrived.messages.map(m => [m.id, m.chat, m.text]), [[id(4), chat, 'New team note']])
+      assert.equal(digest.cursor, 4)
+      assert.deepEqual(await wait(arrived.cursor), { mode: 'demo', messages: [], cursor: arrived.cursor })
+    })
+  }
+}
 
 test('stdio starts before setup, says what is missing, and picks up the account after setup', { timeout: 20000 }, async t => {
   const account = join(liveFixture(t), '.freebubbles/state/account.plist')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { append } from '../src/data.js'
+import { append, openDatabase } from '../src/data.js'
 import { formatOutput } from '../src/output.js'
 import { openProvider, OpenBubbles } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
@@ -38,7 +38,44 @@ test('one list_chats call has every unread message that read_chat returns chat b
     assert.equal(left_out, undefined)
   }
   assert.deepEqual(provider.db.prepare('SELECT * FROM messages').all(), before)
-  assert.ok((await call('list_chats')).chats.every(row => !('messages' in row)))
+  const ordinary = await call('list_chats')
+  assert.ok(ordinary.chats.every(row => !('messages' in row)))
+  assert.ok(!('cursor' in ordinary))
+})
+
+test('the unread cursor and messages come from the same snapshot while a receiver commits', async t => {
+  const [chat] = people
+  const { provider, call } = store(t, [{ chat, text: 'In the snapshot' }])
+  assert.equal(provider.db.prepare('PRAGMA journal_mode=WAL').get().journal_mode, 'wal')
+  const receiver = openDatabase('openbubbles')
+  t.after(() => receiver.close())
+  const list = provider.listChats.bind(provider)
+  provider.listChats = args => {
+    const page = list(args)
+    const result = append(receiver, { chats: [], messages: [{ id: 'arrival', chat, sender: chat, time: at(1), text: 'After the snapshot', content: {} }] })
+    assert.equal(result.inserted, 1)
+    return page
+  }
+  const digest = await call('list_chats', { unread: true })
+  assert.deepEqual(digest.chats.map(texts), [['In the snapshot']])
+  const next = await call('wait_for_messages', { chat, after: digest.cursor, timeout: 0 })
+  assert.deepEqual(next.messages.map(m => m.id), ['arrival'])
+  assert.deepEqual((await call('wait_for_messages', { chat, after: next.cursor, timeout: 0 })).messages, [])
+})
+
+test('an empty unread digest still gives a starting cursor', async t => {
+  const [chat] = people
+  const { provider, call } = store(t, [])
+  assert.deepEqual(await call('list_chats', { unread: true }), { chats: [], cursor: 0 })
+  const messages = [
+    { id: 'seen', chat, sender: 'me', time: at(0), text: 'Nothing unread', content: {} },
+    { id: 'arrival', chat, sender: chat, time: at(1), text: 'Now unread', content: {} }
+  ]
+  append(provider.db, { chats: [], messages: messages.slice(0, 1) })
+  const digest = await call('list_chats', { unread: true })
+  assert.deepEqual(digest, { chats: [], cursor: 1 })
+  append(provider.db, { chats: [], messages: messages.slice(1) })
+  assert.deepEqual((await call('wait_for_messages', { after: digest.cursor, timeout: 0 })).messages.map(m => m.id), ['arrival'])
 })
 
 test('large chats are cut, say so, and read_chat has the rest without a gap or a repeat', async t => {
@@ -46,6 +83,7 @@ test('large chats are cut, say so, and read_chat has the rest without a gap or a
   const { call } = store(t, [...many(busy, 1500, i => `busy ${i}`), ...many(long, 90, i => `long ${i} ${'x'.repeat(900)}`), { chat: quiet, text: 'small' }])
   const page = await call('list_chats', { unread: true })
   assert.ok(length(page) < 45000 && length(page) > 40000, String(length(page)))
+  assert.equal(page.cursor, 1591)
   assert.deepEqual(page.chats.map(({ chat, messages, left_out = 0 }) => [chat, messages.length + left_out]), [[quiet, 1], [long, 90], [busy, 1500]])
   for (const { chat, older, ...row } of page.chats.slice(1)) {
     const found = [texts(row)]
@@ -62,9 +100,17 @@ test('large chats are cut, say so, and read_chat has the rest without a gap or a
 test('more unread chats than fit come on the next page, each once, also when chats are read in between', async t => {
   const { provider, call } = store(t, people.flatMap(chat => many(chat, 3, i => `${i} ${'y'.repeat(1500)}`)))
   const seen = []
+  let firstCursor
   for (let before, more = true; more;) {
     const page = await call('list_chats', { unread: true, before })
     assert.ok(length(page) < 45000)
+    if (before === undefined) {
+      firstCursor = page.cursor
+      const chat = page.chats[0].chat
+      append(provider.db, { chats: [], messages: [{ id: 'between-pages', chat, sender: chat, time: at(500), text: 'New', content: {} }] })
+    } else {
+      assert.equal(page.cursor, 451)
+    }
     for (const { chat, unread, messages, left_out = 0 } of page.chats) {
       assert.equal(messages.length + left_out, unread)
       const [, , text, details] = messages.at(-1)
@@ -77,6 +123,10 @@ test('more unread chats than fit come on the next page, each once, also when cha
     more = before !== undefined
   }
   assert.deepEqual(seen, people.toReversed())
+  assert.equal(firstCursor, 450)
+  const next = await call('wait_for_messages', { after: firstCursor, timeout: 0 })
+  assert.deepEqual(next.messages.map(m => m.id), ['between-pages'])
+  assert.deepEqual((await call('wait_for_messages', { after: next.cursor, timeout: 0 })).messages, [])
   assert.equal((await call('list_chats', { unread: true, limit: 2 })).chats.length, 2)
 })
 
