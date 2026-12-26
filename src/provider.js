@@ -146,11 +146,12 @@ export class Archive {
     const lastSeen = this.db.prepare(`SELECT ${messageTime} instant, seq FROM messages
       WHERE chat=? AND (sender='me' OR read IS NOT NULL OR content IS NULL) ${newestFirst} LIMIT 1`)
     const newer = this.db.prepare(`SELECT count(*) unread FROM messages WHERE chat=? AND ${unreadRow}
-      AND (${messageTime}, seq) > (?,?)`)
+      AND ${messageTime} >= ? AND (${messageTime}, seq) > (?,?)`)
     return chat => {
       if (isUnplaced(chat)) return 0
       const seen = lastSeen.get(chat)
-      return newer.get(chat, seen?.instant ?? '', seen?.seq ?? 0).unread
+      const instant = seen?.instant ?? ''
+      return newer.get(chat, instant, instant, seen?.seq ?? 0).unread
     }
   }
 
