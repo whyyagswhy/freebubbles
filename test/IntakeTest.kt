@@ -266,6 +266,7 @@ fun main() {
     check(runCatching { pushMessage(JSONObject("""{"kind":"read","target":"T","participants":["nobody"]}""")) }
         .exceptionOrNull() is IllegalArgumentException)
     confirmsStoredMessages()
+    confirmsDuringRequests()
 }
 
 // Apple hears of a message once, after it is stored, and a short command finishes that before it ends.
@@ -282,4 +283,23 @@ private fun confirmsStoredMessages() {
     acknowledger.ack("not stored")
     check(log.filter { it.startsWith("confirmed") } == listOf("confirmed a", "confirmed b")) { log }
     check(log.indexOf("stored a") < log.indexOf("confirmed a") && "stored no receipt" in log && "stored not stored" !in log) { log }
+}
+
+// Nobody takes a request here, as while a long one runs. The confirmations behind it still go out, in order.
+private fun confirmsDuringRequests() {
+    val acked = java.util.concurrent.LinkedBlockingQueue<String>()
+    val input = java.io.PipedWriter()
+    val waiting = requests(java.io.PipedReader(input).buffered()) { if (it == "fails") error("not stored") else acked += it }
+    fun say(line: String) = input.write(line + "\n").also { input.flush() }
+    say("""{"id":1,"method":"download"}""")
+    for (id in listOf("a", "fails", "b")) say("""{"method":"ack","event":"$id"}""")
+    say("""{"method":"ack"}""")
+    say("not JSON")
+    say("""{"id":2,"method":"status"}""")
+    say("""{"method":"ack","event":"c"}""")
+    val confirmed = List(3) { acked.poll(5, java.util.concurrent.TimeUnit.SECONDS) }
+    check(confirmed == listOf("a", "b", "c")) { confirmed }
+    input.close()
+    val left = kotlinx.coroutines.runBlocking { buildList { for (request in waiting) add(request?.getLong("id")) } }
+    check(left == listOf(1L, null, 2L)) { left }
 }

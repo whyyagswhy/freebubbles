@@ -2,10 +2,13 @@ import com.localob.messaging.backend.rust.*
 import com.localob.messaging.app.contacts.CardDavClient
 import com.localob.messaging.app.contacts.parseVCard
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel as RequestQueue
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
@@ -58,6 +61,23 @@ internal class Acknowledger(private val journaled: (String) -> Unit) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
         for (worker in listOf(journal, apple)) worker.awaitTermination(end - System.nanoTime(), TimeUnit.NANOSECONDS)
     }
+}
+
+// A request can take minutes, and Apple waits for the confirmations. So those go ahead, and the requests stay in order.
+// A null is a line that is not JSON.
+internal fun requests(input: BufferedReader, ack: (String) -> Unit): ReceiveChannel<JSONObject?> {
+    val waiting = RequestQueue<JSONObject?>(RequestQueue.UNLIMITED)
+    Thread({
+        try {
+            input.forEachLine { line ->
+                val request = try { JSONObject(line) } catch (_: Exception) { null }
+                if (request?.opt("method") != "ack") waiting.trySend(request)
+                else try { ack(request.getString("event")) } catch (_: Throwable) {}
+            }
+            waiting.close()
+        } catch (e: Throwable) { waiting.close(e) }
+    }, "requests").apply { isDaemon = true }.start()
+    return waiting
 }
 
 // The iPhone may answer before the SMS itself is out. The answer then waits, so that it always comes second.
@@ -418,17 +438,14 @@ private suspend fun serve(state: String) {
         session = Session(restored, getHandles(restored), acknowledger, state)
         pipeline.setReceiver(session)
     }
-    val input = System.`in`.bufferedReader()
-    while (true) {
-        val line = input.readLine() ?: break
-        val request = try { JSONObject(line) } catch (_: Exception) {
+    for (request in requests(System.`in`.bufferedReader(), acknowledger::ack)) {
+        if (request == null) {
             emit("error" to "invalid_request")
             continue
         }
         val id = request.optLong("id", -1)
         try {
             when (request.getString("method")) {
-                "ack" -> try { acknowledger.ack(request.getString("event")) } catch (_: Throwable) {}
                 "enroll" -> {
                     if (session?.let { !signedOut(it) } == true) { emit("id" to id, "error" to "already_signed_in"); continue }
                     val active = Enrollment(state, pipeline)
