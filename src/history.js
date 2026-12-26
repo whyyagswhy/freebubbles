@@ -1,11 +1,9 @@
-import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, lstatSync } from 'node:fs'
-import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, indexSenders, memberGroup, retryBusy, transaction } from './data.js'
+import { check, handles, indexSenders, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -42,7 +40,7 @@ function prepareStore(db) {
     const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(c => c.name)
     return names.filter(name => !columns.includes(name)).map(name => db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`))
   }
-  missing('attachments', 'path', 'state')
+  missing('attachments', 'path', 'state', 'digest')
   // Up to version 0.6 the current and the earlier IDs of a chat were not told apart.
   const mixed = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_unchecked'").get()
   if (mixed) db.exec(`CREATE TABLE import_unchecked (id TEXT PRIMARY KEY);
@@ -89,7 +87,7 @@ async function fetchFile(record, path) {
   try {
     if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
     chmodSync(path, 0o600)
-    return true
+    return await savedDigest(path)
   } catch {
     return false
   }
@@ -98,17 +96,18 @@ async function fetchFile(record, path) {
 async function download(db, directory) {
   const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
     WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
-  const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
-  const markAll = (rows, state, path) => rows.length && retryBusy(db, () => transaction(db, () => {
-    for (const { message, part } of rows) mark.run(state, path, message, part)
+  const mark = db.prepare('UPDATE attachments SET state=?, path=?, digest=? WHERE message=? AND part=?')
+  const markAll = (rows, state, path, digest) => rows.length && retryBusy(db, () => transaction(db, () => {
+    for (const { message, part } of rows) mark.run(state, path, digest, message, part)
   }), { worker: true })
   let downloaded = 0
   for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
-    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
-    const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    if (!await fetchFile(record, path)) continue
-    await markAll(rows, 'downloaded', path)
+    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null, null)
+    const path = savedFile(directory, record)
+    const digest = await fetchFile(record, path)
+    if (!digest) continue
+    await markAll(rows, 'downloaded', path, digest)
     downloaded += rows.length
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }

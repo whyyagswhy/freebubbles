@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
+import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { cli, liveFixture as fixture, stored, storedEvents } from './support.js'
 
@@ -108,6 +110,62 @@ test('download saves an attachment that came from the iCloud import', t => {
   assert.equal(statSync(join(home, 'photo.jpeg')).mode & 0o777, 0o600)
   process.env.FAKE_MISSING = 'record-2'
   assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
+})
+
+test('a file that the import saved opens from disk, and only while it is unchanged', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  process.env.FAKE_LOG = join(home, 'requests')
+  cli('history', 'import', '--attachments')
+  const downloads = () => requests(home).filter(line => line.startsWith('history-download')).length
+  const imported = downloads()
+  let n = 0
+  const save = () => cli('download', 'photo', '--part', '0', '--out', join(home, `${++n}.jpeg`))
+  const first = save()
+  assert.deepEqual([first.name, first.mime, first.size], ['IMG_1.jpeg', 'image/jpeg', 5])
+  assert.equal(readFileSync(first.path, 'utf8'), 'bytes')
+  assert.equal(statSync(first.path).mode & 0o777, 0o600)
+  assert.equal(downloads(), imported)
+
+  const folder = join(home, 'openbubbles/attachments')
+  const copy = join(folder, createHash('sha256').update('record-1').digest('hex'))
+  const outside = join(home, 'outside')
+  writeFileSync(outside, 'bytes')
+  for (const [name, damage] of Object.entries({
+    missing: () => {}, 'cut off': () => writeFileSync(copy, 'byt'), changed: () => writeFileSync(copy, 'BYTES'),
+    link: () => symlinkSync(outside, copy), hardlink: () => linkSync(outside, copy), folder: () => mkdirSync(copy)
+  })) {
+    renameSync(copy, join(home, 'good'))
+    damage()
+    const before = downloads()
+    assert.equal(readFileSync(save().path, 'utf8'), 'bytes', name)
+    assert.equal(downloads(), before + 1, name)
+    rmSync(copy, { recursive: true, force: true })
+    renameSync(join(home, 'good'), copy)
+  }
+
+  renameSync(folder, join(home, 'moved'))
+  symlinkSync(join(home, 'moved'), folder)
+  process.env.FAKE_MISSING = 'record-1'
+  assert.equal(save().error.code, 'download_failed')
+  rmSync(folder)
+  renameSync(join(home, 'moved'), folder)
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  delete process.env.FAKE_MISSING
+
+  const db = openDatabase('openbubbles')
+  t.after(() => db.close())
+  const secret = join(home, 'secret')
+  writeFileSync(secret, 'other')
+  db.prepare('UPDATE attachments SET path=? WHERE part=0').run(secret)
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  db.prepare('UPDATE attachments SET path=?, digest=? WHERE part=0').run(secret, createHash('sha256').update('other').digest('hex'))
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  db.exec('UPDATE attachments SET digest=NULL')
+  const older = downloads()
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  assert.equal(downloads(), older + 1)
 })
 
 test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
