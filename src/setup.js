@@ -90,6 +90,9 @@ ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n
 If setup stops, run it again. It continues from there. This Linux machine has to stay on.`
 }
 
+export const offlineStep = "If this lasts longer than a minute, check this machine's network. A new setup is not needed."
+export const unconfirmedStep = 'Connection to Apple not confirmed yet. Check again shortly.'
+
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()
   const state = sessionPath()
@@ -99,6 +102,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
     const { tell_owner, next } = send(signInMessage(run, state))
     return { tell_owner, next: `Check that this machine is online, then run ${run} status again. If it still says so, Apple ended the sign-in. ${next}` }
   }
+  if (error?.code === 'offline') return { next: offlineStep }
   if (!connected && !configured()) return { next: `Run ${run} setup --json. It continues where setup stopped.` }
   if (!connected) return { next: `Wait a minute, then run ${run} status again. If it still fails, run ${run} setup --json.` }
 

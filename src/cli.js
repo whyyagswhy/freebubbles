@@ -261,9 +261,12 @@ async function main() {
     const database = db.prepare('PRAGMA quick_check(1)').get().quick_check
     check(database === 'ok', 'database_check_failed', 'The local store failed SQLite quick_check. Preserve it and check your backups.')
     await connect()
-    return print({ ...versionInfo(), ...provider.status(), ...await provider.keychain?.(), ...await provider.sms?.(), node: process.version, platform: process.platform,
+    const status = await provider.checked?.() ?? provider.status()
+    const { offlineStep, unconfirmedStep } = await import('./setup.js')
+    return print({ ...versionInfo(), ...status, ...await provider.keychain?.(), ...await provider.sms?.(), node: process.version, platform: process.platform,
       arch: process.arch, wsl2, headless: !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, database,
-      next: mode === 'demo' ? 'Synthetic only. Try chats.' : mode === 'live' ? 'Try chats or wait.' : 'Use import, import-db or chats.' })
+      next: status.connected === null ? unconfirmedStep : mode === 'demo' ? 'Synthetic only. Try chats.' :
+        engine?.problem === 'offline' ? offlineStep : mode === 'live' ? 'Try chats or wait.' : 'Use import, import-db or chats.' })
   }
   const imports = new Map([
     ['import', importArchive], ['import-db', importMessagesDB],

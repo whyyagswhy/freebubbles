@@ -1,5 +1,9 @@
 # Reference
 
+## Connection
+
+In live mode, `freebubbles status`, `freebubbles doctor` and `get_status` can return `connected: null`. The connection to Apple is not confirmed yet. Check again shortly. Do not repeat setup. A `true` result is not proof that a message was delivered.
+
 ## History
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.

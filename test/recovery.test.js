@@ -8,10 +8,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { saveAccess } from '../src/access.js'
 import { append, processLock } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
+import { formatOutput } from '../src/output.js'
 import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
 import { followHistory, saveHistory } from '../src/setup.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -126,6 +128,97 @@ test('while Apple is out of reach the receiver stays up, status says why, and it
   assert.equal(child.exitCode, null)
   await until(() => !store.db.prepare('SELECT problem FROM receiver').get().problem)
   assert.equal(cli('status').connected, true)
+})
+
+test('without a connection to Apple status says so, keeps the engine and recovers by itself', { timeout: 60000 }, async t => {
+  box(t)
+  const child = receiver(t)
+  await until(() => cli('status').connected && engineOf(child))
+  const engine = engineOf(child)
+  const starts = () => requests().filter(({ method }) => method === 'status').length
+  writeFileSync(process.env.FAKE_PROBLEM, 'link down')
+  for (const command of ['status', 'doctor']) {
+    const { connected, problem, next, tell_owner, handles } = cli(command)
+    assert.equal(connected, false)
+    assert.match(problem, /^No connection to Apple found right now, .*reconnects by itself\.$/)
+    assert.match(next, /network/)
+    assert.equal(tell_owner, undefined)
+    assert.deepEqual(handles, [me])
+  }
+  const asked = starts()
+  await until(() => starts() > asked)
+  assert.equal(engineOf(child), engine, 'the engine reconnects by itself')
+  arrive('meanwhile')
+  rmSync(process.env.FAKE_PROBLEM)
+  const status = cli('status')
+  assert.equal(status.connected, true)
+  assert.equal(status.problem, undefined)
+  const store = open(t)
+  await until(() => has(store, 'meanwhile'))
+  assert.equal(engineOf(child), engine)
+  assert.equal(child.exitCode, null)
+})
+
+test('status waits a moment for the answer when the engine is still looking for Apple', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  writeFileSync(process.env.FAKE_PROBLEM, 'link checking')
+  const answer = provider.checked()
+  await sleep(700)
+  writeFileSync(process.env.FAKE_PROBLEM, 'link down')
+  assert.equal((await answer).connected, false)
+  writeFileSync(process.env.FAKE_PROBLEM, 'link checking')
+  const { connected, problem } = await provider.checked()
+  assert.deepEqual([connected, problem], [null, undefined], 'neither ready nor offline without an answer')
+})
+
+test('a reconnect is not ready or offline in status, doctor or MCP', { timeout: 30000 }, async t => {
+  box(t)
+  const child = receiver(t)
+  await until(() => cli('status').connected && engineOf(child))
+  const engine = engineOf(child)
+  const provider = open(t)
+  await provider.connect()
+  const status = tools.find(({ name }) => name === 'get_status')
+  writeFileSync(process.env.FAKE_PROBLEM, 'link recovering')
+  for (const command of ['status', 'doctor', 'get_status']) {
+    const result = command === 'get_status' ? await invoke(provider, status, {}) : cli(command)
+    assert.equal(result.connected, null)
+    assert.equal(result.problem, undefined)
+    assert.equal(result.tell_owner, undefined)
+    assert.match(result.next, /connection to Apple (is )?not confirmed yet/i)
+    assert.doesNotMatch(result.next, /ready|setup|signed out/i)
+    if (command !== 'get_status') assert.doesNotMatch(formatOutput(command, result), /\(connected\)|Ready\./)
+  }
+  rmSync(process.env.FAKE_PROBLEM)
+  const recovered = await invoke(provider, status, {})
+  assert.equal(recovered.connected, true)
+  assert.equal(recovered.next, undefined)
+  assert.equal(engineOf(child), engine)
+})
+
+test('an app that connects from outside is told about the network, not about setup', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  writeFileSync(process.env.FAKE_PROBLEM, 'link down')
+  const status = tools.find(({ name }) => name === 'get_status')
+  const { connected, next } = await status.call({ provider, access: 'read', local: false })
+  assert.equal(connected, false)
+  assert.match(next, /network/)
+  assert.doesNotMatch(next, /runs freebubbles setup/)
+})
+
+test('the text form of status and doctor names the problem', { timeout: 20000 }, t => {
+  box(t)
+  for (const [state, text] of [['signed_out', /^Problem: Apple does not accept the saved sign-in/m], ['link down', /^Problem: No connection to Apple/m]]) {
+    writeFileSync(process.env.FAKE_PROBLEM, state)
+    for (const command of ['status', 'doctor']) assert.match(formatOutput(command, cli(command)), text)
+  }
+  assert.doesNotMatch(formatOutput('status', cli('status')), /\(connected\)/)
+  rmSync(process.env.FAKE_PROBLEM)
+  assert.doesNotMatch(formatOutput('status', cli('status')), /Problem:/)
 })
 
 test('status tells the owner to sign in again when Apple ended the session', { timeout: 20000 }, async t => {

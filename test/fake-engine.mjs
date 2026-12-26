@@ -130,7 +130,8 @@ for await (const line of requestLines()) {
     const { FAKE_PROBLEM } = process.env
     if (FAKE_PROBLEM && existsSync(FAKE_PROBLEM)) {
       const problem = readFileSync(FAKE_PROBLEM, 'utf8')
-      emit({ id, result: problem === 'signed_out' ? { connected: true, handles, problem } : { connected: false, handles: [], problem } })
+      const link = problem === 'link checking' ? { checking: true } : problem === 'link recovering' ? { connection_unconfirmed: true } : { problem: 'offline' }
+      emit({ id, result: problem === 'signed_out' ? { connected: true, handles, problem } : problem.startsWith('link') ? { connected: true, handles, ...link } : { connected: false, handles: [], problem } })
       continue
     }
     for (const frame of state.pending) emit(frame)

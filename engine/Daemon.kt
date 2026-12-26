@@ -10,6 +10,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -387,23 +388,33 @@ private class Enrollment(val stateDir: String, val pipeline: EventPipeline) {
     }
 }
 
-private fun appleReachable(): Boolean = try {
+private fun reachApple(): Reach = try {
     Socket().use { it.connect(InetSocketAddress("courier.push.apple.com", 443), 3_000) }
-    true
-} catch (_: Throwable) { false }
+    Reach.YES
+} catch (_: SocketTimeoutException) { Reach.TIMEOUT } catch (_: Throwable) { Reach.NO }
 
 private suspend fun signedOut(session: Session): Boolean {
     val registration = try { getRegState(session.handle) } catch (_: Throwable) { null }
     return registration is RegisterState.Failed && registration.retryWait == null
 }
 
+private val link = Link(::look, reach = ::reachApple)
+
 private suspend fun status(session: Session?, state: String): Map<String, Any?> {
     if (session == null) return mapOf("connected" to false, "handles" to emptyList<String>(), "problem" to when {
         !File(state, "account.plist").isFile -> null
-        appleReachable() -> "restore_failed"
+        reachApple() == Reach.YES -> "restore_failed"
         else -> "offline"
     })
-    return mapOf("connected" to true, "handles" to session.handles, "problem" to "signed_out".takeIf { signedOut(session) })
+    val verdict = link.verdict()
+    val problem = when {
+        signedOut(session) -> "signed_out"
+        verdict == Verdict.OFFLINE -> "offline"
+        else -> null
+    }
+    // Still connected: the engine keeps its session and reconnects by itself. Without it Node would replace the engine.
+    return mapOf("connected" to true, "handles" to session.handles, "problem" to problem,
+        "checking" to (verdict == Verdict.CHECKING), "connection_unconfirmed" to (verdict == Verdict.UNCONFIRMED))
 }
 
 private suspend fun serve(state: String) {

@@ -39,6 +39,7 @@ function formatStatus(command, result) {
     `${result.mode}${result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
     `Chats: ${result.chats}  Contacts: ${result.contacts}  Messages: ${result.messages}  Cursor: ${result.cursor}`
   ]
+  if (result.problem) lines.push(`Problem: ${clean(result.problem)}`)
   if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
