@@ -40,6 +40,8 @@ SMS and MMS go through your iPhone, with text, photos and files.
 
 A chat whose last message was SMS is answered as SMS. So is a list of numbers that already has an SMS group. Add `--sms` to start one with a phone number, or a list of numbers, without iMessage. SMS has no reactions, typing or replies. If the iPhone has not confirmed a text, its state is `unconfirmed` with `sms: pending`. The same request changes to `sent` or `failed` when the iPhone answers. Check `freebubbles request ID` instead of sending it again.
 
+For any uncertain send, check `get_request` with the same `request_id` or `freebubbles request ID`, and check the right chat with `read_chat` or `freebubbles read CHAT`. The message may be missing from the chat even if it went out. Do not send again while the outcome is uncertain. A refusal or a confirmed failure is different from an unknown outcome.
+
 ## Photos and files
 
 - `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one.
