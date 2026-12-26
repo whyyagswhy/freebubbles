@@ -63,7 +63,7 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.equal(client.getNegotiatedProtocolVersion(), mode === 'legacy' ? '2025-11-25' : mode.pin)
     assert.equal((await call('read_chat', { chat: 'picnic' })).messages.length, 2)
     assert.equal((await call('send_message', { to: 'picnic', text: `From ${mode.pin}` })).state, 'needs_approval')
-    assert.equal((await call('wait_for_messages', { timeout: 46 })).error.code, 'invalid_input')
+    assert.equal((await call('wait_for_messages', { timeout: mode === 'legacy' ? 46 : 86401 })).error.code, 'invalid_input')
     const { tools } = await client.listTools()
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])

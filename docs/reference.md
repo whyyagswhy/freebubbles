@@ -30,6 +30,14 @@
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
+## Wait in an MCP client
+
+`wait_for_messages` defaults to 30 seconds. To wait longer than 45 seconds in one call, give an explicit `timeout` of up to 86,400 seconds and use a client that supports [Tasks](https://modelcontextprotocol.io/extensions/tasks/overview). Support is checked for each call. A modern call without Tasks waits at most 45 seconds, then returns `retry` arguments if a requested long wait still has time left and no messages arrived. A legacy call still rejects a timeout above 45 seconds. When a matching message is already available after the given `after` cursor, the call returns it at once.
+
+Keep the receiver running. A client that reconnects with the same access can use `tasks/get` with the task ID until one day after the wait's deadline. Reading the same completed task returns the same result. To continue, pass its `cursor` as `after`. If the task expired, use the last cursor you saved before the wait. Stopping a task stops only the wait.
+
+A task resolves when polled. If that happens after its deadline and messages are available, it returns them with `deadline_passed: true` so they aren't lost. This is catch-up, not proof of when a message arrived or permission to act after a user deadline.
+
 ## SMS
 
 SMS and MMS go through your iPhone, with text, photos and files.
