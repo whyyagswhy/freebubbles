@@ -66,11 +66,12 @@ function formatLeft({ tell_owner, next }) {
 const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
 
 function formatSetup(result) {
-  const { connected, tools, problem, access } = result
+  const { connected, tools, problem, access, contact_import } = result
   if (!connected) return [...(tools ? [tools, ''] : []), ...formatLeft(result)]
   return [
     '', `Connected to iMessage as ${result.handles.map(handle => clean(handle.replace(/^(tel:|mailto:)/, ''))).join(', ')}.`,
     `Send access: ${access}. Change it with: freebubbles access read|ask|send`,
+    ...(contact_import ? [`Contact import: ${clean(contact_import.message)}`] : []),
     ...formatHistory(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
   ]
 }
