@@ -91,6 +91,7 @@ function receiver(previous) {
   return `Description=Receive live messages with freebubbles
 StartLimitIntervalSec=0
 ${command('--mode live wait --follow --json', previous)}
+Environment="FREEBUBBLES_QUIET_RECEIVER=1"
 Restart=always
 RestartSec=10
 KillMode=mixed

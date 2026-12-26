@@ -32,7 +32,7 @@ An agent can do this for you. See [Start](../README.md#start).
 
    It asks for these, in order:
 
-   - May your agent send texts without asking each time? `send`: it sends freely. `ask`: you approve each text. `read`: it can only read.
+   - Access for your agent on this machine. Choose **Read and send without asking** (`send`) once for autonomous sending. Press Enter for `ask`, which requires you to approve each write with `freebubbles approve` in your terminal. Choose `read` for read-only access. The same choice covers reactions, typing, and marking chats as read.
    - The code from the Mac.
    - Your Apple ID, password and the six-digit code.
    - The passcode that unlocks one of your Apple devices, for old messages. Press Enter to go without them.
@@ -44,6 +44,8 @@ An agent can do this for you. See [Start](../README.md#start).
    ```sh
    freebubbles status
    ```
+
+For another MCP client on the same machine, register `freebubbles mcp` with no extra flags. You don't need `freebubbles serve`.
 
 ## Other install methods
 
@@ -58,6 +60,6 @@ Use one method per machine.
 
 The archive's SHA-256 is `578563ca838529b29f3166b342229cdbfcacd227f6ac79181e87afd6355b21d0`. Unpack it, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
 
-npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
+npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
 
 Windows works through Ubuntu on WSL2. It is experimental, and messages stop when WSL shuts down.

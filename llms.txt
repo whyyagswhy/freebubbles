@@ -16,7 +16,7 @@ The order: you install, the owner gets a code on the Mac, the owner runs setup h
 
        curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
 
-2. It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done. Setup asks the owner whether you may send texts without asking, and whether to add old messages.
+2. It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
 
 3. Run `~/.local/bin/freebubbles status` and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that iMessage works. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
 

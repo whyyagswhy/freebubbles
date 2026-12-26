@@ -61,6 +61,7 @@ test('update replaces a stale receiver executable without switching the stored a
   assert.doesNotMatch(unit, /removed\/bin/)
   assert.ok(unit.includes(saved))
   assert.match(unit, /--mode live wait --follow --json/)
+  assert.match(unit, /^Environment="FREEBUBBLES_QUIET_RECEIVER=1"$/m)
 })
 
 test('service preserves the install symlink, stable node path and absolute data directories', t => {
@@ -121,6 +122,7 @@ test('service install uses a private user unit and never sends message text to t
   const file = join(units, 'freebubbles.service')
   const body = readFileSync(file, 'utf8')
   assert.match(body, /--mode live wait --follow/)
+  assert.match(body, /^Environment="FREEBUBBLES_QUIET_RECEIVER=1"$/m)
   assert.match(body, /StandardOutput=null/)
   assert.match(body, /Restart=always/)
   assert.match(readFileSync(calls, 'utf8'), /--user enable --now freebubbles.service/)

@@ -91,6 +91,7 @@ test('a relay confirmation that arrives late attaches to the recent unconfirmed 
   assert.equal(detail(neighbor, message).sms.sent, undefined)
   const shown = cli('request', accepted.id)
   assert.deepEqual([shown.state, shown.sms], ['unconfirmed', 'pending'])
+  assert.equal(shown.next, 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain. The iPhone has not confirmed this SMS. Check get_status: if sms is not on, pass sms_next to the owner.')
   const late = (id, ok, time) => ({ event: 'sms_confirm_sent', id, ok, sender: me, members: [me], time })
   await provider.receive(late(message, true, '2026-01-01T00:00:30Z'))
   const row = detail(neighbor, message)

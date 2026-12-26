@@ -82,7 +82,8 @@ function signInMessage(run, state) {
    It copies a long code for the next step. Any real Mac works, and only this once. Apple will see this Linux machine as that Mac.`
   const linux = `${place()}
    ${run} setup
-   It asks whether your agent may send texts without asking you${code ? '' : ', for the code'}, and for your Apple ID, password and the six-digit code Apple shows on your other device.`
+   If setup asks about access, choose send to let your agent send without asking you.
+   Enter ${code ? 'your' : 'the activation code, then your'} Apple ID, password and the six-digit code Apple shows on your other device.`
   return `To connect iMessage, ${code ? 'one step is' : 'two steps are'} left. Use your own terminal, and never put a code or password in a chat.
 
 ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n')}
@@ -211,10 +212,17 @@ async function enroll(state, ready, track) {
 }
 
 async function chooseAccess() {
-  console.log('\nMay your agent send texts without asking you each time?')
-  for (const [choice, text] of Object.entries(accessChoices)) console.log(`  ${choice.padEnd(5)} ${text}`)
-  const answer = (await askLine('Type send, ask or read. Enter means ask: ')).toLowerCase()
-  saveAccess(live, Object.hasOwn(accessChoices, answer) ? answer : 'ask')
+  console.log(`
+What access should your agent have on this machine?
+  send  Read and send without asking
+  ask   Read and ask before each write. Approve in your terminal with freebubbles approve.
+  read  Read only
+This choice also covers reactions, typing, and marking chats as read.`)
+  for (;;) {
+    const answer = (await askLine('Type send, ask or read. Enter means ask: ')).toLowerCase() || 'ask'
+    if (Object.hasOwn(accessChoices, answer)) return saveAccess(live, answer)
+    console.log('That is not an access choice.')
+  }
 }
 
 export async function unlockHistory(engine) {
@@ -340,15 +348,27 @@ export async function setup(v, { json, track }) {
     keychain = await provider.keychain()
   }
   let imported_contacts = 0
+  let contactStatus = 'skipped'
   const known = provider.db.prepare('SELECT 1 FROM contacts WHERE name <> handle LIMIT 1').get()
   if (v.contacts || (interactive && !v['no-contacts'] && !known)) {
     try {
       imported_contacts = await provider.syncContacts()
+      contactStatus = imported_contacts ? 'imported' : 'empty'
     } catch (error) {
       if (v.contacts || provider.engine.failure) throw error
-      console.log('Contacts did not import. Run freebubbles setup again to retry.')
+      contactStatus = 'failed'
     }
   }
+  const contactMessages = {
+    skipped: 'not attempted.',
+    empty: 'iCloud returned no contact names.',
+    failed: 'could not import contact names.',
+    imported: `${imported_contacts} contact ${imported_contacts === 1 ? 'entry' : 'entries'} imported.`
+  }
+  const contactsMissing = contactStatus !== 'imported' && (!known || contactStatus === 'empty')
+  const contact_import = { status: contactStatus, message: contactMessages[contactStatus] + (contactsMissing
+    ? ' Use an exact chat ID from freebubbles chats to read or reply with your current access. Use freebubbles contacts NAME to check the local list. Check iCloud Contacts for the same Apple Account before refreshing; a refresh replaces local contacts.'
+    : '') }
   let imported = {}
   if (v.history && !(interactive && keychain.history === 'locked')) {
     imported = await provider.syncHistory()
@@ -358,6 +378,6 @@ export async function setup(v, { json, track }) {
   await release(provider)
   const trouble = startService(interactive)
   const left = nextStep({ connected: true, ...keychain })
-  return { ...status, ...keychain, imported_contacts, ...imported, access: readAccess(live), tools: addToAgents(),
+  return { ...status, ...keychain, imported_contacts, contact_import, ...imported, access: readAccess(live), tools: addToAgents(),
     ...(trouble && { problem: trouble }), ...left, ...(interactive && { next: left.tell_owner ? 'One step is left, below. Then tell your agent that setup is done.' : 'Tell your agent that setup is done.' }) }
 }

@@ -8,9 +8,11 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough, Readable } from 'node:stream'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { processLock } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
-import { Engine, linesOf } from '../src/engine.js'
+import { Engine, linesOf, saveSession } from '../src/engine.js'
+import { setOnMessage, showOnMessage } from '../src/on-message.js'
 import { cli, connect, liveFixture as fixture, stored } from './support.js'
 
 const chat = 'mailto:friend@example.invalid'
@@ -371,6 +373,34 @@ test('wait --follow shares one engine with a concurrent sender', { timeout: 1000
   child.kill()
   await once(child, 'close')
   assert.equal((await rows.next()).done, true)
+})
+
+test('the quiet receiver runs message hooks without displaying the messages itself', { timeout: 15000 }, async t => {
+  const home = fixture(t)
+  saveSession(join(home, '.freebubbles/state'))
+  const log = join(home, 'hook.json')
+  const { db } = openProvider('live')
+  t.after(() => db.close())
+  setOnMessage(db, ['sh', '-c', 'test -z "$FREEBUBBLES_QUIET_RECEIVER" && cat > "$1"', 'hook', log])
+  const probe = 'data:text/javascript,' + encodeURIComponent(`process.stdout.write = () => process.stderr.write('display\\n')`)
+  const receiver = spawn(process.execPath, ['--import', probe, 'bin/freebubbles', '--mode', 'live', 'wait', '--follow', '--json'], {
+    env: { ...process.env, FREEBUBBLES_QUIET_RECEIVER: '1' }, stdio: ['ignore', 'ignore', 'pipe']
+  })
+  t.after(() => receiver.kill())
+  const finished = once(receiver, 'close')
+  let stderr = ''
+  receiver.stderr.on('data', chunk => { stderr += chunk })
+  const signal = AbortSignal.timeout(9000)
+  while (!showOnMessage(db).last_run) await sleep(30, undefined, { signal })
+  if (!stderr.includes('display\n')) await once(receiver.stderr, 'data', { signal: AbortSignal.timeout(1600) }).catch(error => {
+    if (error.name !== 'AbortError') throw error
+  })
+  receiver.kill('SIGTERM')
+  assert.deepEqual(await finished, [0, null])
+  assert.doesNotMatch(stderr, /^display$/m)
+  const hook = JSON.parse(readFileSync(log, 'utf8'))
+  assert.deepEqual(hook.messages.map(({ id, text }) => [id, text]), [['first', 'Test 100%']])
+  assert.equal(stored('first').text, 'Test 100%')
 })
 
 test('a following peer reads committed rows and stays when the receiver stops', { timeout: 10000 }, async t => {

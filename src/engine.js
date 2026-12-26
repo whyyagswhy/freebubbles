@@ -238,6 +238,7 @@ class MessageQueue {
 }
 
 export class Engine {
+  #closing = new AbortController()
   closed = Promise.withResolvers()
   pending = new Map()
   idle = Promise.withResolvers()
@@ -249,6 +250,8 @@ export class Engine {
   serial = 0
 
   get received() { return this.messages.received }
+
+  get closeSignal() { return this.#closing.signal }
 
   get problem() { return this.blocked ? 'storage' : this.reported }
 
@@ -499,6 +502,7 @@ export class Engine {
     if (this.failure) return
     this.failure = error
     this.closed.resolve(error)
+    this.#closing.abort(error)
     this.wake()
     for (const pending of this.pending.values()) pending.reject(error)
     this.output?.end()

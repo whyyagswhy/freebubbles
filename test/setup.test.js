@@ -7,12 +7,58 @@ import { isolate, liveFixture, stored } from './support.js'
 
 const setup = (platform, args, ...rest) => run(platform, ['setup', ...args], ...rest)
 
+const entry = (platform, init = '') => ['--input-type=module', '-e', `
+  Object.defineProperty(process, 'platform', { value: '${platform}' })
+  ${init}
+  await import('./bin/freebubbles')
+`, 'bin/freebubbles']
+
 function run(platform, args, init = '', env = {}) {
-  return spawnSync(process.execPath, ['--input-type=module', '-e', `
-    Object.defineProperty(process, 'platform', { value: '${platform}' })
-    ${init}
-    await import('./bin/freebubbles')
-  `, 'bin/freebubbles', ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
+  return spawnSync(process.execPath, [...entry(platform, init), ...args],
+    { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 8000 })
+}
+
+const accessPrompt = 'Type send, ask or read. Enter means ask: '
+
+function ownerSetup(...answers) {
+  const steps = answers.map(answer => [accessPrompt, answer])
+  const child = spawnSync('python3', ['test/drive.py', JSON.stringify(steps), process.execPath, ...entry('linux'),
+    'setup', '--no-history', '--no-contacts'], { encoding: 'utf8', timeout: 8000 })
+  if (child.error) throw child.error
+  return child
+}
+
+test('setup puts send first and lets the owner correct an unknown access choice', t => {
+  const home = liveFixture(t)
+  const child = ownerSetup('typo', ' SeNd ')
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /send\s+Read and send without asking[^]*ask\s+Read and ask[^]*read\s+Read only/)
+  assert.match(child.stdout, /reactions, typing, and marking chats as read/)
+  assert.equal(readFileSync(join(home, 'openbubbles/access'), 'utf8'), 'send\n')
+
+  const again = ownerSetup()
+  assert.equal(again.status, 0, again.stdout)
+  assert.ok(!again.stdout.includes(accessPrompt))
+  assert.equal(readFileSync(join(home, 'openbubbles/access'), 'utf8'), 'send\n')
+})
+
+for (const [input, saved] of [['', 'ask'], ['ask', 'ask'], ['read', 'read']]) {
+  test(`setup saves ${saved} when the owner chooses ${input || 'Enter'}`, t => {
+    const home = liveFixture(t)
+    const child = ownerSetup(input)
+    assert.equal(child.status, 0, child.stdout)
+    assert.equal(readFileSync(join(home, 'openbubbles/access'), 'utf8'), saved + '\n')
+  })
+}
+
+for (const answers of [[null], ['typo', null]]) {
+  test(`EOF ${answers.length === 1 ? 'at the choice' : 'after a typo'} stops setup without saving access`, t => {
+    const home = liveFixture(t)
+    const child = ownerSetup(...answers)
+    assert.equal(child.status, 1, child.stdout)
+    assert.match(child.stdout, /cancelled: Stopped\./)
+    assert.equal(existsSync(join(home, 'openbubbles/access')), false)
+  })
 }
 
 const stubReader = `
@@ -53,7 +99,7 @@ function enroll(t, state, args = ['--no-history', '--no-contacts'], env = {}) {
     Object.defineProperty(process, 'stdin', { value: input })
     const write = process.stdout.write.bind(process.stdout)
     process.stdout.write = (data, ...args) => {
-      const answers = { Paste: 'T0FCx', Passcode: '246810', Device: '1' }
+      const answers = { Type: '', Paste: 'T0FCx', Passcode: '246810', Device: '1' }
       if (String(data).endsWith(': ')) setImmediate(() => input.write((answers[/[A-Z]\\w+/.exec(data)?.[0]] ?? 'x') + '\\n'))
       return write(data, ...args)
     }
@@ -66,6 +112,52 @@ test('Linux setup shows the one Mac command and retains the first events', t => 
   assert.equal(child.status, 0, child.stdout)
   assert.match(child.stdout, /install\.sh \| bash -s -- mac-code/)
   assert.deepEqual([stored('first').id, stored('during-setup').id], ['first', 'during-setup'])
+})
+
+test('interactive onboarding says when iCloud returns no names', t => {
+  const child = enroll(t, 'done', [], { FAKE_EMPTY: '1' })
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /^Contact import: iCloud returned no contact names\./m)
+  assert.match(child.stdout, /Use an exact chat ID from freebubbles chats/)
+  assert.match(child.stdout, /Check iCloud Contacts for the same Apple Account before refreshing/)
+  assert.match(child.stdout, /refresh replaces local contacts/)
+  assert.doesNotMatch(child.stdout, /freebubbles setup --contacts/)
+})
+
+test('setup distinguishes skipping names from an empty or successful import', t => {
+  const home = liveFixture(t)
+  const log = join(home, 'requests')
+  const get = (...args) => {
+    const child = setup('linux', ['--json', ...args], '', { FAKE_LOG: log, FAKE_EMPTY: '1' })
+    assert.equal(child.status, 0, child.stdout)
+    return JSON.parse(child.stdout)
+  }
+  const skipped = get()
+  assert.equal(skipped.connected, true)
+  assert.equal(skipped.imported_contacts, 0)
+  assert.equal(skipped.contact_import.status, 'skipped')
+  assert.match(skipped.contact_import.message, /not attempted/)
+  assert.doesNotMatch(readFileSync(log, 'utf8'), /contacts-sync/)
+
+  const normal = setup('linux', [], '', { FAKE_LOG: log, FAKE_EMPTY: '1' })
+  assert.equal(normal.status, 0, normal.stdout)
+  assert.match(normal.stdout, /^Contact import: not attempted\./m)
+  assert.doesNotMatch(normal.stdout, /iCloud returned no contact names/)
+  assert.doesNotMatch(readFileSync(log, 'utf8'), /contacts-sync/)
+
+  const empty = get('--contacts')
+  assert.equal(empty.connected, true)
+  assert.equal(empty.imported_contacts, 0)
+  assert.equal(empty.contact_import.status, 'empty')
+  assert.match(empty.contact_import.message, /iCloud returned no contact names/)
+  assert.match(empty.contact_import.message, /exact chat ID/)
+  assert.match(empty.contact_import.message, /check iCloud Contacts|Check iCloud Contacts/)
+  assert.equal(readFileSync(log, 'utf8').match(/contacts-sync/g).length, 1)
+
+  const filled = setup('linux', ['--json', '--contacts'])
+  assert.equal(filled.status, 0, filled.stdout)
+  assert.equal(JSON.parse(filled.stdout).imported_contacts, 2)
+  assert.equal(JSON.parse(filled.stdout).contact_import.status, 'imported')
 })
 
 test('a switch to SMS during setup explains the next step', t => {
