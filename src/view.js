@@ -57,12 +57,13 @@ export function contactView({ handle }, people) {
   return compact({ name: people.name(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
 }
 
-const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not send it again. Check get_status: if sms is not on, pass sms_next to the owner.'
+const unconfirmed = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
+const unconfirmedSms = `${unconfirmed} The iPhone has not confirmed this SMS. Check get_status: if sms is not on, pass sms_next to the owner.`
 
 const states = {
   pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
-  sending: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
-  unknown: ['unconfirmed', () => 'It may have been sent. Look for it with read_chat first. To send it again, pass a new request_id.'],
+  sending: ['unconfirmed', () => unconfirmed],
+  unknown: ['unconfirmed', () => unconfirmed],
   accepted: ['sent'], simulated: ['simulated', () => 'Demo only. Nothing left this machine.'],
   denied: ['denied', () => 'The owner said no. Do not send it again unless they ask.'],
   expired: ['expired', () => 'Nothing was sent. Send again with a new request_id if it still matters.'],

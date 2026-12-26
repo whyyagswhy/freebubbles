@@ -70,6 +70,7 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
+    assert.match(client.getInstructions(), /get_request.*same request_id.*read_chat.*absence does not prove/s)
   }
 })
 
@@ -170,9 +171,16 @@ test('a retry never sends twice, with or without a key, even when the first try 
   const failing = await stdio(t)
   const { error } = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost' })
   assert.equal(error.code, 'send_failed')
+  const expected = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
+  const status = await failing.call('get_request', { request_id: error.request_id })
+  assert.deepEqual([status.state, status.next], ['unconfirmed', expected])
+  const modern = await stdio(t, [], { pin: '2026-07-28' })
+  const modernStatus = await modern.call('get_request', { request_id: error.request_id })
+  assert.deepEqual([modernStatus.state, modernStatus.next], ['unconfirmed', expected])
   for (const input of [{ request_id: error.request_id }, {}]) {
     const retry = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost', ...input })
     assert.equal(retry.state, 'unconfirmed')
+    assert.equal(retry.next, expected)
   }
   assert.equal(pushes().length, 4)
 })
@@ -210,7 +218,7 @@ test('a repeat reports what happened to the first one, and an unconfirmed send s
   const later = await stdio(t)
   const again = await later.call('send_message', lost)
   assert.deepEqual([again.state, again.request_id], ['unconfirmed', request_id])
-  assert.match(again.next, /read_chat first.*new request_id/)
+  assert.match(again.next, /get_request.*same request_id.*read_chat.*Absence.*does not prove.*Do not send it again/)
   assert.equal(pushes().length, 1)
   const path = join(home, 'notes.txt')
   for (const text of ['one', 'two', 'two']) {

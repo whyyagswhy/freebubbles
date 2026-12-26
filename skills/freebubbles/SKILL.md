@@ -33,12 +33,12 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 
 - `sent`: it went out.
 - `needs_approval`: tell the owner to run `freebubbles approve` in a terminal within five minutes and answer y or n, then check `freebubbles request ID`. Only the owner approves.
-- `unconfirmed`: it may have gone out. Look with `read` before you send again. With `sms: pending`, check `freebubbles request ID` instead.
+- `unconfirmed`: it may have gone out. Check `get_request` with the same `request_id` or `freebubbles request ID`, and check the right chat with `read_chat` or `freebubbles read CHAT`. Absence from the chat does not prove non-delivery. Do not send again while uncertain.
 - `expired`: nobody approved it in time. Ask the owner, then send it again.
 - `denied`: the owner said no. Do not send it again unless they ask.
 - `access_denied` as an error: the owner allows reading only.
 
-To retry after an error, pass the `request_id` from the error as `--request-id`. It never sends twice.
+If an error has a `request_id`, check it with `get_request` or `freebubbles request ID`. If the outcome is uncertain, follow the `unconfirmed` guidance above. A refusal or a confirmed failure is different from an unknown outcome.
 
 **Reactions and typing** work in iMessage chats, not SMS. In a one-to-one chat, `mark-read` shows the sender a read receipt, so use it only when the owner wants that.
 
