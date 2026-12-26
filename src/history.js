@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
 import { check, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, retryBusy, savedDigest, savedFile, transaction } from './data.js'
-import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
+import { currentChat, indexReplies, isEvent, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
 const part = z.int().nonnegative()
@@ -248,7 +248,7 @@ function publish(db, since, workerAccount) {
   db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
     CREATE TEMP TABLE newer AS SELECT f.id, r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
       UNION ALL SELECT f.id, r.chat, e.kind IN ('change_participants','group_action') AND f.id IN (SELECT id FROM temp.history WHERE exact) FROM temp.fresh f CROSS JOIN events e ON e.id=f.id
-        JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
+        JOIN routes r ON r.chat=e.chat AND e.time > r.seen WHERE ${isEvent('e.id')};
     DELETE FROM import_unchecked;
     INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)
   const missed = db.prepare(`SELECT chat, max(changed) changed FROM (

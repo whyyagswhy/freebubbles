@@ -47,7 +47,7 @@ const answers = `SELECT l.key, m.chat FROM replies r CROSS JOIN import_loose l O
   UNION SELECT l.key, r.chat FROM replies r CROSS JOIN import_loose l ON l.id=r.target WHERE NOT ${loose('r.id')}`
 
 // If a message and an event have the same ID, the loose item is the message, and the event stays where it is.
-const isEvent = item => `NOT EXISTS (SELECT 1 FROM messages WHERE id=${item})`
+export const isEvent = item => `NOT EXISTS (SELECT 1 FROM messages WHERE id=${item})`
 
 // Applies temp.moves (id, source, chat). What joins a group goes to temp.fresh.
 function move(db) {

@@ -681,7 +681,8 @@ test('a chat whose only message moves to its group stays when the same import br
   assert.throws(() => provider.chat(bo), /exact chat ID/, 'an empty chat goes')
 })
 
-// Apple gives these the ID of the message they are about: the iPhone's answer to an SMS, "Notify Anyway", and a cancelled scheduled message.
+// The iPhone's answer to an SMS and "Notify Anyway" come with the ID of the message they are about. The engine also has a type for
+// a cancelled scheduled message that would.
 const about = (id, minutes) => ({
   sms_confirm_sent: { event: 'sms_confirm_sent', id, ok: true, sender: 'me', members: [me], isGroup: false, time: minutesAgo(minutes), ack: `answer-${id}` },
   notify_anyways: { event: 'notify_anyways', id, sender: ann, members: [ann], isGroup: false, time: minutesAgo(minutes), ack: `answer-${id}` },
@@ -724,6 +725,16 @@ test('when iCloud names the chat later, only the message goes there and not the 
   icloud([record(1, { keys: ['former', guid(1)] })], [item('original', 'former', 20)])
   await update(provider)
   assert.deepEqual([rows(provider, 'messages'), rows(provider, 'events')], [[['original', group(1)]], [['original', me]]])
+})
+
+test('an old message does not make the live event whose ID it shares count as newer history, which would stop sends', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  provider.record({ ...about('original', 19).unschedule, conversation: guid(1) })
+  icloud([record(1, { members: [ann, bo, cy] })], [item('original', 'chat1', 90)])
+  await provider.syncHistory()
+  assert.deepEqual(rows(provider, 'messages'), [['live', group(1)], ['original', group(1)]])
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hello' })).state, 'sent')
 })
 
 test('a chat that loses its live message stays for an older one whose ID a live event also has', { timeout: 40000 }, async t => {
