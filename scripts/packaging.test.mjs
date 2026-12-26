@@ -22,9 +22,14 @@ test('Homebrew uses the digest of the published release asset', () => {
   assert.ok(formula.includes(`url "${url}"`))
   assert.ok(formula.includes(`sha256 "${digest}"`))
   assert.match(formula, /send and receive iMessages/i)
-  const live = readFileSync('docs/install.md', 'utf8')
-  assert.ok(live.includes(url) && live.includes(digest))
-  assert.ok(live.includes(`currently ${version}`))
+})
+
+test('the install guide in the release archive points readers to current published assets', () => {
+  const guide = readFileSync('docs/install.md', 'utf8')
+  const archiveRow = guide.split('\n').find(line => line.startsWith('| Release archive'))
+  assert.match(archiveRow, /\]\(https:\/\/github\.com\/whyyagswhy\/freebubbles\/releases\/latest\)/)
+  assert.doesNotMatch(archiveRow, /currently \d|releases\/download\/v/)
+  assert.doesNotMatch(guide, /\b[a-f0-9]{64}\b/)
 })
 
 test('the npm package ships a shrinkwrap matching the shell installer lockfile', () => {

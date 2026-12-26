@@ -89,6 +89,7 @@ export const smsFields = state => ({ sms: state, sms_next: smsSteps[state] })
 
 // The native part of the engine prints to descriptor 1, also what may be keys. So our frames have a descriptor of their own.
 const channel = 3
+const yielding = '{"event":"yielding"}'
 
 const config = () => join(dataPath('openbubbles'), 'session.json')
 const installation = () => process.env.FREEBUBBLES_ENGINE || join(homedir(), '.freebubbles', 'engine')
@@ -328,11 +329,31 @@ export class Engine {
 
   async takeOver() {
     for (let peer; peer = await this.open();) {
-      const closed = once(peer.resume(), 'close').then(() => true, () => true)
+      const closed = once(peer, 'close').then(() => true, () => true)
+      const expired = Promise.withResolvers()
+      const watchdog = setTimeout(() => expired.resolve(false), 10000).unref()
+      let probe
+      const read = async () => {
+        for await (const line of linesOf(peer)) {
+          if (line === yielding && !probe) {
+            watchdog.refresh()
+            probe = setInterval(() => peer.write('{"id":0,"method":"handles"}\n'), 2500).unref()
+          } else if (probe && JSON.parse(line)?.id === 0) {
+            watchdog.refresh()
+          }
+        }
+      }
+      read().catch(() => {})
       peer.write('{"method":"yield"}\n')
-      const left = await Promise.race([closed, sleep(10000, false, { ref: false })])
-      peer.destroy()
-      if (!left) return
+      try {
+        const left = await Promise.race([closed, expired.promise, this.closed.promise.then(() => false)])
+        if (this.failure) throw this.failure
+        if (!left) return
+      } finally {
+        clearTimeout(watchdog)
+        clearInterval(probe)
+        peer.destroy()
+      }
     }
   }
 
@@ -534,7 +555,12 @@ export class Engine {
           const request = JSON.parse(line)
           const { id: requestId, method, ...params } = request
           if (method === 'ack') return
-          if (method === 'yield') return this.yield()
+          if (method === 'yield') {
+            this.peers.delete(peer)
+            peer.write(yielding + '\n')
+            await this.yield().finally(() => peer.destroy())
+            return
+          }
           if (request.event === 'change') return this.notifyChange()
           id = requestId
           if (this.failure) throw this.failure

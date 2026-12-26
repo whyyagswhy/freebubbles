@@ -8,6 +8,7 @@ import test from 'node:test'
 import { Engine } from '../src/engine.js'
 import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, liveFixture as fixture, stored, storedEvents } from './support.js'
 
 const terminal = `
@@ -275,6 +276,104 @@ test('an interrupted import resumes from its token and restarts after a stalled 
   assert.ok(!resumed.includes('history-chats '))
   assert.ok(resumed.includes('history-messages page2'))
 })
+
+function catchUp() {
+  const child = spawnSync(process.execPath, ['-e', `
+    import { openProvider } from './src/provider.js'
+    const provider = openProvider('live')
+    try {
+      await provider.connect()
+      console.log(JSON.stringify(await provider.syncHistory({ changes: true, patience: 0 })))
+    } finally {
+      provider.engine.close()
+      provider.db.close()
+    }`], { encoding: 'utf8', timeout: 10000 })
+  assert.equal(child.status, 0, child.stderr)
+  return JSON.parse(child.stdout)
+}
+
+for (const [scenario, since, previous] of [
+  ['first dated import', ['--since', '2024-06-01']],
+  ['earlier dated reimport', ['--since', '2024-06-01'], ['--since', '2025-06-01']],
+  ['unbounded reimport', [], ['--since', '2025-06-01']]
+]) {
+  test(`interrupted history scope: ${scenario} resumes by catch-up without rereading pages`, async t => {
+    const chat = 'mailto:history@example.invalid'
+    const row = (id, day) => ({ id, chat: 'history', sender: chat, time: `${day}T00:00:00Z`, text: `History sample ${id}` })
+    const history = [row('before', '2024-05-31'), row('boundary', '2024-06-01'), row('middle', '2025-03-01'), row('recent', '2025-07-01')]
+    const included = history.slice(since.length ? 1 : 0)
+    const snapshot = async (t, interrupt) => {
+      const home = fixture(t)
+      process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+      process.env.FAKE_LOG = join(home, 'requests')
+      const cloud = messages => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+        chats: [{ id: chat, keys: ['history'], members: [chat] }], messages, page_size: 2
+      }))
+      cloud(history)
+      assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+      if (previous) assert.equal(cli('history', 'import', ...previous).imported_messages, 1)
+      const historyRequests = () => requests(home).filter(line => line.startsWith('history-messages')).map(line => line.trim())
+      const before = historyRequests().length
+      let imported
+      if (interrupt) {
+        process.env.FAKE_FAILURE = 'history_failed'
+        assert.equal(cli('history', 'import', ...since).error.code, 'history_failed')
+        delete process.env.FAKE_FAILURE
+        const interrupted = historyRequests().slice(before)
+        assert.equal(interrupted[0], 'history-messages')
+        assert.ok(interrupted.length > 1 && interrupted.slice(1).every(line => line === 'history-messages 2'))
+        const resume = historyRequests().length
+        imported = catchUp().imported_messages
+        assert.deepEqual(historyRequests().slice(resume), ['history-messages 2'])
+      } else {
+        imported = cli('history', 'import', ...since).imported_messages
+        assert.deepEqual(historyRequests().slice(before), ['history-messages', 'history-messages 2'])
+      }
+
+      const pages = async (provider, command, args, ids) => {
+        let before
+        const tool = tools.find(tool => tool.command === command)
+        const readPage = () => invoke(provider, tool, { ...args, limit: 2, before })
+        const found = []
+        for (let i = 0; i < ids.length; i += 2) {
+          const page = await readPage()
+          const messages = command === 'read' ? page.messages.toReversed() : page.messages
+          assert.deepEqual(messages.map(message => message.id), ids.slice(i, i + 2))
+          found.push(...messages)
+          before = page.older
+        }
+        if (before != null) assert.deepEqual((await readPage()).messages, [])
+        return found
+      }
+      const read = async rows => {
+        const provider = openProvider('live')
+        try {
+          const saved = provider.db.prepare('SELECT id, chat, sender, time, text FROM messages WHERE chat=? ORDER BY time').all(chat)
+          assert.deepEqual(saved.map(item => item.id), rows.map(item => item.id))
+          const ids = rows.map(item => item.id).reverse()
+          return { saved, read: await pages(provider, 'read', { chat }, ids),
+            search: await pages(provider, 'search', { query: 'history sample' }, ids) }
+        } finally {
+          provider.db.close()
+        }
+      }
+      const resumed = await read(included)
+      assert.equal(imported, included.length - (previous ? 1 : 0))
+      const late = row('late', '2025-10-01')
+      const backfill = row('backfill', '2024-05-30')
+      cloud([...history, late, backfill])
+      const incremental = historyRequests().length
+      assert.equal(catchUp().imported_messages, since.length ? 1 : 2)
+      assert.equal(catchUp().imported_messages, 0)
+      assert.deepEqual(historyRequests().slice(incremental), ['history-messages 4', 'history-messages 6'])
+      return { resumed, caughtUp: await read(since.length ? [...included, late] : [backfill, ...included, late]) }
+    }
+    let complete, resumed
+    await t.test('uninterrupted import', async t => { complete = await snapshot(t, false) })
+    await t.test('interrupted import', async t => { resumed = await snapshot(t, true) })
+    assert.deepEqual(resumed, complete)
+  })
+}
 
 test('a locked history points to the unlock command', t => {
   fixture(t)

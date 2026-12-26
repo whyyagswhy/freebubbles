@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, indexSenders, intact, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { check, handles, indexSenders, intact, memberGroup, messageTime, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -147,7 +147,8 @@ function routeFromCloud(db, missed) {
   // Without a list of members from iCloud, a new message from someone else still shows that the list here is out of date.
   // So does one that only a proof put here, whatever iCloud's list says.
   const stranger = db.prepare(`UPDATE routes SET group_id=NULL WHERE chat=? AND EXISTS (SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat
-    WHERE m.chat=routes.chat AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members))
+    WHERE m.chat=routes.chat AND (${messageTime}) >= strftime('%Y%m%d%H%M', routes.seen)
+      AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members))
       AND (? OR m.id IN (SELECT id FROM import_loose)))`)
   for (const { chat, changed } of missed) {
     const row = cloud.get(chat)
@@ -218,7 +219,12 @@ function publish(db, since) {
         JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
     DELETE FROM import_unchecked;
     INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)
-  const missed = db.prepare('SELECT chat, max(changed) changed FROM temp.newer GROUP BY chat').all()
+  const missed = db.prepare(`SELECT chat, max(changed) changed FROM (
+    SELECT chat, changed FROM temp.newer
+    UNION ALL
+    SELECT i.id, 0 FROM import_chats i JOIN routes r ON r.chat=i.id
+    WHERE i.id GLOB 'group:*' AND i.members='[]' AND r.seen IS NOT NULL AND r.group_id IS NOT NULL
+  ) GROUP BY chat`).all()
   routeFromCloud(db, missed)
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
     SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
@@ -230,7 +236,7 @@ function publish(db, since) {
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
   db.exec(`DROP TABLE temp.history; DROP TABLE temp.places; DROP TABLE temp.fresh; DROP TABLE temp.newer;
     UPDATE import_state SET done=0, stalled=0;
-    DELETE FROM import_state WHERE phase='changes'`)
+    DELETE FROM import_state WHERE phase IN ('changes', 'pending')`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
   return {
     imported_chats, imported_messages: messages,
@@ -240,17 +246,21 @@ function publish(db, since) {
 
 // After a full import, the tokens and the date limit stay, so that the next request with `changes` brings only what is new in iCloud.
 async function importHistory(db, { since, attachments, changes }) {
-  await retryBusy(db, () => transaction(db, () => {
+  const cutoff = await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
     const last = lastImport(db)
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
-    if (last && changes) since = last.since ?? undefined
+    const saved = changes && (last ?? db.prepare("SELECT token since FROM import_state WHERE phase='pending'").get())
+    const cutoff = saved ? saved.since : since
     if (stalled || (last && !changes)) discard(db)
+    if (stalled || !last || !changes) db.prepare("INSERT OR REPLACE INTO import_state (phase, token) VALUES ('pending', ?)").run(cutoff ?? null)
+    return cutoff
   }), { worker: true })
   indexReplies(db)
   indexSenders(db)
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-    title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
+    title=excluded.title, members=iif(excluded.members='[]' AND excluded.id NOT GLOB 'group:*', members, excluded.members),
+    group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
   const oldKey = db.prepare('INSERT OR IGNORE INTO import_links VALUES (lower(?),?)')
@@ -272,7 +282,7 @@ async function importHistory(db, { since, attachments, changes }) {
     if (f.md5) checksum.run(f.record, f.md5)
     else noChecksum.run(f.record)
   })
-  const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
+  const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result
 }

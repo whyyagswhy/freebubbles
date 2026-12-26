@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 const handles = ['mailto:me@example.invalid']
 if (process.env.FAKE_PHONE) handles.push(...process.env.FAKE_PHONE.split(','))
@@ -155,9 +156,14 @@ for await (const line of requestLines()) {
       emit({ id, result: { items, next: null } })
     }
   } else if (method === 'history-messages' && process.env.FAKE_ICLOUD) {
-    const { messages } = icloud()
-    if (!messages) emit({ id, error: 'history_failed' })
-    else emit({ id, result: { items: messages.slice(Number(token ?? 0)), next: null, token: String(messages.length) } })
+    const { messages, page_size = Infinity } = icloud()
+    if (!messages || (token && process.env.FAKE_FAILURE === 'history_failed')) emit({ id, error: 'history_failed' })
+    else {
+      const start = Number(token ?? 0)
+      const end = start + page_size
+      emit({ id, result: { items: messages.slice(start, end),
+        next: end < messages.length ? String(end) : null, token: String(messages.length) } })
+    }
   } else if (method === 'history-messages' && process.env.FAKE_FULL) {
     const base = { chat: 'chat42', sender: message.sender, time: '2025-02-01T00:00:00Z', service: 'imessage' }
     emit({ id, result: { items: [
@@ -251,6 +257,12 @@ for await (const line of requestLines()) {
     writeFileSync(path, bytes)
     emit({ id, result: { size: bytes.length } })
   } else if (method === 'push') {
+    const gate = process.env.FAKE_PUSH_GATE
+    if (gate) {
+      const deadline = performance.now() + 10000
+      while (!existsSync(gate) && performance.now() < deadline) await sleep(10)
+      if (!existsSync(gate) || readFileSync(gate, 'utf8') === 'exit') process.exit(1)
+    }
     const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject, sender, group_name, group_id } = request
     const sent = request.parts
     const sms = service === 'sms'

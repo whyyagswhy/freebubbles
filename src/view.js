@@ -59,9 +59,11 @@ export function contactView({ handle }, people) {
 
 const unconfirmed = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
 const unconfirmedSms = `${unconfirmed} The iPhone has not confirmed this SMS. Check get_status: if sms is not on, pass sms_next to the owner.`
+export const unconfirmedTapback = 'The tapback may have gone out. Check get_request with the same request_id and get_message for the target. Absence does not prove non-delivery. Do not send it again while uncertain.'
 
 const states = {
   pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
+  preparing: ['unconfirmed', () => 'The sender may still be working. Check this request again before retrying.'],
   sending: ['unconfirmed', () => unconfirmed],
   unknown: ['unconfirmed', () => unconfirmed],
   accepted: ['sent'], simulated: ['simulated', () => 'Demo only. Nothing left this machine.'],
@@ -79,6 +81,6 @@ export function requestView(item, people, mode) {
     state, request_id: item.id, to: where ? people.title(where) :
       destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
     chat, message, sms, expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
-    next: next?.(item.id, mode === 'demo')
+    next: item.action.kind === 'tapback' && state === 'unconfirmed' ? unconfirmedTapback : next?.(item.id, mode === 'demo')
   })
 }
