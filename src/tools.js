@@ -22,6 +22,7 @@ const retry = request_id.optional().describe('Your own ID for this action, 8 to 
 const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
 export const longestWait = 45
 const longestTask = 86400
+const defaultWait = 30
 
 export const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
 
@@ -117,16 +118,20 @@ export const tools = [
     title: 'Wait for new messages',
     description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
-      timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
+      timeout: z.int().min(0).max(longestWait).default(defaultWait).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
+      const seconds = Math.min(timeout, maxWait, longestWait)
       const { messages, cursor } = await provider.waitForMessages({
-        chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
+        chat: chat && people.findChat(chat).id, after, limit: 50, timeout: seconds * 1000, signal })
       const now = new People(provider.db)
-      return { messages: messages.map(m => messageView(m, now)), cursor }
+      const remaining = timeout - seconds
+      return { messages: messages.map(m => messageView(m, now)), cursor,
+        ...(!messages.length && timeout > longestWait && { remaining_seconds: remaining,
+          retry: { ...(chat && { chat }), after: cursor, timeout: Math.min(remaining, seconds) },
+          next: 'This call cannot use Tasks. To keep waiting, call wait_for_messages with retry as the arguments.' }) }
     },
     later: {
-      schema: { timeout: z.int().min(0).max(longestTask).default(longestTask).describe('Seconds. Default: one day. If empty, retry with after') },
-      shorten: ({ timeout, ...rest }) => Number.isInteger(timeout) && timeout > longestWait && timeout <= longestTask && { ...rest, timeout: longestWait },
+      schema: { timeout: z.int().min(0).max(longestTask).default(defaultWait).describe('Seconds. Set longer for Tasks. Retry with after') },
       start: ({ provider, people }, { chat, after, timeout }) =>
         ({ input: { chat: chat && people.findChat(chat).id, after: after ?? provider.latest() }, seconds: timeout, note: 'Waiting for a message' }),
       look({ provider, people }, { chat, after }, over) {
@@ -208,10 +213,12 @@ export function schemaFor(tool, local, tasks) {
   return !local && tool.remote ? tool.schema.omit(tool.remote.without) : tool.schema
 }
 
-export function parseInput(tool, input, local, tasks) {
-  const schema = schemaFor(tool, local, tasks)
+export function parseInput(tool, input, local, longWait) {
+  const schema = schemaFor(tool, local, longWait)
   const { data, error } = schema.safeParse(input)
   if (!error) return data
+  check(!(longWait && tool.receives && error.issues[0].path[0] === 'timeout'), 'invalid_input',
+    `timeout must be a whole number from 0 to ${longestTask} seconds. Without Tasks, wait at most ${longestWait} seconds per call.`)
   check(error.issues[0].code !== 'unrecognized_keys', 'invalid_input',
     `Unknown field. ${tool.name} takes ${Object.keys(schema.shape).join(', ') || 'no fields'}.`)
   throw error
@@ -230,7 +237,7 @@ export const tidy = (provider, result) => Object.fromEntries(Object.entries({ ..
   .filter(([, value]) => value !== undefined && value !== null))
 
 export async function invoke(provider, tool, input, options = {}) {
-  const args = parseInput(tool, input, options.local)
+  const args = parseInput(tool, input, options.local, options.modern)
   return tidy(provider, await tool.call(prepare(provider, tool, options), args))
 }
 

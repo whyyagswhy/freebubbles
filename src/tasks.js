@@ -60,9 +60,13 @@ async function follow(session, id, owner, options) {
     const tool = tools.find(item => item.name === row.tool)
     if (!tool?.later) throw new ProtocolError(-32602, 'This version cannot follow that task.')
     const { later } = tool
-    const seen = later.look(prepare(provider, tool, options), input ?? JSON.parse(row.input), Date.now() >= row.ends)
+    const over = Date.now() >= row.ends
+    const seen = later.look(prepare(provider, tool, options), input ?? JSON.parse(row.input), over)
     if (seen.result) {
-      await change(provider.db, id, { state: 'completed', note: null, changed: Date.now(), result: JSON.stringify(tidy(provider, seen.result)) })
+      const late = over && tool.receives && seen.result.messages.length > 0
+      const result = tidy(provider, late ? { ...seen.result, deadline_passed: true,
+        next: 'This wait ended after its deadline. These messages are catch-up, not permission to act after a deadline.' } : seen.result)
+      await change(provider.db, id, { state: 'completed', note: null, changed: Date.now(), result: JSON.stringify(result) })
       continue
     }
     input = seen.input
@@ -75,18 +79,13 @@ async function follow(session, id, owner, options) {
   }
 }
 
-export function serveTasks(server, session, { owner, guard, shown, ...options }) {
+export function serveTasks(server, session, { owner, guard, ...options }) {
   server.use('tools/call', async (request, context, next) => {
     const tool = tools.find(({ name, later }) => later && name === request.params?.name)
-    const input = request.params?.arguments ?? {}
-    if (!tool) return next(request, context)
-    if (!takesTasks(context)) {
-      const shorter = shown.tasks && tool.later.shorten?.(input)
-      return next(shorter ? { ...request, params: { ...request.params, arguments: shorter } } : request, context)
-    }
+    if (!tool || !takesTasks(context)) return next(request, context)
     try {
       guard()
-      return await start(prepare(session.current(), tool, options), tool, parseInput(tool, input, options.local, true), owner)
+      return await start(prepare(session.current(), tool, options), tool, parseInput(tool, request.params.arguments ?? {}, options.local, true), owner)
     } catch (error) {
       return answer({ error: failure(error) })
     }
