@@ -19,9 +19,19 @@ You need Node.js 24.13 or newer and Python 3, on Linux or macOS.
 git clone https://github.com/whyyagswhy/freebubbles.git
 cd freebubbles
 npm ci --ignore-scripts --no-audit --no-fund
-npm test
-bin/freebubbles demo
 ```
+
+For a first contribution, pick one problem and reproduce it with invented data.
+For example, run this focused fake-engine test:
+
+```sh
+node --test --test-name-pattern='named single-peer group stays separate from an existing direct chat' test/engine.test.js
+```
+
+It should report one passing test. The test uses a temporary home and does not
+require Apple sign-in or Mac pairing. After your change, run the relevant focused
+test again. Run `npm test` for the full suite or `bin/freebubbles demo` to explore
+invented messages.
 
 ## Find the code
 
@@ -50,4 +60,4 @@ Match the code around you: ES modules, two spaces, single quotes, no trailing se
 
 ## Open a pull request
 
-Use a short subject such as `fix(cli): reject an empty query`. Say what problem it solves and how you checked it. [CI](.github/workflows/ci.yml) runs the tests on Linux and macOS and rebuilds the engine adapter byte for byte. To repeat that build, see [PUBLISHING.md](PUBLISHING.md#check-the-release).
+Keep each pull request to one problem. Use a short subject such as `fix(cli): reject an empty query`. Describe what you expected, what happened, and what your change does. Share the focused test command and its result, or other sanitized proof using invented data. [CI](.github/workflows/ci.yml) runs the tests on Linux and macOS and rebuilds the engine adapter byte for byte. To repeat that build, see [PUBLISHING.md](PUBLISHING.md#check-the-release).

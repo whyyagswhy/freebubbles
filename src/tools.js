@@ -9,7 +9,7 @@ import { chatView, contactView, messageDetail, messageView, requestView } from '
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
-const chat = id.describe('Chat ID, or the phone, email or name of the person or group')
+const chat = id.describe('Name, phone, email or chat ID')
 const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
@@ -87,7 +87,8 @@ function unreadPage(provider, people, { limit = 100, ...input }) {
   }
   return { chats: shown.map(({ row, view, found, older }) => ({ ...view, messages: found.map(item => item.view).toReversed(),
     ...(older !== undefined && { left_out: row.unread - found.length, older }) })),
-  ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }) }
+  ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }),
+  cursor: provider.latest() }
 }
 
 export const tools = [
@@ -106,9 +107,9 @@ export const tools = [
     }
   },
   {
-    command: 'chats', args: ['query'], name: 'list_chats',
+    command: 'chats', args: ['query'], name: 'list_chats', upfront: true,
     title: 'List chats',
-    description: `List one-to-one and group chats, newest first, with the people in them, the last message and the unread count. Use it for recent conversations or to find a group. With unread it returns the unread messages of all chats: one call to catch up, without read_chat. To look up one person's phone or email, use find_contact.`,
+    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Pass the first page's cursor as after to wait_for_messages for new arrivals.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
       unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
@@ -122,7 +123,7 @@ export const tools = [
     }
   },
   {
-    command: 'read', args: ['chat'], name: 'read_chat',
+    command: 'read', args: ['chat'], name: 'read_chat', upfront: true,
     title: 'Read a chat',
     description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
     schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
@@ -136,7 +137,7 @@ export const tools = [
     }
   },
   {
-    command: 'search', args: ['query'], name: 'search_messages',
+    command: 'search', args: ['query'], name: 'search_messages', upfront: true,
     title: 'Search messages',
     description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
     schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
@@ -144,10 +145,12 @@ export const tools = [
       until: when.optional().describe('Only before this time. A date includes that whole day'),
       before, limit },
     call({ provider, people }, { query, chat, from, since, until, before, limit }) {
-      const { messages } = provider.messages({ query, chat: chat && people.findChat(chat).id,
+      const row = chat && people.findChat(chat)
+      const { messages } = provider.messages({ query, chat: row?.id,
         from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
-      const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit })
-      return { messages: found.map(item => item.view), older }
+      const head = row ? bounded({ name: people.title(row) }) : {}
+      const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit, room: pageSize - size(head) })
+      return { ...head, messages: found.map(item => item.view), older }
     }
   },
   {
@@ -174,14 +177,15 @@ export const tools = [
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
+      const row = chat && people.findChat(chat)
       const { messages, cursor } = await provider.waitForMessages({
-        chat: chat && people.findChat(chat).id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
+        chat: row?.id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
       const now = new People(provider.db)
-      return { messages: messages.map(m => messageView(m, now)), cursor }
+      return { name: row && people.title(row), messages: messages.map(m => messageView(m, now)), cursor }
     }
   },
   {
-    command: 'send', args: ['to', 'text'], name: 'send_message', write: true, engine: true,
+    command: 'send', args: ['to', 'text'], name: 'send_message', upfront: true, write: true, engine: true,
     title: 'Send a message',
     hints: { destructiveHint: true },
     description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
@@ -238,7 +242,7 @@ export const tools = [
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
     title: 'Check a request',
-    description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
+    description: `Check a send or action by request_id after needs_approval or an uncertain result.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
     call({ provider, people, local }, input) {
       const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)

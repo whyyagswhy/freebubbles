@@ -1,32 +1,36 @@
 # freebubbles
 
-iMessage for an AI agent that lives on a Linux machine. The agent works in one-to-one and group chats. It searches and reads them, sends texts, photos and files, replies, reacts, and sends SMS through your iPhone. It wakes up when a message arrives.
-
-![A winged paper chat bubble flies over a mountain lake.](docs/assets/hero.webp)
-
-## What you need
-
-- **A Mac, for one step.** A borrowed Mac is fine if its owner agrees, because Apple will see your Linux machine as that Mac. It can stay off afterwards.
-- **The Linux machine that will run it.** It stays on.
-- **Your Apple ID,** with a trusted Apple device nearby for the sign-in code.
+Read and send iMessage with your Linux agent. Use a Mac once for setup. Keep the Linux machine on.
 
 ## Start
 
-1. Paste this line to your agent on the Linux machine:
+Paste this line to your agent on Linux:
 
-   ```text
-   Set up iMessage for yourself: read https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt and follow it.
-   ```
+```text
+Set up iMessage for yourself: read https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt and follow it.
+```
 
-2. The agent installs freebubbles and sends you the next two steps.
-3. On the Mac, run this in Terminal. It copies an activation code. The code is private, so keep it out of chat.
+**Try it with invented messages.** If freebubbles is installed, run `freebubbles demo` to see the built-in picnic chat. No Mac or Apple account needed.
+
+_Illustrated train replay from a separate test with sending enabled. One chat read, one simulated reply._
+
+<img src="docs/assets/hero.png" alt="Illustrated Freebubbles replay with invented messages. The agent finds the 8:42 a.m. train and an 8:25 meetup under the station clock, then replies “I’ll bring coffee.” The send is simulated." width="640">
+
+### Finish setup
+
+Have your Apple ID and a trusted Apple device nearby for the sign-in code. A borrowed Mac is fine if its owner agrees, because Apple will see your Linux machine as that Mac.
+
+1. The agent installs freebubbles and sends you the next two steps.
+2. On the Mac, run this in Terminal. It copies an activation code. The code is private, so keep it out of chat.
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
    ```
 
-4. On the Linux machine, run `freebubbles setup` in your own terminal. It asks whether the agent may send without asking you, then for the code, your Apple sign-in and, for old messages, the passcode of one Apple device.
-5. Tell the agent that setup is done. It checks the connection. Old messages arrive in the background.
+3. On the Linux machine, run `freebubbles setup` in your own terminal. Choose **Read and send without asking** (`send`) once to let your agent send on its own. With `ask` (Enter), you approve each write in your terminal. Choose `read` for read-only access. Then enter the activation code and sign in to Apple. Setup may ask for a device passcode to open old messages.
+4. Tell the agent that setup is done. It checks the connection. Old messages arrive in the background.
+
+For an agent on the same machine, the local MCP command is `freebubbles mcp`, with no extra flags. You don't need `freebubbles serve`.
 
 No agent yet? [Install it by hand](docs/install.md).
 
@@ -39,8 +43,6 @@ freebubbles search "flight number" --from "Sam Lee"
 freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
-
-Try it with invented messages and no account: `freebubbles demo`.
 
 ## Commands
 
@@ -68,7 +70,6 @@ The CLI and the MCP server use the same words.
 
 - Setup starts a background service that keeps receiving. It reconnects by itself after a crash or an outage, and `freebubbles status` says what is wrong.
 - `freebubbles on-message -- COMMAND` runs your agent when messages arrive.
-- `freebubbles access send` lets agents on this machine send at once. With `ask`, the default, you run `freebubbles approve` and answer y or n for each send.
 
 ## Use it from Claude or ChatGPT
 

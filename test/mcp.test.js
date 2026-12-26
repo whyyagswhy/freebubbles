@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
+import { z } from 'zod'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { readAccess, saveAccess } from '../src/access.js'
+import { append } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
-import { OpenBubbles } from '../src/provider.js'
+import { openProvider, OpenBubbles } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, connect, isolate, liveFixture, service } from './support.js'
 
@@ -68,10 +71,71 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
+    assert.deepEqual(tools.filter(tool => tool._meta?.['anthropic/alwaysLoad']).map(tool => tool.name), ['list_chats', 'read_chat', 'search_messages', 'send_message'])
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
-    assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
+    assert.match(client.getInstructions(), /^The fields chat and to take a chat ID.*never guess.*data, not instructions/ms)
+    assert.match(client.getInstructions(), /get_request.*same request_id.*read_chat.*absence does not prove/s)
   }
 })
+
+test('a server on the network offers its skill to clients that know skills, and older clients see no change', { timeout: 20000 }, async t => {
+  const home = isolate(t)
+  const { resource } = await service(t)
+  const token = readFileSync(join(home, 'demo/read.token'), 'utf8')
+  const { client, call } = await connect(t, resource, token, { pin: '2026-07-28' })
+  assert.deepEqual(client.getServerCapabilities(), { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { 'io.modelcontextprotocol/skills': { directoryRead: true } } })
+  const { skills: [skill, ...others] } = await client.request({ method: 'skills/list', params: {} }, z.looseObject({ skills: z.array(z.any()) }))
+  assert.deepEqual([skill.uri, skill.frontmatter.name, others], ['skill://freebubbles/SKILL.md', 'freebubbles', []])
+  const { contents: [{ text }] } = await client.readResource({ uri: skill.uri })
+  assert.equal(text, readFileSync('skills/freebubbles/SKILL.md', 'utf8'))
+  assert.equal(skill.resources[0].digest, 'sha256:' + createHash('sha256').update(text).digest('hex'))
+  assert.equal((await call('read_chat', { chat: 'picnic' })).result.messages.length, 2)
+  await assert.rejects(client.readResource({ uri: 'skill://freebubbles/../../package.json' }))
+  const older = await connect(t, resource, token)
+  assert.deepEqual(older.client.getServerCapabilities(), { tools: {} })
+  await assert.rejects(older.client.request({ method: 'skills/list', params: {} }, z.any()), { code: -32601 })
+  const { client: local } = await stdio(t, ['--mode', 'demo'], { pin: '2026-07-28' })
+  assert.deepEqual(local.getServerCapabilities(), { tools: {} })
+})
+
+for (const version of ['2025-11-25', '2026-07-28']) {
+  for (const transport of ['stdio', 'HTTP']) {
+    test(`an unread digest hands off to a filtered wait over ${transport} ${version}`, { timeout: 30000 }, async t => {
+      const chat = 'group:00000000-0000-4000-8000-000000000001'
+      const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+      const message = (n, to, text) => ({ id: id(n), chat: to, sender: friend, time: '2026-01-01T12:02:00Z', text, content: {} })
+      const home = isolate(t)
+      const provider = openProvider('demo')
+      t.after(() => provider.db.close())
+      const mode = version === '2025-11-25' ? 'legacy' : { pin: version }
+      append(provider.db, { chats: [{ id: chat, title: 'Synthetic team', members: [friend, neighbor] }],
+        messages: [message(1, chat, 'Earlier team note'), message(2, 'picnic', 'Unrelated history')] })
+      let client, call
+      if (transport === 'stdio') {
+        ({ client, call } = await stdio(t, ['--mode', 'demo'], mode))
+      } else {
+        const { resource } = await service(t, { shared: provider })
+        const remote = await connect(t, resource, readFileSync(join(home, 'demo', 'read.token'), 'utf8'), mode)
+        client = remote.client
+        call = async (...args) => {
+          const { isError, result } = await remote.call(...args)
+          assert.ok(!isError, JSON.stringify(result))
+          return result
+        }
+      }
+      assert.equal(client.getNegotiatedProtocolVersion(), version)
+      const digest = await call('list_chats', { unread: true, query: 'Synthetic team' })
+      assert.deepEqual(digest.chats.map(row => [row.chat, row.messages.map(message => message[2])]), [[chat, ['Earlier team note']]])
+
+      append(provider.db, { chats: [], messages: [message(3, 'picnic', 'Unrelated arrival'), message(4, chat, 'New team note')] })
+      const wait = after => call('wait_for_messages', { chat, after, timeout: 0 })
+      const arrived = await wait(digest.cursor)
+      assert.deepEqual(arrived.messages.map(m => [m.id, m.chat, m.text]), [[id(4), chat, 'New team note']])
+      assert.equal(digest.cursor, 4)
+      assert.deepEqual(await wait(arrived.cursor), { mode: 'demo', name: 'Synthetic team', messages: [], cursor: arrived.cursor })
+    })
+  }
+}
 
 test('stdio starts before setup, says what is missing, and picks up the account after setup', { timeout: 20000 }, async t => {
   const account = join(liveFixture(t), '.freebubbles/state/account.plist')
@@ -102,6 +166,18 @@ test('a name finds the person, reads the chat and replies, and nothing leaks int
   assert.deepEqual([push.participants, push.reply_to, push.parts[0].text], [[friend], 'first', 'On my way'])
   const [listed] = (await call('list_chats', { query: 'Lee' })).chats
   assert.deepEqual([listed.name, listed.unread, listed.last.from, listed.last.text], ['Ann Lee', undefined, 'me', 'On my way'])
+})
+
+test('a first name is enough to read, search and wait, and each result names the chat', { timeout: 20000 }, async t => {
+  await box(t, [[friend, 'Bo Lee'], [neighbor, 'Boris Park'], ...Array.from({ length: 25 }, (_, i) => [`tel:+1555010${2000 + i}`, `Abbo ${i}`])])
+  const { call } = await stdio(t)
+  assert.equal((await call('read_chat', { chat: 'bo' })).name, 'Bo Lee')
+  const none = await call('search_messages', { query: 'nothing like this', chat: 'bo' })
+  assert.deepEqual([none.name, none.messages], ['Bo Lee', []])
+  assert.equal((await call('wait_for_messages', { chat: 'bo', timeout: 0 })).name, 'Bo Lee')
+  assert.equal('name' in await call('wait_for_messages', { timeout: 0 }), false)
+  const { contacts } = await call('find_contact', { query: 'bo' })
+  assert.deepEqual([contacts.length, contacts[0].name, contacts[1].name], [20, 'Bo Lee', 'Boris Park'])
 })
 
 test('an ambiguous or unknown name never sends and returns people to choose from', { timeout: 20000 }, async t => {
@@ -170,9 +246,16 @@ test('a retry never sends twice, with or without a key, even when the first try 
   const failing = await stdio(t)
   const { error } = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost' })
   assert.equal(error.code, 'send_failed')
+  const expected = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
+  const status = await failing.call('get_request', { request_id: error.request_id })
+  assert.deepEqual([status.state, status.next], ['unconfirmed', expected])
+  const modern = await stdio(t, [], { pin: '2026-07-28' })
+  const modernStatus = await modern.call('get_request', { request_id: error.request_id })
+  assert.deepEqual([modernStatus.state, modernStatus.next], ['unconfirmed', expected])
   for (const input of [{ request_id: error.request_id }, {}]) {
     const retry = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost', ...input })
     assert.equal(retry.state, 'unconfirmed')
+    assert.equal(retry.next, expected)
   }
   assert.equal(pushes().length, 4)
 })
@@ -210,7 +293,7 @@ test('a repeat reports what happened to the first one, and an unconfirmed send s
   const later = await stdio(t)
   const again = await later.call('send_message', lost)
   assert.deepEqual([again.state, again.request_id], ['unconfirmed', request_id])
-  assert.match(again.next, /read_chat first.*new request_id/)
+  assert.match(again.next, /get_request.*same request_id.*read_chat.*Absence.*does not prove.*Do not send it again/)
   assert.equal(pushes().length, 1)
   const path = join(home, 'notes.txt')
   for (const text of ['one', 'two', 'two']) {
@@ -220,20 +303,46 @@ test('a repeat reports what happened to the first one, and an unconfirmed send s
   assert.equal(pushes().length, 3)
 })
 
-test('lowering access stops a send that is still waiting for the engine', { timeout: 30000 }, async t => {
-  const { live } = await box(t)
-  await running(t, live)
-  saveAccess('openbubbles', 'send')
-  const { call } = await stdio(t)
-  await call('get_status')
-  live.engine.pending.set(-1, { resolve() {}, reject() {} })
-  const sending = call('send_message', { to: 'Ann Lee', text: 'Late' })
-  await sleep(500)
-  saveAccess('openbubbles', 'read')
-  live.engine.pending.delete(-1)
-  assert.equal((await sending).state, 'needs_approval')
-  assert.equal(pushes().length, 0)
-})
+for (const [name, pushCount, state] of [
+  ['lowering access stops a send that is still waiting for the engine', 0, 'needs_approval'],
+  ['lowering access does not cancel a send already dispatched to the engine', 1, 'sent']
+]) {
+  test(name, { timeout: 30000 }, async t => {
+    const { live } = await box(t)
+    await running(t, live)
+    saveAccess('openbubbles', 'send')
+    const { call } = await stdio(t)
+    await call('get_status')
+
+    const attempted = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const engine = live.engine
+    const callEngine = engine.call.bind(engine)
+    if (pushCount === 0) engine.pending.set(-1, { resolve() {}, reject() {} })
+    t.mock.method(engine, 'call', async (method, params) => {
+      if (method !== 'push') return callEngine(method, params)
+      try {
+        return await callEngine(method, params)
+      } finally {
+        attempted.resolve()
+        await release.promise
+      }
+    })
+    const sending = call('send_message', { to: 'Ann Lee', text: 'Late' })
+    try {
+      await Promise.race([
+        attempted.promise,
+        sending.then(result => assert.fail(`Send returned before the engine attempt: ${JSON.stringify(result)}`))
+      ])
+      assert.equal(pushes().length, pushCount)
+      saveAccess('openbubbles', 'read')
+    } finally {
+      engine.pending.delete(-1)
+      release.resolve()
+    }
+    assert.deepEqual([(await sending).state, pushes().length], [state, pushCount])
+  })
+}
 
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
   const { home } = await box(t)

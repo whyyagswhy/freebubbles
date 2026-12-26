@@ -22,7 +22,8 @@ while True:
         at = seen.find(steps[0][0].encode(), start)
         if at >= 0:
             start = at + len(steps[0][0])
-            os.write(terminal, (steps.pop(0)[1] + "\n").encode())
+            answer = steps.pop(0)[1]
+            os.write(terminal, b"\x04" if answer is None else (answer + "\n").encode())
 print(seen.decode())
 code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 sys.exit(code if not steps else 99)

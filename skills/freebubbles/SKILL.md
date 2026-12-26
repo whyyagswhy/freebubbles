@@ -29,16 +29,18 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 
 **Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`.
 
-**Send.** Be sure of the recipient and the text first. Then read `state` in the result. `react` returns the same states:
+**Send.** When the recipient and text are clear, call `send_message` directly. For a reply to a specific message, pass that message's ID in the same chat as `reply_to` (`--reply-to` in the CLI). Read the chat only if you need the ID or context. If the target is still unclear, ask. Never guess or send without `reply_to`.
+
+Read `state` in the result. `react` returns the same states:
 
 - `sent`: it went out.
 - `needs_approval`: tell the owner to run `freebubbles approve` in a terminal within five minutes and answer y or n, then check `freebubbles request ID`. Only the owner approves.
-- `unconfirmed`: it may have gone out. Look with `read` before you send again. With `sms: pending`, check `freebubbles request ID` instead.
+- `unconfirmed`: it may have gone out. Check `get_request` with the same `request_id` or `freebubbles request ID`. Check the right chat with `read_chat` or `freebubbles read CHAT` if needed. Absence from the chat does not prove non-delivery. Do not send again while uncertain.
 - `expired`: nobody approved it in time. Ask the owner, then send it again.
 - `denied`: the owner said no. Do not send it again unless they ask.
 - `access_denied` as an error: the owner allows reading only.
 
-To retry after an error, pass the `request_id` from the error as `--request-id`. It never sends twice.
+If an error has a `request_id`, check that request before you consider retrying. If the outcome is uncertain, follow the `unconfirmed` guidance above. A refusal or a confirmed failure is different from an unknown outcome.
 
 **Reactions and typing** work in iMessage chats, not SMS. In a one-to-one chat, `mark-read` shows the sender a read receipt, so use it only when the owner wants that.
 

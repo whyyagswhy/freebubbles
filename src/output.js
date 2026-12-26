@@ -66,11 +66,12 @@ function formatLeft({ tell_owner, next }) {
 const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
 
 function formatSetup(result) {
-  const { connected, tools, problem, access } = result
+  const { connected, tools, problem, access, contact_import } = result
   if (!connected) return [...(tools ? [tools, ''] : []), ...formatLeft(result)]
   return [
     '', `Connected to iMessage as ${result.handles.map(handle => clean(handle.replace(/^(tel:|mailto:)/, ''))).join(', ')}.`,
     `Send access: ${access}. Change it with: freebubbles access read|ask|send`,
+    ...(contact_import ? [`Contact import: ${clean(contact_import.message)}`] : []),
     ...formatHistory(result), ...(problem ? [clean(problem)] : []), tools, ...formatLeft(result)
   ]
 }
@@ -136,7 +137,7 @@ export function formatOutput(command, result) {
     case 'read':
     case 'search':
     case 'wait': {
-      if (!result.messages.length) return command === 'search' ? 'No matching messages.' : 'No messages.'
+      if (!result.messages.length) return `${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`
       const lines = result.messages.map(formatMessage)
       if (command === 'read') lines.unshift(label(result.name, result.chat))
       if (result.older) lines.push(`Older: --before ${result.older}`)

@@ -29,6 +29,12 @@ const smsAnswerMs = 15000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
+function waitForInterval(ms, signal, ref = false) {
+  return sleep(ms, undefined, { signal, ref }).catch(error => {
+    if (error.code !== 'ABORT_ERR') throw error
+  })
+}
+
 function containing(query) {
   const needle = query.toLowerCase()
   return text => text !== null && text.toLowerCase().includes(needle)
@@ -155,7 +161,8 @@ export class Archive {
   listContacts({ query, limit, offset }) {
     return { contacts: this.db.prepare(`SELECT * FROM contacts
       WHERE instr(lower(name), lower(?)) OR instr(lower(handle), lower(?))
-      ORDER BY name, handle LIMIT ? OFFSET ?`).all(query, query, limit, offset) }
+      ORDER BY instr(' ' || lower(name) || ' ', ' ' || lower(?) || ' ')=0, instr(' ' || lower(name), ' ' || lower(?))=0, name, handle
+      LIMIT ? OFFSET ?`).all(query, query, query.trim(), query.trim(), limit, offset) }
   }
 
   chat(id) {
@@ -797,6 +804,7 @@ export class OpenBubbles extends Reviewed {
   get storage() { return 'openbubbles' }
   get fileLimit() { return sendLimit }
   get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
+  #stopping = new AbortController()
   engine = new Engine()
 
   propose(kind, { request_id, ...params }) {
@@ -879,6 +887,7 @@ export class OpenBubbles extends Reviewed {
   async reconnect() {
     if (this.engine.failure) {
       await this.engine.exited()
+      if (this.ended) throw this.engine.failure
       this.engine = new Engine()
     }
     try {
@@ -906,6 +915,7 @@ export class OpenBubbles extends Reviewed {
         if (owner) this.lock ??= processLock(receiverLock)
         if (this.lock) await repairAdapter()
         await this.online()
+        if (this.ended) return
         if (this.lock) {
           onOwner?.()
           onOwner = undefined
@@ -913,15 +923,16 @@ export class OpenBubbles extends Reviewed {
         delay = 500
         await this.watch(this.engine)
       } catch (error) {
+        if (this.ended) return
         onProblem(error)
       }
-      if (!this.ended) await sleep(delay, undefined, { ref: owner })
+      if (!this.ended) await waitForInterval(delay, this.#stopping.signal, owner)
     }
   }
 
   async watch(engine) {
     while (!engine.failure) {
-      await Promise.race([engine.closed.promise, sleep(checkEveryMs, undefined, { ref: false })])
+      await waitForInterval(checkEveryMs, engine.closeSignal)
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
@@ -930,6 +941,7 @@ export class OpenBubbles extends Reviewed {
 
   async end() {
     this.ended = true
+    this.#stopping.abort()
     await Promise.race([this.engine.yield(), sleep(15000, undefined, { ref: false })])
   }
 
@@ -1061,12 +1073,13 @@ export class OpenBubbles extends Reviewed {
   // Earlier versions stored contact numbers without their country code.
   async repairContacts() {
     if (this.db.prepare('PRAGMA user_version').get().user_version) return
-    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
+    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts({ repair: true })
   }
 
-  async syncContacts() {
+  async syncContacts({ repair = false } = {}) {
     const result = await this.engine.call('contacts-sync')
     const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
+    if (repair && !contacts.length) return 0
     return transaction(this.db, () => {
       this.db.exec(`DELETE FROM contacts;
         INSERT OR IGNORE INTO contacts SELECT value, value FROM chats, json_each(chats.members);

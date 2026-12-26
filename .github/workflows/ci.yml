@@ -64,7 +64,7 @@ jobs:
           test ! -e engine/mac/machw
           test -s src/mac-hardware.mjs && test -s src/tunnel.js
           test -s CONTRIBUTING.md && test -s SECURITY.md && test -s CODE_OF_CONDUCT.md
-          test -s docs/assets/hero.webp
+          test -s docs/assets/hero.png
           cmp engine/daemon.jar "$GITHUB_WORKSPACE/engine/daemon.jar"
       - name: Check the release tarball lists every tracked runtime file
         if: matrix.os == 'ubuntu-latest'
