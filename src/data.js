@@ -188,6 +188,9 @@ export const reactions = {
   emphasize: 'emphasize', question: 'question', sticker: 'sticker', extension: 'extension'
 }
 
+export const reactionLabel = ({ reaction, emoji, remove }) =>
+  reaction && (remove ? '-' : '') + (reaction === 'emoji' ? emoji : reaction)
+
 export const payloads = {
   legacy: z.object({ text: string }),
   message: z.object({

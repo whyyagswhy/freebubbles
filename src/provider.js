@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -19,6 +19,7 @@ const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.
   m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
+const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
 const recentRows = 3000
 const mostCandidates = 5000
 const fromOthers = "m.sender<>'me' AND m.sender IN (SELECT value FROM json_each(?))"
@@ -256,7 +257,8 @@ export class Archive {
     const { content, ...fields } = row
     const active = new Map()
     for (const reaction of this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
-      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL ORDER BY unixepoch(time,'subsec'), seq`).iterate(chat, target)) {
+      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL
+      ORDER BY unixepoch(time,'subsec'), ${reactionSequence}, seq`).iterate(chat, target)) {
       const part = reaction.part ?? 0
       const key = JSON.stringify([reaction.sender, part])
       active.delete(key)
@@ -404,9 +406,6 @@ class Reviewed extends Archive {
     })
   }
 }
-
-const reactionLabel = ({ reaction, emoji, remove }) =>
-  reaction && (remove ? '-' : '') + (reaction === 'emoji' ? emoji : reaction)
 
 function checkAction({ reaction, emoji, reply_to, reply_part }) {
   check((reaction === 'emoji') === (emoji !== undefined), 'invalid_input', 'Use emoji with reaction emoji, and only then.')
@@ -840,7 +839,8 @@ export class OpenBubbles extends Reviewed {
       if (row.state === 'pending') return this.proposal(row.id)
       const latest = this.db.prepare(`SELECT id, reaction FROM messages WHERE chat=? AND reply_to=? AND sender='me'
         AND reaction IS NOT NULL AND coalesce(json_extract(content,'$.part'),0)=?
-        ORDER BY unixepoch(time,'subsec') DESC, seq DESC LIMIT 1`).get(chat, target, part)
+        ORDER BY unixepoch(time,'subsec') DESC, ${reactionSequence} DESC, seq DESC LIMIT 1`)
+        .get(chat, target, part)
       if (latest?.reaction === label && latest.id === JSON.parse(row.result)?.message) return this.proposal(row.id)
       break
     }
@@ -1074,10 +1074,17 @@ export class OpenBubbles extends Reviewed {
 
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
   takeImported(id) {
-    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived}) RETURNING chat, read, delivered`).get(id)
+    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived})
+      RETURNING chat, read, delivered, reaction`).get(id)
   }
 
-  replaceImported(id, { read, delivered }) {
+  replaceImported(id, { read, delivered, reaction }) {
+    const sameTapback = reaction && this.db.prepare(`SELECT old.seq FROM messages old JOIN messages m ON m.id=?
+      WHERE old.id=? || ' (imported)' AND old.sender='me' AND m.sender=old.sender
+        AND m.chat=old.chat AND m.reply_to=old.reply_to AND m.reaction=old.reaction
+        AND coalesce(json_extract(m.content,'$.part'),0)=coalesce(json_extract(old.content,'$.part'),0)
+        AND unixepoch(m.time,'subsec')=unixepoch(old.time,'subsec')`).get(id, id)
+    if (sameTapback) this.db.prepare("UPDATE messages SET content=json_set(content,'$.reaction_seq',?) WHERE id=?").run(sameTapback.seq, id)
     this.db.prepare('UPDATE messages SET read=?, delivered=? WHERE id=?').run(read, delivered, id)
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
@@ -1220,7 +1227,8 @@ export class OpenBubbles extends Reviewed {
 
   async syncHistory({ since, attachments = false, changes = false, patience = 1000 } = {}) {
     if (changes && !hasImportScope(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
-    const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
+    const workerData = { path: this.db.location(), since, changes, account: this.account,
+      attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })

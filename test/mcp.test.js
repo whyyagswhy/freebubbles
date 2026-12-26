@@ -814,6 +814,155 @@ test('a queued tapback approval cannot bypass another uncertain tapback', { time
   assert.equal(pushes().length, 1)
 })
 
+async function crashedTapback(t, conversation) {
+  const { home, live } = await box(t)
+  const time = '2026-01-01T00:00:00Z'
+  const members = conversation ? [friend, neighbor] : [friend]
+  const own = 'mailto:me@example.invalid'
+  const intent = { message: conversation ? 'group-target' : 'first', reaction: 'love' }
+  if (conversation) live.record(frame(intent.message, friend, 'Group note',
+    { members, own, time, isGroup: true, conversation }))
+  saveAccess('openbubbles', 'send')
+  const original = 'history-tapback-original'
+  const held = 'history-tapback-held'
+  process.env.FAKE_FAILURE = 'dies_mid_send'
+  const crashed = await stdio(t)
+  assert.equal((await crashed.call('react', { ...intent, request_id: original })).error.request_id, original)
+  assert.equal(pushes().length, 1)
+  const [{ uuid, target, part }] = pushes()
+  await crashed.client.close()
+  delete process.env.FAKE_FAILURE
+  const waiting = await stdio(t)
+  const retry = await waiting.call('react', { ...intent, request_id: held })
+  assert.deepEqual([retry.state, retry.request_id, pushes().length], ['unconfirmed', original, 1])
+  await waiting.client.close()
+  const echo = () => live.record({ event: 'react', id: uuid, sender: 'me', members, conversation,
+    own, target, time, reaction: 'heart', part, enable: true })
+  const importReceipt = (change = {}) => {
+    process.env.FAKE_ICLOUD = join(home, 'cloud-receipt.json')
+    writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+      chats: [{ id: friend, keys: ['cloud-direct'], members: [friend] }],
+      messages: [{ kind: 'reaction', id: uuid, chat: 'cloud-direct', direct: friend,
+        sender: 'me', service: 'imessage', reply_to: target, reaction: 'love', part, time, ...change }]
+    }))
+    return cli('history', 'import').imported_messages
+  }
+  return { home, live, intent, original, held, uuid, echo, importReceipt }
+}
+
+for (const liveFirst of [false, true]) {
+  test(`tapback receipt from ${liveFirst ? 'live before history' : 'history before live'} settles across restart`, { timeout: 30000 }, async t => {
+    const { intent, original, held, uuid, echo, importReceipt } = await crashedTapback(t)
+    if (liveFirst) echo()
+    assert.equal(importReceipt(), liveFirst ? 0 : 1)
+    const observer = await stdio(t, [], { pin: '2026-07-28' })
+    const { call } = observer
+    assert.deepEqual((await call('get_message', { message: 'first' })).reactions, [{ from: 'me', reaction: 'love' }])
+    const status = await call('get_request', { request_id: original })
+    assert.deepEqual([status.state, status.message], ['sent', uuid])
+    const heldStatus = await call('get_request', { request_id: held })
+    assert.deepEqual([heldStatus.state, heldStatus.request_id, heldStatus.message], ['sent', original, uuid])
+    assert.equal((await call('react', { ...intent, remove: true, request_id: 'history-removal' })).state, 'sent')
+    assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+    assert.equal((await call('react', { ...intent, reaction: 'laugh', request_id: 'history-replacement' })).state, 'sent')
+    await observer.client.close()
+    if (!liveFirst) echo()
+    const restarted = await stdio(t)
+    for (const request_id of [original, held]) {
+      const replay = await restarted.call('react', { ...intent, request_id })
+      assert.deepEqual([replay.state, replay.request_id, replay.message], ['sent', original, uuid])
+    }
+    assert.deepEqual((await restarted.call('get_message', { message: 'first' })).reactions, [{ from: 'me', reaction: 'laugh' }])
+    assert.deepEqual(pushes().map(({ reaction, enable }) => [reaction, enable]),
+      [['heart', true], ['heart', false], ['laugh', true]])
+  })
+}
+
+for (const [source, change] of Object.entries({
+  'another UUID': { id: 'another-reaction' },
+  'incoming direction': { sender: friend },
+  'another chat': { chat: 'unknown-chat', direct: neighbor },
+  'another target': { reply_to: 'second' },
+  'another part': { part: 1 },
+  'another reaction': { reaction: 'laugh' },
+  'another account': {}
+})) {
+  test(`tapback receipt with ${source} does not settle`, { timeout: 30000 }, async t => {
+    const { live, intent, original, held, importReceipt } = await crashedTapback(t)
+    if (source === 'another account') live.db.prepare("UPDATE proposals SET action=json_set(action,'$.account','another-account') WHERE id=?").run(original)
+    assert.equal(importReceipt(change), 1)
+    const { call } = await stdio(t)
+    for (const request_id of [original, held]) {
+      const status = await call('get_request', { request_id })
+      assert.deepEqual([status.state, status.request_id], ['unconfirmed', original])
+    }
+    if (source !== 'another account') {
+      const removal = await call('react', { ...intent, remove: true, request_id: 'guarded-removal' })
+      assert.deepEqual([removal.error.code, removal.error.request_id], ['tapback_unconfirmed', original])
+    }
+    assert.equal(pushes().length, 1)
+  })
+}
+
+test('tapback receipt settles when catch-up names its group without fetching it again', { timeout: 30000 }, async t => {
+  const guid = '0A1B2C3D-0000-4000-8000-000000000001'
+  const group = `group:${guid.toLowerCase()}`
+  const { home, intent, original, held, uuid } = await crashedTapback(t, guid)
+  const key = 'later-group-key'
+  const receipt = { kind: 'reaction', id: uuid, chat: key, sender: 'me', service: 'imessage', reply_to: intent.message,
+    reaction: 'love', part: 0, time: '2026-01-01T00:00:00Z' }
+  process.env.FAKE_ICLOUD = join(home, 'cloud-group-receipt.json')
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [], messages: [receipt] }))
+  assert.equal(cli('history', 'import').imported_messages, 1)
+  const before = await stdio(t)
+  assert.deepEqual((await before.call('get_message', { message: intent.message })).reactions, [{ from: 'me', reaction: 'love' }])
+  for (const request_id of [original, held]) {
+    assert.equal((await before.call('get_request', { request_id })).state, 'unconfirmed')
+  }
+  await before.client.close()
+
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: group, keys: [key], members: [friend, neighbor],
+    own: 'mailto:me@example.invalid', group_id: guid, service: 'imessage' }], messages: [] }))
+  const background = new OpenBubbles()
+  try {
+    await background.connect()
+    assert.equal((await background.syncHistory({ changes: true, patience: 0 })).imported_messages, 0)
+  } finally {
+    background.engine.close()
+    background.db.close()
+  }
+  const after = await stdio(t)
+  for (const request_id of [original, held]) {
+    const result = await after.call('get_request', { request_id })
+    assert.deepEqual([result.state, result.request_id, result.message], ['sent', original, uuid])
+  }
+  assert.equal((await after.call('react', { ...intent, remove: true, request_id: 'group-removal' })).state, 'sent')
+  const replay = await after.call('react', { ...intent, request_id: held })
+  assert.deepEqual([replay.state, replay.message], ['sent', uuid])
+  assert.deepEqual(pushes().map(({ enable }) => enable), [true, false])
+  assert.equal((await after.call('get_message', { message: intent.message })).reactions, undefined)
+})
+
+test('tapback receipt delivered live reaches a wait cursor created after import', { timeout: 30000 }, async t => {
+  const { home, live } = await box(t)
+  const id = '10000000-0000-4000-8000-000000000001'
+  const time = '2026-01-01T00:00:01.000Z'
+  process.env.FAKE_ICLOUD = join(home, 'cloud-device-receipt.json')
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: friend, keys: ['cloud-direct'], members: [friend] }],
+    messages: [{ kind: 'reaction', id, chat: 'cloud-direct', direct: friend, sender: 'me', service: 'imessage',
+      reply_to: 'first', reaction: 'love', part: 0, time }]
+  }))
+  assert.equal(cli('history', 'import').imported_messages, 1)
+  const { call } = await stdio(t)
+  const before = await call('wait_for_messages', { chat: friend, timeout: 0 })
+  assert.deepEqual(before.messages, [])
+  live.record({ event: 'react', id, sender: 'me', members: [friend], own: 'mailto:me@example.invalid',
+    target: 'first', time, reaction: 'heart', part: 0, enable: true, ack: 'another-device-ack' })
+  const after = await call('wait_for_messages', { chat: friend, after: before.cursor, timeout: 0 })
+  assert.deepEqual(after.messages.map(m => [m.id, m.reacted]), [[id, 'love']])
+})
+
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
   const { home } = await box(t)
   saveAccess('openbubbles', 'send')
