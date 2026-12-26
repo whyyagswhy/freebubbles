@@ -68,6 +68,52 @@ test('Linux setup shows the one Mac command and retains the first events', t => 
   assert.deepEqual([stored('first').id, stored('during-setup').id], ['first', 'during-setup'])
 })
 
+test('interactive onboarding says when iCloud returns no names', t => {
+  const child = enroll(t, 'done', [], { FAKE_EMPTY: '1' })
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /^Contact import: iCloud returned no contact names\./m)
+  assert.match(child.stdout, /Use an exact chat ID from freebubbles chats/)
+  assert.match(child.stdout, /Check iCloud Contacts for the same Apple Account before refreshing/)
+  assert.match(child.stdout, /refresh replaces local contacts/)
+  assert.doesNotMatch(child.stdout, /freebubbles setup --contacts/)
+})
+
+test('setup distinguishes skipping names from an empty or successful import', t => {
+  const home = liveFixture(t)
+  const log = join(home, 'requests')
+  const get = (...args) => {
+    const child = setup('linux', ['--json', ...args], '', { FAKE_LOG: log, FAKE_EMPTY: '1' })
+    assert.equal(child.status, 0, child.stdout)
+    return JSON.parse(child.stdout)
+  }
+  const skipped = get()
+  assert.equal(skipped.connected, true)
+  assert.equal(skipped.imported_contacts, 0)
+  assert.equal(skipped.contact_import.status, 'skipped')
+  assert.match(skipped.contact_import.message, /not attempted/)
+  assert.doesNotMatch(readFileSync(log, 'utf8'), /contacts-sync/)
+
+  const normal = setup('linux', [], '', { FAKE_LOG: log, FAKE_EMPTY: '1' })
+  assert.equal(normal.status, 0, normal.stdout)
+  assert.match(normal.stdout, /^Contact import: not attempted\./m)
+  assert.doesNotMatch(normal.stdout, /iCloud returned no contact names/)
+  assert.doesNotMatch(readFileSync(log, 'utf8'), /contacts-sync/)
+
+  const empty = get('--contacts')
+  assert.equal(empty.connected, true)
+  assert.equal(empty.imported_contacts, 0)
+  assert.equal(empty.contact_import.status, 'empty')
+  assert.match(empty.contact_import.message, /iCloud returned no contact names/)
+  assert.match(empty.contact_import.message, /exact chat ID/)
+  assert.match(empty.contact_import.message, /check iCloud Contacts|Check iCloud Contacts/)
+  assert.equal(readFileSync(log, 'utf8').match(/contacts-sync/g).length, 1)
+
+  const filled = setup('linux', ['--json', '--contacts'])
+  assert.equal(filled.status, 0, filled.stdout)
+  assert.equal(JSON.parse(filled.stdout).imported_contacts, 2)
+  assert.equal(JSON.parse(filled.stdout).contact_import.status, 'imported')
+})
+
 test('a switch to SMS during setup explains the next step', t => {
   const child = enroll(t, 'needs_2fa')
   assert.equal(child.status, 1)
