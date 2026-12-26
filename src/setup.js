@@ -91,6 +91,7 @@ If setup stops, run it again. It continues from there. This Linux machine has to
 }
 
 export const offlineStep = "If this lasts longer than a minute, check this machine's network. A new setup is not needed."
+export const unconfirmedStep = 'Connection to Apple not confirmed yet. Check again shortly.'
 
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()

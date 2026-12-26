@@ -3,7 +3,7 @@ import { check, id, Problem } from './data.js'
 import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
-import { nextStep, offlineStep } from './setup.js'
+import { nextStep, offlineStep, unconfirmedStep } from './setup.js'
 import { shrink } from './photo.js'
 import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
 
@@ -49,8 +49,10 @@ export const tools = [
       const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
       const fault = provider.engine?.problem
       const keychain = await provider.keychain?.()
-      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
-        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(['signed_out', 'offline'].includes(fault) ? { error: { code: fault } } : { connected, ...keychain, provider })) }
+      const result = { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.() }
+      if (connected === null) return { ...result, next: unconfirmedStep }
+      if (fault === 'storage' || !(provider.mode === 'live' || (provider.mode === 'offline' && !configured()))) return result
+      return { ...result, ...left(['signed_out', 'offline'].includes(fault) ? { error: { code: fault } } : { connected, ...keychain, provider }) }
     }
   },
   {
@@ -212,7 +214,7 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
   const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
-    .filter(([, value]) => value !== undefined && value !== null))
+    .filter(([key, value]) => value !== undefined && (value !== null || (tool.name === 'get_status' && key === 'connected'))))
 }
 
 const hints = {

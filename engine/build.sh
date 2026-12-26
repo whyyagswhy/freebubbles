@@ -6,7 +6,7 @@ umask 077
 kt_version=2.5.0
 kt_url=https://github.com/JetBrains/kotlin/releases/download/v$kt_version/kotlin-compiler-$kt_version.zip
 kt_sha=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
-adapter_sha=fd26feedac4a122b37a5ebacece6be4ccee504b5192a5bf9086b95a0ea3b4c73
+adapter_sha=ec7d419b845bbe7d93d52bb0e4d2f9f92f38888ea8515b63538148ab7d83bfa2
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2

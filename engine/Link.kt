@@ -2,7 +2,6 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.HexFormat
 import kotlin.concurrent.thread
 import kotlin.io.path.exists
@@ -33,7 +32,7 @@ internal fun look(process: Path = Path.of("/proc/self")): Seen = try {
 
 internal enum class Reach { YES, NO, TIMEOUT }
 
-internal enum class Verdict { FINE, CHECKING, OFFLINE }
+internal enum class Verdict { FINE, CHECKING, UNCONFIRMED, OFFLINE }
 
 // Only a claim that holds for a while counts, so a short reconnect stays silent. In doubt there is no claim.
 internal class Link(private val look: () -> Seen, private val now: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -46,23 +45,24 @@ internal class Link(private val look: () -> Seen, private val now: () -> Long = 
     fun verdict(): Verdict {
         val seen = look()
         if (seen == Seen.PUSH) pushed = true
-        // Without a connection to the usual port so far, any other one may be the way to Apple, such as a proxy.
-        if (seen == Seen.PUSH || seen == Seen.UNKNOWN || (seen == Seen.OTHER && !pushed)) {
+        if (seen != Seen.NONE) {
             since = null
             reachable = null
-            return Verdict.FINE
+            return if (pushed && seen != Seen.PUSH) Verdict.UNCONFIRMED else Verdict.FINE
         }
         val start = since ?: now().also { since = it }
         if (check?.isAlive != true) check = thread(isDaemon = true, name = "apple-reach") { reachable = reach() }
         val waited = now() - start
-        // Apple answers and the engine never had its connection: nothing to claim, so a later loss counts from its own start.
-        if (reachable == Reach.YES && !pushed) since = null
         return when (reachable) {
-            Reach.YES -> if (pushed && waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.FINE
+            Reach.YES -> when {
+                !pushed -> { since = null; Verdict.FINE }
+                waited < RECONNECT_MS -> Verdict.UNCONFIRMED
+                else -> Verdict.OFFLINE
+            }
             Reach.NO -> if (waited >= UNREACHABLE_MS) Verdict.OFFLINE else Verdict.CHECKING
             // A slow network looks the same at first, and the engine may still get through.
             Reach.TIMEOUT -> if (waited >= RECONNECT_MS) Verdict.OFFLINE else Verdict.CHECKING
-            null -> if (waited < RECONNECT_MS) Verdict.CHECKING else Verdict.FINE
+            null -> if (waited < RECONNECT_MS) Verdict.CHECKING else Verdict.UNCONFIRMED
         }
     }
 

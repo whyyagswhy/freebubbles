@@ -407,12 +407,14 @@ private suspend fun status(session: Session?, state: String): Map<String, Any?> 
         else -> "offline"
     })
     val verdict = link.verdict()
-    // Still connected: the engine keeps its session and reconnects by itself. Without it Node would replace the engine.
-    return mapOf("connected" to true, "handles" to session.handles, "checking" to (verdict == Verdict.CHECKING), "problem" to when {
+    val problem = when {
         signedOut(session) -> "signed_out"
         verdict == Verdict.OFFLINE -> "offline"
         else -> null
-    })
+    }
+    // Still connected: the engine keeps its session and reconnects by itself. Without it Node would replace the engine.
+    return mapOf("connected" to true, "handles" to session.handles, "problem" to problem,
+        "checking" to (verdict == Verdict.CHECKING), "connection_unconfirmed" to (verdict == Verdict.UNCONFIRMED))
 }
 
 private suspend fun serve(state: String) {

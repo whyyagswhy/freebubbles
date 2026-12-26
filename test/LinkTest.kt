@@ -32,10 +32,21 @@ private fun verdicts() {
     cut.seen = Seen.NONE
     cut.reachable = Reach.YES
     cut.at(5000)
-    same(cut.at(7000), Verdict.FINE, "a short reconnect")
+    same(cut.at(7000), Verdict.UNCONFIRMED, "443 answered but push has not reconnected")
     same(cut.at(15000), Verdict.OFFLINE, "Apple answers, but the engine does not get its connection back")
     cut.seen = Seen.PUSH
     same(cut.at(16000), Verdict.FINE, "back again without a restart")
+
+    var time = 0L
+    val release = CountDownLatch(1)
+    val unanswered = Link({ Seen.NONE }, { time }) { release.await(); Reach.YES }
+    try {
+        same(unanswered.verdict(), Verdict.CHECKING, "waiting for an answer")
+        time = 10000
+        same(unanswered.verdict(), Verdict.UNCONFIRMED, "no answer before the deadline")
+    } finally {
+        release.countDown()
+    }
 
     val slow = Trial(reachable = Reach.TIMEOUT)
     slow.at(0)
@@ -69,9 +80,20 @@ private fun verdicts() {
     val proxy = Trial(Seen.OTHER)
     proxy.at(0)
     same(proxy.at(3_600_000), Verdict.FINE, "only a proxy leads to Apple")
+    proxy.seen = Seen.PUSH
+    same(proxy.at(3_601_000), Verdict.FINE, "push connection seen")
+    proxy.seen = Seen.OTHER
+    same(proxy.at(3_602_000), Verdict.UNCONFIRMED, "a possible change to a proxy")
+    same(proxy.at(3_622_000), Verdict.UNCONFIRMED, "a different port is not proof of failure")
+    proxy.seen = Seen.PUSH
+    same(proxy.at(3_623_000), Verdict.FINE, "push connection seen again")
     val hidden = Trial(Seen.UNKNOWN)
     hidden.at(0)
     same(hidden.at(3_600_000), Verdict.FINE, "/proc cannot be read")
+    hidden.seen = Seen.PUSH
+    hidden.at(3_601_000)
+    hidden.seen = Seen.UNKNOWN
+    same(hidden.at(3_602_000), Verdict.UNCONFIRMED, "lost visibility is not a confirmed outage")
 }
 
 private fun looks() {

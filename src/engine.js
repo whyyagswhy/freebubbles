@@ -432,6 +432,7 @@ export class Engine {
         if (this.notifications) this.skipped = result.skipped_events ?? 0
         this.reported = result?.problem
         this.checking = Boolean(result?.checking)
+        this.connectionUnconfirmed = Boolean(result?.connection_unconfirmed)
       }
       if (pending.ack) this.ack(pending.ack)
       if (['upload', 'sms-status'].includes(method)) this.expectSend()
@@ -477,7 +478,8 @@ export class Engine {
           if (this.failure) throw this.failure
           if (method === 'status' && params.fresh) await this.refresh()
           const result = method === 'status' || method === 'handles'
-            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped, problem: this.problem, checking: this.checking }) }
+            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped,
+              problem: this.problem, checking: this.checking, connection_unconfirmed: this.connectionUnconfirmed }) }
             : await this.call(method, params)
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {

@@ -13,7 +13,7 @@ import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
 import { followHistory, saveHistory } from '../src/setup.js'
-import { tools } from '../src/tools.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -170,7 +170,32 @@ test('status waits a moment for the answer when the engine is still looking for 
   assert.equal((await answer).connected, false)
   writeFileSync(process.env.FAKE_PROBLEM, 'link checking')
   const { connected, problem } = await provider.checked()
-  assert.deepEqual([connected, problem], [true, undefined], 'no claim without an answer')
+  assert.deepEqual([connected, problem], [null, undefined], 'neither ready nor offline without an answer')
+})
+
+test('a reconnect is not ready or offline in status, doctor or MCP', { timeout: 30000 }, async t => {
+  box(t)
+  const child = receiver(t)
+  await until(() => cli('status').connected && engineOf(child))
+  const engine = engineOf(child)
+  const provider = open(t)
+  await provider.connect()
+  const status = tools.find(({ name }) => name === 'get_status')
+  writeFileSync(process.env.FAKE_PROBLEM, 'link recovering')
+  for (const command of ['status', 'doctor', 'get_status']) {
+    const result = command === 'get_status' ? await invoke(provider, status, {}) : cli(command)
+    assert.equal(result.connected, null)
+    assert.equal(result.problem, undefined)
+    assert.equal(result.tell_owner, undefined)
+    assert.match(result.next, /connection to Apple (is )?not confirmed yet/i)
+    assert.doesNotMatch(result.next, /ready|setup|signed out/i)
+    if (command !== 'get_status') assert.doesNotMatch(formatOutput(command, result), /\(connected\)|Ready\./)
+  }
+  rmSync(process.env.FAKE_PROBLEM)
+  const recovered = await invoke(provider, status, {})
+  assert.equal(recovered.connected, true)
+  assert.equal(recovered.next, undefined)
+  assert.equal(engineOf(child), engine)
 })
 
 test('an app that connects from outside is told about the network, not about setup', { timeout: 20000 }, async t => {

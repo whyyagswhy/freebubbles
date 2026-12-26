@@ -951,11 +951,13 @@ export class OpenBubbles extends Reviewed {
   async checked() {
     const deadline = performance.now() + offlineCheckMs
     await this.engine.refresh()
-    while (this.engine.checking && performance.now() < deadline) {
+    while (this.engine.checking && !this.engine.problem && performance.now() < deadline) {
       await sleep(500)
       await this.engine.refresh()
     }
-    return this.status()
+    const status = this.status()
+    if (!status.problem && (this.engine.checking || this.engine.connectionUnconfirmed)) status.connected = null
+    return status
   }
 
   status() {
