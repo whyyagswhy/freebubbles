@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.exitProcess
 
 private lateinit var channel: Channel
@@ -64,14 +65,17 @@ internal class Acknowledger(private val journaled: (String) -> Unit) {
 }
 
 // A request can take minutes, and Apple waits for the confirmations. So those go ahead, and the requests stay in order.
+// Only a push keeps them behind it: the engine takes any answer from Apple for the answer to the message it sends.
 // A null is a line that is not JSON.
-internal fun requests(input: BufferedReader, ack: (String) -> Unit): ReceiveChannel<JSONObject?> {
+internal fun requests(input: BufferedReader, pushes: AtomicInteger, ack: (String) -> Unit): ReceiveChannel<JSONObject?> {
     val waiting = RequestQueue<JSONObject?>(RequestQueue.UNLIMITED)
     Thread({
         try {
             input.forEachLine { line ->
                 val request = try { JSONObject(line) } catch (_: Exception) { null }
-                if (request?.opt("method") != "ack") waiting.trySend(request)
+                val method = request?.opt("method")
+                if (method == "push") pushes.incrementAndGet()
+                if (method != "ack" || pushes.get() > 0) waiting.trySend(request)
                 else try { ack(request.getString("event")) } catch (_: Throwable) {}
             }
             waiting.close()
@@ -438,7 +442,8 @@ private suspend fun serve(state: String) {
         session = Session(restored, getHandles(restored), acknowledger, state)
         pipeline.setReceiver(session)
     }
-    for (request in requests(System.`in`.bufferedReader(), acknowledger::ack)) {
+    val pushes = AtomicInteger()
+    for (request in requests(System.`in`.bufferedReader(), pushes, acknowledger::ack)) {
         if (request == null) {
             emit("error" to "invalid_request")
             continue
@@ -446,6 +451,7 @@ private suspend fun serve(state: String) {
         val id = request.optLong("id", -1)
         try {
             when (request.getString("method")) {
+                "ack" -> try { acknowledger.ack(request.getString("event")) } catch (_: Throwable) {}
                 "enroll" -> {
                     if (session?.let { !signedOut(it) } == true) { emit("id" to id, "error" to "already_signed_in"); continue }
                     val active = Enrollment(state, pipeline)
@@ -545,13 +551,13 @@ private suspend fun serve(state: String) {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     s.smsStatus(id, request)
                 }
-                "push" -> {
+                "push" -> try {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    try {
-                        s.push(id, request)
-                    } catch (_: IllegalArgumentException) {
-                        emit("id" to id, "error" to "invalid_request")
-                    }
+                    s.push(id, request)
+                } catch (_: IllegalArgumentException) {
+                    emit("id" to id, "error" to "invalid_request")
+                } finally {
+                    pushes.decrementAndGet()
                 }
                 "download", "upload", "release-uploads" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
