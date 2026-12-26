@@ -3,8 +3,8 @@ import { chmodSync, lstatSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
-import { currentChat, noteLoose, placeHistory } from './unplaced.js'
+import { check, handles, indexSenders, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
 const part = z.int().nonnegative()
@@ -161,7 +161,7 @@ function routeFromCloud(db, missed) {
 }
 
 function publish(db, since) {
-  db.exec(`DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
+  db.exec(`PRAGMA cache_size=-32768; DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
     CREATE TEMP TABLE history AS SELECT i.*, lower(i.chat) key, i.chat IN (SELECT key FROM import_keys) exact, coalesce(p.chat, i.direct) resolved FROM import_items i
@@ -241,6 +241,8 @@ async function importHistory(db, { since, attachments, changes }) {
     if (last && changes) since = last.since ?? undefined
     if (stalled || (last && !changes)) discard(db)
   }), { worker: true })
+  indexReplies(db)
+  indexSenders(db)
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
     title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)

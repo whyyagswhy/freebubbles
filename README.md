@@ -49,7 +49,7 @@ The CLI and the MCP server use the same words.
 | Command | MCP tool | What it does |
 | --- | --- | --- |
 | `status` | `get_status` | Connection, history, send access and the next step |
-| `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count |
+| `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
 | `read CHAT` | `read_chat` | Messages in one chat |
 | `search QUERY` | `search_messages` | Full-text search |
 | `contacts QUERY` | `find_contact` | Phone numbers and emails for a name |
