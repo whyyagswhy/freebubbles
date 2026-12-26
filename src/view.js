@@ -57,7 +57,10 @@ export function contactView({ handle }, people) {
   return compact({ name: people.name(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
 }
 
-const unconfirmedSms = 'The iPhone has not said that it sent this SMS. Do not send it again. Check get_status: if sms is not on, pass sms_next to the owner.'
+const smsUnconfirmed = 'The iPhone has not said that it sent this SMS.'
+const smsStatus = 'Check get_status: if sms is not on, pass sms_next to the owner.'
+const unconfirmedSms = `${smsUnconfirmed} Do not send it again. ${smsStatus}`
+const uncertainSend = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
 
 const states = {
   pending: ['needs_approval', (id, demo) => `Ask the owner to run freebubbles ${demo ? '--mode demo ' : ''}approve in a terminal within 5 minutes. Then check the request.`],
@@ -69,15 +72,19 @@ const states = {
   failed: ['failed', () => 'It was not delivered. Send it again with a new request_id, or tell the owner.']
 }
 
-export function requestView(item, people, mode) {
-  const { chat, message, sms } = item.result ?? {}
-  const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
+export function requestView(item, people, mode, mcp = false) {
+  const { chat: sentChat, message, sms } = item.result ?? {}
+  const smsPending = item.state === 'accepted' && sms === 'pending'
+  const [state, next] = smsPending ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
   const { destination } = item.action
+  const uncertain = mcp && state === 'unconfirmed'
+  const chat = sentChat ?? (uncertain ? destination?.id ?? item.action.address : undefined)
   const where = chat && people.chat(chat)
+  const advice = uncertain ? (smsPending ? `${smsUnconfirmed} ${uncertainSend} ${smsStatus}` : uncertainSend) : next?.(item.id, mode === 'demo')
   return compact({
     state, request_id: item.id, to: where ? people.title(where) :
       destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
     chat, message, sms, expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
-    next: next?.(item.id, mode === 'demo')
+    next: advice
   })
 }

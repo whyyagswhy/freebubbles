@@ -97,8 +97,10 @@ async function deliver({ provider, level = () => 'send' }, item) {
 const contentOf = ({ text, files, reply_to, service }) =>
   createHash('sha256').update(JSON.stringify([text, files?.map(file => file.digest), reply_to, service])).digest('hex')
 
-const repeatedNext = ({ next }) => 'Nothing new was sent. This is your earlier message' +
-  (next ? `. ${next}` : ', which already went out. Only if a second copy is wanted, call again with a new request_id.')
+const repeatedNext = ({ state, next }) => state === 'unconfirmed'
+  ? `Nothing new was sent. ${next}`
+  : 'Nothing new was sent. This is your earlier message' +
+    (next ? `. ${next}` : ', which already went out. Only if a second copy is wanted, call again with a new request_id.')
 
 export async function act(context, command, { request_id, ...args }) {
   const { provider, people } = context
@@ -131,7 +133,7 @@ export async function act(context, command, { request_id, ...args }) {
         throw error
       }
     }
-    const view = requestView(item, people, provider.mode)
+    const view = requestView(item, people, provider.mode, context.mcp)
     return { ...view, ...(repeated && { repeated, next: context.mcp ? repeatedNext(view) :
       view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }
   } catch (error) {

@@ -182,10 +182,10 @@ export const tools = [
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
     title: 'Check a request',
-    description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
+    description: `Check a send or action by request_id after needs_approval or an uncertain result.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
-    call({ provider, people, local }, input) {
-      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
+    call({ provider, people, local, mcp }, input) {
+      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode, mcp)
       return local ? { ...status, to } : status
     }
   }

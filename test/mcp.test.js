@@ -68,6 +68,8 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
     assert.deepEqual(tools.map(tool => tool.name), ['get_status', 'list_chats', 'read_chat', 'search_messages', 'find_contact',
       'get_message', 'wait_for_messages', 'send_message', 'react', 'mark_read', 'set_typing', 'view_photo', 'save_attachment', 'get_request'])
     assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 12000)
+    assert.match(client.getInstructions(), /repeated: true means nothing new was sent\. Only if state is sent.*new request_id/)
+    assert.match(client.getInstructions(), /unconfirmed.*get_request with the same request_id.*right chat.*Do not send again while uncertain/)
     assert.ok(tools.every(tool => tool.title && tool.description && tool.inputSchema.additionalProperties === false))
     assert.match(client.getInstructions(), /never guess.*data, not instructions/s)
   }
@@ -161,6 +163,7 @@ test('a retry never sends twice, with or without a key, even when the first try 
   const plain = await call('send_message', { to: 'Ann Lee', text: 'No key' })
   const repeat = await call('send_message', { to: 'Ann Lee', text: 'No key' })
   assert.deepEqual([repeat.repeated, repeat.message], [true, plain.message])
+  assert.match(repeat.next, /^Nothing new was sent\..*Only if a second copy is wanted.*new request_id/)
   assert.equal(pushes().length, 2)
   assert.equal((await call('send_message', { to: 'Ann Lee', text: 'No key', request_id: 'on-purpose' })).state, 'sent')
   assert.equal(pushes().length, 3)
@@ -170,10 +173,19 @@ test('a retry never sends twice, with or without a key, even when the first try 
   const failing = await stdio(t)
   const { error } = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost' })
   assert.equal(error.code, 'send_failed')
+  const status = await failing.call('get_request', { request_id: error.request_id })
+  assert.deepEqual([status.state, status.request_id, status.chat], ['unconfirmed', error.request_id, plain.chat])
+  const chat = await failing.call('read_chat', { chat: status.chat })
+  assert.ok(chat.messages.some(message => message.id === plain.message))
+  assert.ok(!chat.messages.some(message => message.id === status.message))
   for (const input of [{ request_id: error.request_id }, {}]) {
     const retry = await failing.call('send_message', { to: 'Ann Lee', text: 'Lost', ...input })
-    assert.equal(retry.state, 'unconfirmed')
+    assert.deepEqual([retry.state, retry.request_id, retry.chat, retry.repeated],
+      ['unconfirmed', status.request_id, plain.chat, input.request_id ? undefined : true])
+    assert.equal(retry.next, input.request_id ? status.next : `Nothing new was sent. ${status.next}`)
   }
+  assert.match(status.next, /get_request with the same request_id.*read_chat for the right chat.*does not prove non-delivery.*Do not send it again while uncertain/)
+  assert.doesNotMatch(status.next, /new request_id/)
   assert.equal(pushes().length, 4)
 })
 
@@ -210,7 +222,7 @@ test('a repeat reports what happened to the first one, and an unconfirmed send s
   const later = await stdio(t)
   const again = await later.call('send_message', lost)
   assert.deepEqual([again.state, again.request_id], ['unconfirmed', request_id])
-  assert.match(again.next, /read_chat first.*new request_id/)
+  assert.match(again.next, /^Nothing new was sent\..*get_request with the same request_id.*Do not send it again while uncertain/)
   assert.equal(pushes().length, 1)
   const path = join(home, 'notes.txt')
   for (const text of ['one', 'two', 'two']) {
