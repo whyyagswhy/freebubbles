@@ -31,6 +31,8 @@ Keep the receiver running. A client that reconnects with the same access can use
 
 A task resolves when polled. If that happens after its deadline and messages are available, it returns them with `deadline_passed: true` so they aren't lost. This is catch-up, not proof of when a message arrived or permission to act after a user deadline.
 
+If `send_message` says `needs_approval`, tell the owner to run `freebubbles approve` in their terminal. Then call `get_request` with the `request_id`. A client with Tasks can wait for the decision in the background. Cancelling this wait does not withdraw the request, and the client cannot approve it.
+
 ## SMS
 
 SMS and MMS go through your iPhone, with text, photos and files.

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { z } from 'zod'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { append } from '../src/data.js'
+import { append, openDatabase } from '../src/data.js'
 import { OpenBubbles, Simulator } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, isolate, liveFixture, service } from './support.js'
@@ -15,6 +17,11 @@ const other = 'tel:+15550100001'
 const extension = 'io.modelcontextprotocol/tasks'
 const modern = { pin: '2026-07-28' }
 const anything = z.looseObject({})
+
+function owner(command, value, answer) {
+  const child = spawnSync('python3', ['test/terminal.py', command, value, answer, '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
+  assert.equal(child.status, 0, child.stdout + child.stderr)
+}
 
 const frame = (id, sender = friend) => ({ event: 'message', id, sender, members: [sender], service: 'imessage',
   parts: [{ type: 'text', idx: 0, text: id }], time: new Date().toISOString() })
@@ -32,6 +39,7 @@ async function receiver(t) {
   return { live, receive: (...args) => live.engine.child.stdio[3].push(Buffer.from(JSON.stringify(frame(...args)) + '\n')) }
 }
 
+const pushes = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'push')
 const stdio = () => new StdioClientTransport({ command: 'bin/freebubbles', args: ['mcp'], env: { ...process.env }, stderr: 'inherit' })
 
 async function agent(t, { transport = stdio(), mode = modern, tasks = true } = {}) {
@@ -253,4 +261,40 @@ test('a wait that ran out, was stopped or is too old says so', { timeout: 30000 
   assert.deepEqual(recovered.messages.map(message => message.id), ['while away'])
   assert.deepEqual((await call('wait_for_messages', { after: recovered.cursor, timeout: 0 })).messages, [])
   await assert.rejects(get('made-up'), { code: -32602 })
+})
+
+test('waiting for the owner is a task that only his own answer ends', { timeout: 40000 }, async t => {
+  box(t)
+  const { ask, call, get, finish } = await agent(t)
+  const send = async text => {
+    const { state, request_id } = await call('send_message', { to: friend, text })
+    assert.equal(state, 'needs_approval')
+    return { request_id, ...await call('get_request', { request_id }) }
+  }
+  const yes = await send('May I?')
+  assert.match(yes.statusMessage, /freebubbles approve/)
+  await ask('tasks/update', { taskId: yes.taskId, inputResponses: { approve: { action: 'accept', content: { approve: true } } } })
+  assert.equal(pushes().length, 0)
+  const sent = finish(yes.taskId)
+  owner('approve', yes.request_id, 'y')
+  assert.deepEqual([(await sent).answer.state, pushes().length], ['sent', 1])
+  assert.equal((await get(yes.taskId)).status, 'completed')
+  assert.equal(pushes().length, 1)
+
+  const no = await send('And this?')
+  owner('approve', no.request_id, 'n')
+  assert.equal((await finish(no.taskId)).answer.state, 'denied')
+
+  const late = await send('Too late?')
+  const db = openDatabase('openbubbles')
+  t.after(() => db.close())
+  db.prepare('UPDATE proposals SET expires=0 WHERE id=?').run(late.request_id)
+  assert.equal((await finish(late.taskId)).answer.state, 'expired')
+  assert.equal(pushes().length, 1)
+
+  const left = await send('Still there?')
+  await ask('tasks/cancel', { taskId: left.taskId })
+  owner('approve', left.request_id, 'y')
+  assert.equal((await call('get_request', { request_id: left.request_id })).state, 'sent', 'stopping the wait does not stop the send')
+  assert.equal(pushes().length, 2)
 })
