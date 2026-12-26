@@ -83,6 +83,18 @@ test('chat pagination previews the selected page, newest message first, and keep
   assert.match(plan, /SEARCH .* USING .*INDEX .*chat=\?/)
 })
 
+test('an unread count starts after the last message seen instead of reading all earlier unread ones', t => {
+  const store = archive(t)
+  const minute = (n, chat, sender, extra) => ({ id: `${chat}${n}`, chat, sender, time: `2026-03-01T00:0${n}:00Z`, text: 'x', content: {}, ...extra })
+  append(store.db, { chats: [], messages: [
+    minute(1, 'a', 'peer'), minute(3, 'a', 'me'), minute(3, 'a', 'peer', { id: 'tie' }), minute(4, 'a', 'peer', { reaction: 'like' }),
+    minute(5, 'a', 'peer'), minute(2, 'a', 'peer', { id: 'late' }), minute(1, 'b', 'peer'), minute(2, 'b', 'peer')
+  ] })
+  const { plan, result } = explain(t, store, () => store.listChats({ limit: 4, offset: 0 }))
+  assert.deepEqual(result.chats.map(c => [c.id, c.unread]), [['a', 2], ['b', 2], ['c', 0], ['z', 0]])
+  assert.match(plan, /SEARCH messages USING INDEX by_chat_time \(chat=\? AND <expr>>\?\)/)
+})
+
 test('status uses a fast count for each table and a sequence lookup', t => {
   const store = archive(t)
   const { opcodes, result } = explain(t, store, () => store.status())
