@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
-import { Server } from '@modelcontextprotocol/server'
+import { McpServer, Server } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
@@ -8,6 +8,7 @@ import { check } from './data.js'
 import { configured } from './engine.js'
 import { openProvider } from './provider.js'
 import { failure, invoke, parseInput, schemaFor, tools } from './tools.js'
+import { wakeChats, wakeEvents } from './wake.js'
 
 export const readScope = 'messages:read'
 export const writeScope = 'messages:write'
@@ -35,13 +36,17 @@ function describe(tool, { local, origin }) {
   }
 }
 
-export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait } = {}) {
+export function createServer(session, { access = 'read', guard = () => {}, local = false, origin, maxWait, era } = {}) {
   const level = typeof access === 'function' ? access : () => access
   const allowed = () => {
     guard()
     return level()
   }
-  const server = new Server({ name: 'freebubbles', version: pkg.version }, { capabilities: { tools: {} }, instructions: instructions(local) })
+  const identity = { name: 'freebubbles', version: pkg.version }
+  const options = { capabilities: { tools: {} }, instructions: instructions(local) }
+  const events = local && era === 'modern' && session.provider.mode === 'live' && wakeChats(session.provider.db).length > 0
+  const extended = events ? new McpServer(identity, { ...options, extensions: [wakeEvents(session.provider)] }) : undefined
+  const server = extended ? extended.server : new Server(identity, options)
   const offered = tool => local || (!tool.saves && (!tool.reviewed || session.provider.writable) &&
     (!tool.write || level() !== 'read'))
   server.setRequestHandler('tools/list', () => ({ tools: tools.filter(offered).map(tool => describe(tool, { local, origin })) }))
@@ -62,7 +67,7 @@ export function createServer(session, { access = 'read', guard = () => {}, local
     return { isError: Boolean(result.error),
       content: [{ type: 'text', text: JSON.stringify(rest) }, ...(image ? [{ type: 'image', ...image }] : [])] }
   })
-  return server
+  return extended ?? server
 }
 
 export class Session {
@@ -119,7 +124,7 @@ class LocalSession extends Session {
 export async function runStdio(mode) {
   const session = new LocalSession(mode)
   const ended = Promise.withResolvers()
-  serveStdio(() => createServer(session, { local: true, access: () => readAccess(session.provider.storage) }))
+  serveStdio(({ era }) => createServer(session, { local: true, access: () => readAccess(session.provider.storage), era }))
   process.stdin.once('end', ended.resolve).once('close', ended.resolve)
   process.stdout.once('error', ended.resolve)
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, ended.resolve)

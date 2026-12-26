@@ -22,7 +22,7 @@ The order: you install, the owner gets a code on the Mac, the owner runs setup h
 
 If anything stops or fails, run `freebubbles status` again. `next` is always the one thing to do.
 
-The activation code, Apple ID password, verification code and device passcode go only into the owner's own terminal. Never ask for them in chat. If the owner pastes one, do not use or repeat it. `freebubbles setup` without `--json`, `approve`, `access`, `on-message` and `history unlock` are also for the owner only. Never answer their prompts.
+The activation code, Apple ID password, verification code and device passcode go only into the owner's own terminal. Never ask for them in chat. If the owner pastes one, do not use or repeat it. `freebubbles setup` without `--json`, `approve`, `access`, `on-message`, `wake` and `history unlock` are also for the owner only. Never answer their prompts.
 
 The MCP tools appear in your next session. Until then, use the shell commands. They do the same things.
 
@@ -45,6 +45,8 @@ To be started for new messages instead, find the command that starts you and rea
     freebubbles on-message -- COMMAND ARGS
 
 The background service runs it, and so does the `nohup` command from step 3.
+
+If your app supports MCP Events, like opencode, a chat can also wake you while you run. Ask the owner to run `freebubbles wake CHAT` in a terminal and to start you again. Then subscribe to the event `message.received`.
 
 ## Next
 
