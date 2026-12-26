@@ -380,6 +380,22 @@ class Reviewed extends Archive {
     return row && this.proposal(row.id)
   }
 
+  // The same message to the same chat in the last hour, if it waits for approval or no newer message is in that chat.
+  // `cursor` is the newest row from just before it went out, so a clock or a late copy of the message itself changes nothing.
+  // Only what iCloud brings later has to be compared by time.
+  stillNewest({ chat, address, members, title = null }, same) {
+    const row = this.db.prepare(`SELECT p.id FROM proposals p LEFT JOIN messages own ON own.id=json_extract(p.result,'$.message')
+      WHERE json_extract(p.action,'$.same')=? AND ? IN (json_extract(p.result,'$.chat'), json_extract(p.action,'$.chat'),
+          json_extract(p.action,'$.address'), json_extract(p.action,'$.members','$.title'))
+        AND (p.state='pending' AND p.expires>? OR p.state IN ('sending','unknown','accepted') AND p.expires>?
+          AND own.edited IS NULL AND own.unsent IS NULL AND NOT EXISTS (SELECT 1 FROM messages m
+            WHERE m.chat=coalesce(json_extract(p.result,'$.chat'), json_extract(p.action,'$.chat'), json_extract(p.action,'$.address'))
+              AND m.seq>json_extract(p.result,'$.cursor') AND m.id IS NOT json_extract(p.result,'$.message') AND m.reaction IS NULL
+              AND (${this.arrived} OR julianday(m.time)>julianday(own.time))))
+      ORDER BY p.expires DESC LIMIT 1`).get(same, chat ?? address ?? JSON.stringify([members, title]), Date.now(), Date.now() - 3300000)
+    return row && this.proposal(row.id)
+  }
+
   // The one who asked was told that it failed. An approval now could send it a second time.
   giveUp(id) {
     this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state='pending'").run(id)
@@ -582,7 +598,7 @@ function insertMessage(db, { id, sender, time, echo }, chat, body) {
 }
 
 function settleSend(db, message, details) {
-  return db.prepare(`UPDATE proposals SET state=?, result=? WHERE json_extract(result,'$.message')=? AND state IN ('sending','unknown')`)
+  return db.prepare(`UPDATE proposals SET state=?, result=json_patch(?, json_object('cursor', json_extract(result,'$.cursor'))) WHERE json_extract(result,'$.message')=? AND state IN ('sending','unknown')`)
     .run('accepted', JSON.stringify({ message, ...details, confirmed: true }), message).changes > 0
 }
 
@@ -816,7 +832,7 @@ export class OpenBubbles extends Reviewed {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
       action.group = claimed.chat
     }
-    await this.write(() => this.claim(item, 'sending', () => claimed))
+    await this.write(() => this.claim(item, 'sending', () => Object.assign(claimed, item.action.cursor !== undefined && { cursor: this.latest() })))
     const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
       .run(state, JSON.stringify(result), item.id).changes
     let result
@@ -829,7 +845,7 @@ export class OpenBubbles extends Reviewed {
     }
     await retryBusy(this.db, () => transaction(this.db, () => {
       if (result.sms === 'pending') result.sms = this.relayed(result.message)
-      settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
+      settle(result.sms === 'failed' ? 'failed' : 'accepted', { ...result, cursor: claimed.cursor })
     }))
     return this.proposal(item.id)
   }

@@ -238,10 +238,10 @@ export const tools = [
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
     title: 'Check a request',
-    description: `Check by request_id whether the owner approved a send or another action, and whether it went out. Use it after a result says needs_approval.`,
+    description: `Check a send or action by request_id after needs_approval or an uncertain result.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
-    call({ provider, people, local }, input) {
-      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
+    call({ provider, people, local, mcp }, input) {
+      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode, mcp)
       return local ? { ...status, to } : status
     }
   }
@@ -258,14 +258,14 @@ export function parseInput(tool, input, local) {
   throw error
 }
 
-export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
+export async function invoke(provider, tool, input, { mcp = false, local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
   const args = parseInput(tool, input, local)
   if (tool.write || tool.saves || tool.reviewed) {
     check(provider.writable, 'read_only', setupFirst)
   }
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
+  const context = { provider, mcp, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))

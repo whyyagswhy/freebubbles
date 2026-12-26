@@ -94,6 +94,14 @@ async function deliver({ provider, level = () => 'send' }, item) {
   }
 }
 
+const contentOf = ({ text, files, reply_to, service }) =>
+  createHash('sha256').update(JSON.stringify([text, files?.map(file => file.digest), reply_to, service])).digest('hex')
+
+const repeatedNext = ({ state, next }) => state === 'unconfirmed'
+  ? `Nothing new was sent. ${next}`
+  : 'Nothing new was sent. This is your earlier message' +
+    (next ? `. ${next}` : ', which already went out. Only if a second copy is wanted, call again with a new request_id.')
+
 export async function act(context, command, { request_id, ...args }) {
   const { provider, people } = context
   const loaded = args.files?.map(path => provider.load(path))
@@ -108,13 +116,14 @@ export async function act(context, command, { request_id, ...args }) {
     let item = repeat
     if (!item) {
       const [kind, params] = await drafts[command]({ ...context, loaded }, args)
+      const same = command === 'send' ? contentOf(params) : undefined
       item = transaction(provider.db, () => {
-        repeat = earlier()
-        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })
+        repeat = earlier() ?? (same && context.mcp && !request_id ? provider.stillNewest(params, same) : undefined)
+        return repeat ?? provider.propose(kind, { ...params, input, same, request_id: request_id ?? randomUUID(), ...(command === 'send' && { cursor: provider.latest() }) })
       })
     }
     id = item.id
-    check(item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
+    check(!request_id || item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
     const repeated = !request_id && item === repeat && item.state !== 'pending'
     if (item.state === 'pending') {
       try {
@@ -124,9 +133,9 @@ export async function act(context, command, { request_id, ...args }) {
         throw error
       }
     }
-    const view = requestView(item, people, provider.mode)
-    return { ...view, ...(repeated && { repeated,
-      next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }
+    const view = requestView(item, people, provider.mode, context.mcp)
+    return { ...view, ...(repeated && { repeated, next: context.mcp ? repeatedNext(view) :
+      view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }
   } catch (error) {
     if (id && provider.known(id)) error.details = { ...error.details, request_id: id }
     throw error
