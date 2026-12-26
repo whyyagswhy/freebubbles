@@ -6,7 +6,7 @@
 - Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
-- `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again.
+- `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again. If iCloud lists a checksum, the file must match it. Older imports get their checksums with the next `freebubbles history import`. A saved file opens from disk later, unless it was changed.
 - `freebubbles setup --contacts --no-history` imports only contacts.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.

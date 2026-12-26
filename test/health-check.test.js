@@ -5,6 +5,7 @@ import test from 'node:test'
 import timers, { setImmediate as turn } from 'node:timers/promises'
 import { Engine } from '../src/engine.js'
 import { OpenBubbles } from '../src/provider.js'
+import { followHistory, saveHistory } from '../src/setup.js'
 import { isolate } from './support.js'
 
 function holdSleep(t, interval, ticks = 0) {
@@ -42,7 +43,7 @@ for (const owner of [true, false]) {
     const share = t.mock.method(engine, 'share', async () => {})
     const call = t.mock.method(engine, 'call', async method => assert.equal(method, 'status'))
     if (owner) engine.child = { exitCode: 0, kill() {} }
-    const watching = OpenBubbles.prototype.watch.call({}, engine)
+    const watching = OpenBubbles.prototype.watch.call({ reportUnread() {} }, engine)
     await sleep.sleeping
     await turn()
     const callbacks = close.mock.callCount() + sleep.listeners()
@@ -94,4 +95,35 @@ test('shutdown does not replace an engine whose exit the reconnect is waiting fo
   await running
   assert.equal(connect.mock.callCount(), 0)
   assert.equal(provider.engine, engine)
+})
+
+test('successful catch-ups leave no close callbacks behind and retry after reconnect', { timeout: 5000 }, async t => {
+  isolate()
+  saveHistory('imported')
+  const engine = new Engine()
+  t.after(() => engine.close())
+  const close = t.mock.method(engine.closed.promise, 'then')
+  const interval = holdSleep(t, 240000)
+  const attempts = []
+  const provider = {
+    engine,
+    online() {},
+    async syncHistory(options) {
+      attempts.push(options)
+      if (attempts.length === 4) this.ended = true
+    }
+  }
+  const sleep = timers.setTimeout
+  t.mock.method(timers, 'setTimeout', (ms, ...args) => ms < 240000 ? Promise.resolve() : sleep(ms, ...args))
+  syncBuiltinESMExports()
+  const following = followHistory(provider)
+  await interval.sleeping
+  assert.equal(attempts.length, 3)
+  const retained = close.mock.callCount()
+  engine.close()
+  await following
+  assert.equal(attempts.length, 4)
+  assert.ok(attempts.every(({ changes, patience }) => changes && patience === 0))
+  assert.equal(retained, 0)
+  assert.equal(interval.pending(), false)
 })

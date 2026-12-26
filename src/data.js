@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, constants, createReadStream, createWriteStream, lstatSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 
@@ -17,6 +19,38 @@ export class Problem extends Error {
 export function check(ok, code, message, details) {
   if (!ok) throw new Problem(code, message, details)
 }
+
+// The size in iCloud can be wrong for a whole file, so only the checksum counts. Many records have none, and it can be shorter than a whole MD5.
+export async function intact(db, record, path) {
+  const listed = db.prepare('SELECT md5 FROM import_checksums WHERE record=?').get(record)
+  if (!listed) return true
+  const hash = createHash('md5')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex').startsWith(listed.md5)
+}
+
+export async function savedDigest(path, copy, limit) {
+  const folder = dirname(path)
+  const parent = lstatSync(folder)
+  if (!parent.isDirectory()) return null
+  const entry = lstatSync(path)
+  if (!entry.isFile() || entry.nlink !== 1 || (copy && (!entry.size || entry.size > limit))) return null
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    const current = lstatSync(folder)
+    if (current.dev !== parent.dev || current.ino !== parent.ino || info.dev !== entry.dev || info.ino !== entry.ino) return null
+    const hash = createHash('sha256')
+    const input = file.createReadStream({ autoClose: false, end: limit })
+    if (copy) await pipeline(input.on('data', chunk => hash.update(chunk)), createWriteStream(copy, { mode: 0o600 }))
+    else for await (const chunk of input) hash.update(chunk)
+    return hash.digest('hex')
+  } finally {
+    await file.close()
+  }
+}
+
+export const savedFile = (folder, record) => join(folder, createHash('sha256').update(record).digest('hex'))
 
 export function dataPath(mode) {
   const root = process.env.FREEBUBBLES_HOME || join(homedir(), '.local', 'share', 'freebubbles')
@@ -303,6 +337,7 @@ export function openDatabase(mode) {
       message TEXT, part INTEGER, name TEXT, mime TEXT, uti TEXT, size INTEGER, source TEXT,
       PRIMARY KEY (message, part)
     );
+    CREATE TABLE IF NOT EXISTS import_checksums (record TEXT PRIMARY KEY, md5 TEXT);
     CREATE TABLE IF NOT EXISTS import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER);
     CREATE TABLE IF NOT EXISTS import_links (key TEXT, chat TEXT, PRIMARY KEY (key, chat));
     CREATE TABLE IF NOT EXISTS routes (chat TEXT PRIMARY KEY, group_id TEXT, own TEXT, seen TEXT);

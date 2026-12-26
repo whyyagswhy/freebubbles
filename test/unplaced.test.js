@@ -606,6 +606,15 @@ test('a leave that came before the chat record does not let an old record bring 
   await refused(provider)
 })
 
+test('a chat whose only message moves to its group stays when the same import brings older messages for it', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  for (const sender of [ann, bo]) provider.record({ ...live(`moved ${sender}`, 1, 20), sender, members: [sender], isGroup: false, conversation: undefined })
+  icloud([record(1)], [item(`moved ${ann}`, 'chat1', 20), item(`moved ${bo}`, 'chat1', 20, { sender: bo }), item('older', ann.slice(4), 60, { direct: ann })])
+  await provider.syncHistory()
+  assert.deepEqual(places(provider), { [`moved ${ann}`]: group(1), [`moved ${bo}`]: group(1), older: ann })
+  assert.throws(() => provider.chat(bo), /exact chat ID/, 'an empty chat goes')
+})
+
 test('a store that an earlier build of this version opened still imports', { timeout: 40000 }, async t => {
   const provider = await open(t)
   provider.db.exec('DROP TABLE import_loose; CREATE TABLE import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER, exact TEXT)')

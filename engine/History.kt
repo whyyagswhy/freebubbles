@@ -124,7 +124,8 @@ internal fun CloudAttachment.historyAttachment(record: String): Map<String, Any?
     val name = meta.transferName.orEmpty().ifBlank { meta.filename.orEmpty().substringAfterLast('/') }
     return mapOf("record" to record, "id" to meta.guid, "name" to name.takeIf { it.isNotBlank() },
         "mime" to meta.mimeType?.takeIf { it.isNotBlank() }, "uti" to meta.uti?.takeIf { it.isNotBlank() },
-        "size" to meta.totalBytes, "hidden" to meta.hideAttachment, "sticker" to meta.isSticker)
+        "size" to meta.totalBytes, "md5" to meta.md5?.takeIf { it.isNotBlank() },
+        "hidden" to meta.hideAttachment, "sticker" to meta.isSticker)
 }
 
 private val refusal = Regex("""(?:Response error |error \()([45]\d\d)\b""")
@@ -138,6 +139,8 @@ internal fun downloadReason(error: Throwable): String {
         listOf("No Asset", "No bundled asset", "No signature", "No body").any { it in message } -> "no_asset"
         "PCS" in message -> "no_key"
         "Ford" in message || "bad chunk type" in message -> "file_format"
+        // The engine crashed on the keys of a large file.
+        "panicked" in message && "unwrap()" in message -> "file_format"
         "Too many requests" in message -> "too_many_requests"
         status != null -> "http:status_$status"
         "HTTP error" in message -> "http:unreachable"

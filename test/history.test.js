@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
+import { openDatabase } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { cli, liveFixture as fixture, stored, storedEvents } from './support.js'
 
@@ -108,6 +110,145 @@ test('download saves an attachment that came from the iCloud import', t => {
   assert.equal(statSync(join(home, 'photo.jpeg')).mode & 0o777, 0o600)
   process.env.FAKE_MISSING = 'record-2'
   assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
+})
+
+test('a file from iCloud is refused when its checksum is wrong, not when only its size is', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+  const md5 = '4b3a6218bb3e3a7303e8a171a60fcf92'
+  const sums = { whole: md5, half: md5.slice(0, 16).toUpperCase(), none: undefined, odd: 'not a checksum', wrong: '0'.repeat(16) }
+  const names = Object.keys(sums)
+  const store = files => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: 'mailto:friend@example.invalid', keys: ['direct'], members: ['mailto:friend@example.invalid'] }],
+    messages: names.map((id, i) => ({ id, chat: 'direct', sender: 'mailto:friend@example.invalid', time: `2025-02-01T00:00:0${i}Z`, files: [id] })),
+    files }))
+  store(names.map(id => ({ id, record: id, name: `${id}.bin`, size: 999, md5: sums[id] })))
+  const imported = cli('history', 'import', '--attachments')
+  assert.deepEqual([imported.downloaded_attachments, imported.failed_attachments], [4, 1])
+  const folder = join(process.env.FREEBUBBLES_HOME, 'openbubbles/attachments')
+  assert.equal(readdirSync(folder).length, 4)
+  const save = id => cli('download', id, '--out', join(home, `${id}.bin`))
+  for (const id of names.slice(0, 4)) assert.equal(save(id).size, 5, id)
+  const { error } = save('wrong')
+  assert.deepEqual([error.code, error.reason], ['download_failed', 'wrong_checksum'])
+  assert.match(error.message, /not saved/)
+  assert.equal(existsSync(join(home, 'wrong.bin')), false)
+
+  store(names.map(id => ({ id, record: id, name: `${id}.bin`, size: 999 })))
+  cli('history', 'import')
+  assert.equal(save('wrong').size, 5)
+})
+
+test('a failed download from iCloud says what to do for each reason', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  cli('history', 'import')
+  process.env.FAKE_MISSING = 'record-2'
+  for (const [reason, said] of [
+    ['no_asset', /gave no copy to download.*probably not help.*iPhone, iPad or Mac/], ['no_record', /no longer in Messages in iCloud/],
+    ['no_key', /no key for this file/], ['file_format', /cannot open this file from iCloud yet/], ['too_many_requests', /limits downloads/],
+    ['http:status_503', /did not deliver/], ['http:unreachable', /did not deliver/], ['cloudkit_error', /did not deliver/], ['file_refused', /did not deliver/],
+    ['exception:InternalException', /no known reason.*report the reason code/], ['constructor', /no known reason/]
+  ]) {
+    process.env.FAKE_REASON = reason
+    const { error } = cli('download', 'photo', '--part', '1', '--out', join(home, 'clip.mov'))
+    assert.deepEqual([error.code, error.reason], ['download_failed', reason])
+    assert.match(error.message, said)
+    assert.doesNotMatch(error.message, /expired/)
+  }
+})
+
+test('a cached file also has to match the checksum iCloud lists', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+  process.env.FAKE_LOG = join(home, 'requests')
+  const fixtureWithChecksum = md5 => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: 'mailto:friend@example.invalid', keys: ['direct'], members: ['mailto:friend@example.invalid'] }],
+    messages: [{ id: 'photo', chat: 'direct', sender: 'mailto:friend@example.invalid', time: '2025-02-01T00:00:00Z', files: ['photo'] }],
+    files: [{ id: 'photo', record: 'photo', name: 'photo.bin', size: 5, md5 }]
+  }))
+  fixtureWithChecksum('4b3a6218bb3e3a7303e8a171a60fcf92')
+  assert.equal(cli('history', 'import', '--attachments').downloaded_attachments, 1)
+  process.env.FAKE_MISSING = 'photo'
+  const save = name => cli('download', 'photo', '--out', join(home, name))
+  const downloads = () => requests(home).filter(line => line.startsWith('history-download')).length
+  const imported = downloads()
+  assert.equal(readFileSync(save('from-cache.bin').path, 'utf8'), 'bytes')
+  assert.equal(downloads(), imported)
+
+  delete process.env.FAKE_MISSING
+  process.env.FAKE_HISTORY_BYTES = 'BYTES'
+  fixtureWithChecksum(createHash('md5').update('BYTES').digest('hex'))
+  cli('history', 'import')
+  const recovered = save('from-cloud.bin')
+  assert.equal(recovered.error, undefined, JSON.stringify(recovered.error))
+  assert.equal(readFileSync(recovered.path, 'utf8'), 'BYTES')
+  assert.equal(downloads(), imported + 1)
+
+  fixtureWithChecksum('0'.repeat(16))
+  cli('history', 'import')
+  assert.equal(save('wrong.bin').error.reason, 'wrong_checksum')
+  assert.equal(existsSync(join(home, 'wrong.bin')), false)
+  assert.equal(downloads(), imported + 2)
+})
+
+test('a file that the import saved opens from disk, and only while it is unchanged', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  process.env.FAKE_LOG = join(home, 'requests')
+  cli('history', 'import', '--attachments')
+  const downloads = () => requests(home).filter(line => line.startsWith('history-download')).length
+  const imported = downloads()
+  let n = 0
+  const save = () => cli('download', 'photo', '--part', '0', '--out', join(home, `${++n}.jpeg`))
+  const first = save()
+  assert.deepEqual([first.name, first.mime, first.size], ['IMG_1.jpeg', 'image/jpeg', 5])
+  assert.equal(readFileSync(first.path, 'utf8'), 'bytes')
+  assert.equal(statSync(first.path).mode & 0o777, 0o600)
+  assert.equal(downloads(), imported)
+
+  const folder = join(home, 'openbubbles/attachments')
+  const copy = join(folder, createHash('sha256').update('record-1').digest('hex'))
+  const outside = join(home, 'outside')
+  writeFileSync(outside, 'bytes')
+  for (const [name, damage] of Object.entries({
+    missing: () => {}, 'cut off': () => writeFileSync(copy, 'byt'), changed: () => writeFileSync(copy, 'BYTES'),
+    link: () => symlinkSync(outside, copy), hardlink: () => linkSync(outside, copy), folder: () => mkdirSync(copy)
+  })) {
+    renameSync(copy, join(home, 'good'))
+    damage()
+    const before = downloads()
+    assert.equal(readFileSync(save().path, 'utf8'), 'bytes', name)
+    assert.equal(downloads(), before + 1, name)
+    rmSync(copy, { recursive: true, force: true })
+    renameSync(join(home, 'good'), copy)
+  }
+
+  renameSync(folder, join(home, 'moved'))
+  symlinkSync(join(home, 'moved'), folder)
+  process.env.FAKE_MISSING = 'record-1'
+  assert.equal(save().error.code, 'download_failed')
+  rmSync(folder)
+  renameSync(join(home, 'moved'), folder)
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  delete process.env.FAKE_MISSING
+
+  const db = openDatabase('openbubbles')
+  t.after(() => db.close())
+  const secret = join(home, 'secret')
+  writeFileSync(secret, 'other')
+  db.prepare('UPDATE attachments SET path=? WHERE part=0').run(secret)
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  db.prepare('UPDATE attachments SET path=?, digest=? WHERE part=0').run(secret, createHash('sha256').update('other').digest('hex'))
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  db.exec('UPDATE attachments SET digest=NULL')
+  const older = downloads()
+  assert.equal(readFileSync(save().path, 'utf8'), 'bytes')
+  assert.equal(downloads(), older + 1)
 })
 
 test('an interrupted import resumes from its token and restarts after a stalled resume', t => {
