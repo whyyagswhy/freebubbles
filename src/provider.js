@@ -1110,7 +1110,7 @@ export class OpenBubbles extends Reviewed {
     return within(this.db, () => {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
-      const loose = known && looseItem(this.db, id)
+      const loose = known && looseItem(this.db, id, table)
       const waiting = loose && !loose.live
       const imported = known && table === 'messages' && this.takeImported(id)
       if (known && !imported && !waiting) return false

@@ -15,9 +15,10 @@ export const currentChat = key => `coalesce((SELECT chat FROM import_keys WHERE 
 
 // Takes the loose items of temp.history, which has the columns id, key, chat, kind and loose.
 // What came live, or was in a chat before iCloud stopped naming its key, stays there and shows where the key belongs.
+// A live event can have the ID of the message it is about, such as the iPhone's answer to an SMS. It is no copy of that message.
 export function noteLoose(db) {
   db.exec(`CREATE TEMP TABLE copies AS SELECT h.id, h.key, m.chat FROM temp.history h JOIN messages m ON m.id=h.id WHERE h.loose
-      UNION SELECT h.id, h.key, e.chat FROM temp.history h JOIN events e ON e.id=h.id WHERE h.loose;
+      UNION SELECT h.id, h.key, e.chat FROM temp.history h JOIN events e ON e.id=h.id WHERE h.loose AND h.kind='event';
     DELETE FROM copies WHERE id IN (SELECT id FROM import_loose WHERE live IS NULL);
     INSERT OR IGNORE INTO import_links SELECT key, chat FROM copies WHERE ${named('chat')};
     INSERT INTO import_loose (id, key, live) SELECT h.id, h.key, iif(h.id IN (SELECT id FROM copies), 1, NULL) FROM temp.history h
@@ -45,6 +46,9 @@ const answers = `SELECT l.key, m.chat FROM replies r CROSS JOIN import_loose l O
     WHERE NOT ${loose('m.id')}
   UNION SELECT l.key, r.chat FROM replies r CROSS JOIN import_loose l ON l.id=r.target WHERE NOT ${loose('r.id')}`
 
+// If a message and an event have the same ID, the loose item is the message, and the event stays where it is.
+const isEvent = item => `NOT EXISTS (SELECT 1 FROM messages WHERE id=${item})`
+
 // Applies temp.moves (id, source, chat). What joins a group goes to temp.fresh.
 function move(db) {
   db.exec(`CREATE INDEX temp.moves_id ON moves(id);
@@ -67,7 +71,7 @@ export function placeHistory(db, onSettled) {
       WHERE k.chat IN (SELECT id FROM chats);
     INSERT OR IGNORE INTO temp.fresh SELECT id FROM settled;
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s CROSS JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
-      UNION SELECT e.id, e.chat, s.chat FROM settled s CROSS JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
+      UNION SELECT e.id, e.chat, s.chat FROM settled s CROSS JOIN events e ON e.id=s.id WHERE e.chat<>s.chat AND ${isEvent('e.id')}`)
   move(db)
   onSettled()
   db.exec(`DELETE FROM import_loose WHERE id IN (SELECT id FROM settled);
@@ -83,14 +87,14 @@ export function placeHistory(db, onSettled) {
     INSERT OR IGNORE INTO chats SELECT chat, '', '[]' FROM homes WHERE chat ${unplaced};
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN messages m ON m.id=l.id
       WHERE m.chat<>h.chat AND l.live IS NULL
-      UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat AND l.live IS NULL;
+      UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat AND l.live IS NULL AND ${isEvent('e.id')};
     DROP TABLE proofs; DROP TABLE homes; DROP TABLE replies`)
   move(db)
   db.exec(`UPDATE chats SET title=coalesce((SELECT json_extract(data,'$.name') FROM events
     WHERE chat=chats.id AND kind='rename_message' ORDER BY time DESC, seq DESC LIMIT 1), '') WHERE id ${unplaced}`)
 }
 
-export const looseItem = (db, id) => db.prepare('SELECT key, live FROM import_loose WHERE id=?').get(id)
+export const looseItem = (db, id, table) => db.prepare(`SELECT key, live FROM import_loose WHERE id=? ${table === 'events' ? `AND ${isEvent('import_loose.id')}` : ''}`).get(id)
 
 // A live copy settles where the item belongs. If its group has no ID yet, the key still leads the message there later.
 export function settleLoose(db, id, key, chat, message) {

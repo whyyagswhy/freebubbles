@@ -209,7 +209,7 @@ function publish(db, since, workerAccount) {
     AND coalesce(event,'') NOT IN ('change_participants','group_action')`).run(since)
   db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY);
     INSERT INTO fresh SELECT id FROM temp.history h
-      WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id) AND NOT EXISTS (SELECT 1 FROM events WHERE id=h.id)`)
+      WHERE iif(kind='event', NOT EXISTS (SELECT 1 FROM events WHERE id=h.id), NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id))`)
   noteLoose(db)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
