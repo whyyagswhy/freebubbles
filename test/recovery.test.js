@@ -640,6 +640,66 @@ test('dates that an earlier version stored in 1970 are repaired, and an import b
   assert.equal(times().time, '2026-12-21T21:41:07.250Z')
 })
 
+test('a connect repairs what an older version writes after the update, without reading the whole store', { timeout: 20000 }, async t => {
+  box(t)
+  const before = open(t)
+  await before.connect()
+  const phone = { is_phone: false, using_number: 'tel:+15550100009', from_handle: '+15550100001' }
+  const row = (id, data) => ({ id, chat: friend, sender: friend, time: '2026-12-20T10:00:00Z', text: id, content: {}, ...data })
+  append(before.db, { chats: [{ id: friend, title: friend, members: [friend] }], messages: [
+    row('date', { time: '1970-01-01T00:29:57.889Z' }), row('receipt'), row('text', { sender: 'me', service: 'sms', content: { sms: phone } }), row('right')] })
+  before.db.exec(`UPDATE messages SET read='1970-01-01T00:29:57.890Z' WHERE id='receipt';
+    INSERT INTO events (id,kind,chat,time) VALUES ('joined','change_participants','${friend}','1970-01-01T00:29:57.889Z')`)
+  before.engine.close()
+  await before.engine.exited()
+
+  const provider = open(t)
+  const { db } = provider
+  const statements = []
+  for (const name of ['exec', 'prepare']) {
+    const run = db[name].bind(db)
+    t.mock.method(db, name, sql => {
+      statements.push(sql)
+      return run(sql)
+    })
+  }
+  await provider.connect()
+  t.mock.restoreAll()
+  const rows = Object.fromEntries(db.prepare('SELECT id, sender, time, read FROM messages').all().map(({ id, ...data }) => [id, data]))
+  assert.equal(rows.date.time, '2026-12-21T21:36:40Z')
+  assert.equal(rows.receipt.read, '2026-12-21T21:53:20Z')
+  assert.equal(rows.text.sender, 'tel:+15550100001')
+  assert.deepEqual(rows.right, { sender: friend, time: '2026-12-20T10:00:00Z', read: null })
+  assert.equal(db.prepare("SELECT time FROM events WHERE id='joined'").get().time, '2026-12-21T21:36:40Z')
+  const plan = statements.filter(sql => /^\s*(SELECT|UPDATE|INSERT|DELETE)/.test(sql))
+    .flatMap(sql => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all()).map(step => step.detail).join('\n')
+  assert.match(plan, /messages/)
+  assert.doesNotMatch(plan, /SCAN (messages|events)(?! USING INDEX wrong_)/)
+})
+
+test('a message with damaged content is stored and does not stop the next connect', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  provider.db.prepare("INSERT INTO messages (id,sender,service,content) VALUES ('damaged','me','sms','{')").run()
+  provider.engine.child.kill('SIGKILL')
+  await provider.engine.exited()
+  await provider.reconnect()
+  assert.ok(has(provider, 'damaged'))
+})
+
+test('a disk without room for the repair indexes does not stop a connect or a repair', { timeout: 20000 }, async t => {
+  box(t)
+  const provider = open(t)
+  append(provider.db, { chats: [{ id: friend, title: friend, members: [friend] }], messages: [
+    { id: 'wrong', chat: friend, sender: friend, time: '1970-01-01T00:29:57.889Z', text: 'late', content: {} }] })
+  provider.db.exec('DROP INDEX IF EXISTS wrong_times; DROP INDEX IF EXISTS wrong_event_times; DROP INDEX IF EXISTS wrong_senders; VACUUM')
+  provider.db.exec(`PRAGMA max_page_count=${provider.db.prepare('PRAGMA page_count').get().page_count}`)
+  await provider.connect()
+  assert.equal(provider.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name GLOB 'wrong_*'").get().n, 0)
+  assert.equal(provider.db.prepare("SELECT time FROM messages WHERE id='wrong'").get().time, '2026-12-21T21:36:40Z')
+})
+
 test('an update from iCloud brings only what is new, also when it comes in pieces or fails first', { timeout: 40000 }, async t => {
   const home = box(t)
   process.env.FAKE_LOG = join(home, 'requests')

@@ -65,6 +65,15 @@ for (const [command, args] of [['read', {}], ['wait', { after: 1 }]]) {
   })
 }
 
+for (const filter of [{ chat: 'c' }, { query: 'a%_' }, { query: 'a', from: ['peer'] }]) {
+  test(`an older page starts at its place instead of reading every newer message: ${JSON.stringify(filter)}`, t => {
+    const store = archive(t)
+    const { plan, result } = explain(t, store, () => store.messages({ ...filter, before: 3, limit: 10 }))
+    assert.deepEqual(result.messages.map(m => m.seq), [6, 5])
+    assert.match(plan, /SEARCH m USING INDEX by_\w*time \((chat=\? AND )?<expr><\?\)/)
+  })
+}
+
 test('chat pagination previews the selected page, newest message first, and keeps empty chats in ID order', t => {
   const store = archive(t)
   const { chats } = store.listChats({ limit: 3, offset: 1 })

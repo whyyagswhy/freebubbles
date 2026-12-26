@@ -420,6 +420,18 @@ test('an archive cannot be opened to the internet, and commands check their opti
   assert.equal(cli('--mode', 'demo', 'remote', 'status').remote, 'off')
 })
 
+test('status works without loading the sign-in server library', t => {
+  live(t)
+  const refuse = `import { registerHooks } from 'node:module'
+    registerHooks({ resolve(name, context, next) {
+      if (name === 'oidc-provider') throw new Error('status loaded oidc-provider')
+      return next(name, context)
+    } })`
+  process.env.NODE_OPTIONS += ` --import data:text/javascript,${encodeURIComponent(refuse)}`
+  const status = cli('status')
+  assert.equal(status.connected, true, JSON.stringify(status))
+})
+
 test('status says in one line what is wrong and what to run', inService, async t => {
   const { bin, serving, serve } = live(t)
   const port = await freePort()
