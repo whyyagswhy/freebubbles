@@ -80,14 +80,15 @@ export async function sendNow(context, item) {
 
 async function deliver({ provider, level = () => 'send' }, item) {
   const deadline = performance.now() + busyFor
+  const checkSend = () => check(level() === 'send', 'send_access_changed', 'The owner changed send access.')
   for (;;) {
     if (level() !== 'send') return provider.proposal(item.id)
     try {
       await provider.online?.()
       if (level() !== 'send') return provider.proposal(item.id)
-      return await provider.decide(item, true)
+      return await provider.decide(item, true, { checkSend })
     } catch (error) {
-      if (error.code === 'not_pending') return provider.proposal(item.id)
+      if (error.code === 'not_pending' || error.code === 'send_access_changed') return provider.proposal(item.id)
       if (error.code !== 'engine_busy' || performance.now() > deadline) throw error
       await sleep(200)
     }
