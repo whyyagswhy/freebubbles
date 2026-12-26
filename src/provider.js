@@ -29,6 +29,12 @@ const smsAnswerMs = 15000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
+function waitForInterval(ms, signal, ref = false) {
+  return sleep(ms, undefined, { signal, ref }).catch(error => {
+    if (error.code !== 'ABORT_ERR') throw error
+  })
+}
+
 function containing(query) {
   const needle = query.toLowerCase()
   return text => text !== null && text.toLowerCase().includes(needle)
@@ -797,6 +803,7 @@ export class OpenBubbles extends Reviewed {
   get storage() { return 'openbubbles' }
   get fileLimit() { return sendLimit }
   get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
+  #stopping = new AbortController()
   engine = new Engine()
 
   propose(kind, { request_id, ...params }) {
@@ -879,6 +886,7 @@ export class OpenBubbles extends Reviewed {
   async reconnect() {
     if (this.engine.failure) {
       await this.engine.exited()
+      if (this.ended) throw this.engine.failure
       this.engine = new Engine()
     }
     try {
@@ -906,6 +914,7 @@ export class OpenBubbles extends Reviewed {
         if (owner) this.lock ??= processLock(receiverLock)
         if (this.lock) await repairAdapter()
         await this.online()
+        if (this.ended) return
         if (this.lock) {
           onOwner?.()
           onOwner = undefined
@@ -913,15 +922,16 @@ export class OpenBubbles extends Reviewed {
         delay = 500
         await this.watch(this.engine)
       } catch (error) {
+        if (this.ended) return
         onProblem(error)
       }
-      if (!this.ended) await sleep(delay, undefined, { ref: owner })
+      if (!this.ended) await waitForInterval(delay, this.#stopping.signal, owner)
     }
   }
 
   async watch(engine) {
     while (!engine.failure) {
-      await Promise.race([engine.closed.promise, sleep(checkEveryMs, undefined, { ref: false })])
+      await waitForInterval(checkEveryMs, engine.closeSignal)
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
@@ -930,6 +940,7 @@ export class OpenBubbles extends Reviewed {
 
   async end() {
     this.ended = true
+    this.#stopping.abort()
     await Promise.race([this.engine.yield(), sleep(15000, undefined, { ref: false })])
   }
 
