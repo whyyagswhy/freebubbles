@@ -180,8 +180,10 @@ export const tools = [
       const row = chat && people.findChat(chat)
       const { messages, cursor } = await provider.waitForMessages({
         chat: row?.id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
-      const now = new People(provider.db)
-      return { name: row && people.title(row), messages: messages.map(m => messageView(m, now)), cursor }
+      return provider.snapshot(() => {
+        const now = new People(provider.db)
+        return { name: row && now.title(now.chat(row.id) ?? row), messages: messages.map(m => messageView(m, now)), cursor }
+      })
     }
   },
   {

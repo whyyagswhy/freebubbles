@@ -1,11 +1,9 @@
-import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, lstatSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, indexSenders, memberGroup, retryBusy, transaction } from './data.js'
+import { check, handles, indexSenders, intact, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -27,7 +25,8 @@ const cloudItem = z.preprocess(item => ({ kind: 'message', ...item }), z.discrim
 ]))
 const cloudFile = z.object({
   record: text, id: text, name: z.string().nullish(), mime: z.string().nullish(), uti: z.string().nullish(),
-  size: z.number().int().nonnegative().nullish()
+  size: z.number().int().nonnegative().nullish(),
+  md5: z.string().regex(/^[0-9a-f]{8,32}$/i).toLowerCase().nullish().catch(null)
 })
 
 function prepareStore(db) {
@@ -42,7 +41,7 @@ function prepareStore(db) {
     const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(c => c.name)
     return names.filter(name => !columns.includes(name)).map(name => db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`))
   }
-  missing('attachments', 'path', 'state')
+  missing('attachments', 'path', 'state', 'digest')
   // Up to version 0.6 the current and the earlier IDs of a chat were not told apart.
   const mixed = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_unchecked'").get()
   if (mixed) db.exec(`CREATE TABLE import_unchecked (id TEXT PRIMARY KEY);
@@ -84,12 +83,16 @@ async function stage(db, method, schema, save) {
   } while (token)
 }
 
-async function fetchFile(record, path) {
+async function fetchFile(db, record, path) {
   const result = await request('history-download', { files: { [record]: path } })
   try {
     if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
+    if (!await intact(db, record, path)) {
+      rmSync(path)
+      return false
+    }
     chmodSync(path, 0o600)
-    return true
+    return await savedDigest(path)
   } catch {
     return false
   }
@@ -98,17 +101,18 @@ async function fetchFile(record, path) {
 async function download(db, directory) {
   const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
     WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
-  const mark = db.prepare('UPDATE attachments SET state=?, path=? WHERE message=? AND part=?')
-  const markAll = (rows, state, path) => rows.length && retryBusy(db, () => transaction(db, () => {
-    for (const { message, part } of rows) mark.run(state, path, message, part)
+  const mark = db.prepare('UPDATE attachments SET state=?, path=?, digest=? WHERE message=? AND part=?')
+  const markAll = (rows, state, path, digest) => rows.length && retryBusy(db, () => transaction(db, () => {
+    for (const { message, part } of rows) mark.run(state, path, digest, message, part)
   }), { worker: true })
   let downloaded = 0
   for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
-    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null)
-    const path = join(directory, createHash('sha256').update(record).digest('hex'))
-    if (!await fetchFile(record, path)) continue
-    await markAll(rows, 'downloaded', path)
+    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null, null)
+    const path = savedFile(directory, record)
+    const digest = await fetchFile(db, record, path)
+    if (!digest) continue
+    await markAll(rows, 'downloaded', path, digest)
     downloaded += rows.length
   }
   return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
@@ -120,11 +124,12 @@ function reconcileGroups(db) {
     WHERE h.chat LIKE 'group:%' AND h.chat<>m.chat AND m.chat NOT GLOB 'history:*'`).all()
   const move = db.prepare(`UPDATE messages AS m SET chat=h.chat FROM history h
     WHERE m.chat=? AND m.id=h.id AND h.chat LIKE 'group:%'`)
-  const prune = db.prepare('DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=?)')
+  const prune = db.prepare(`DELETE FROM chats WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=chats.id)
+    AND NOT EXISTS (SELECT 1 FROM temp.fresh f JOIN temp.history h ON h.id=f.id WHERE h.chat=chats.id)`)
   for (const { id, members } of groups) {
     if (id.startsWith('group:') && id !== memberGroup(members)) continue
     move.run(id)
-    prune.run(id, id)
+    prune.run(id)
   }
 }
 
@@ -260,8 +265,13 @@ async function importHistory(db, { since, attachments, changes }) {
     JSON.stringify((m.files ?? []).map((file, idx) => typeof file === 'string' ? { id: file, part: idx } : file)),
     m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})))
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
-  await stage(db, 'history-attachments', cloudFile, f => file.run(f.id, f.record, f.name ?? null, f.mime ?? null,
-    f.uti ?? null, f.size ?? null))
+  const checksum = db.prepare('INSERT OR REPLACE INTO import_checksums VALUES (?,?)')
+  const noChecksum = db.prepare('DELETE FROM import_checksums WHERE record=?')
+  await stage(db, 'history-attachments', cloudFile, f => {
+    file.run(f.id, f.record, f.name ?? null, f.mime ?? null, f.uti ?? null, f.size ?? null)
+    if (f.md5) checksum.run(f.record, f.md5)
+    else noChecksum.run(f.record)
+  })
   const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result

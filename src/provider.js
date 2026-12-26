@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, directory, effects, frame, handles, indexSearchChunk, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -29,7 +29,7 @@ const smsAnswerMs = 15000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
-function waitForInterval(ms, signal, ref = false) {
+export function waitForInterval(ms, signal, ref = false) {
   return sleep(ms, undefined, { signal, ref }).catch(error => {
     if (error.code !== 'ABORT_ERR') throw error
   })
@@ -465,6 +465,17 @@ function checkAttachment(row, { size, photo }) {
   check(row.size <= size, 'too_large', `The attachment is larger than ${size / 1024 ** 2} MiB.`)
 }
 
+async function copySaved(db, { state, digest, size }, record, limit, temp) {
+  if (state !== 'downloaded' || !digest || !record) return false
+  try {
+    const path = savedFile(dataPath('openbubbles/attachments'), record)
+    if (await savedDigest(path, temp, limit.size) === digest && (!size || statSync(temp).size === size) &&
+        await intact(db, record, temp)) return true
+  } catch {}
+  rmSync(temp, { force: true })
+  return false
+}
+
 async function inWorkFolder(use) {
   const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
   try {
@@ -861,7 +872,8 @@ export class OpenBubbles extends Reviewed {
     try {
       await engine.start(state, async event => {
         if (await ready.promise) await this.receive(event, engine)
-      }, { allowEmpty: Boolean(enroll), owner: Boolean(this.lock), standby: () => !enroll && this.receiverStarting() })
+      }, { allowEmpty: Boolean(enroll), owner: Boolean(this.lock), standby: () => !enroll && this.receiverStarting(),
+        receiveBatch: async events => await ready.promise && this.receiveBatch(events, engine) })
       if (enroll) await enroll(engine)
       const status = await engine.call('status')
       if (!status?.connected) throw problem(status?.problem ?? 'not_signed_in')
@@ -949,7 +961,17 @@ export class OpenBubbles extends Reviewed {
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
+      this.reportUnread(engine)
     }
+  }
+
+  // What was confirmed to Apple is stored by now, unless the engine could not read it. Apple does not send it again.
+  reportUnread(engine) {
+    if (engine.failure || engine.messages.busy) return
+    const stored = this.db.prepare('SELECT 1 FROM messages WHERE id IN ($id, lower($id)) UNION ALL SELECT 1 FROM events WHERE id IN ($id, lower($id))')
+    const lost = [...engine.confirmed.read()].filter(id => !stored.get({ id })).length
+    if (!lost) return
+    process.emitWarning(`The engine could not read ${lost === 1 ? 'a message' : `${lost} messages`} that Apple delivered, such as a reaction to a link. A later catch-up from iCloud can still bring what is missing.`)
   }
 
   async end() {
@@ -971,6 +993,15 @@ export class OpenBubbles extends Reviewed {
       if (engine.failure) throw engine.failure
       return change()
     })
+  }
+
+  // One commit for all, then the acknowledgements. If this fails, nothing is stored and the caller uses receive() for each event.
+  async receiveBatch(events, engine) {
+    const changes = await this.write(() => transaction(this.db, () => this.recordAll(events)), engine)
+    engine.blocked = false
+    if (changes.some(Boolean)) engine.notifyChange()
+    for (const { ack } of events) if (ack) engine.ack(ack)
+    return true
   }
 
   async receive(event, engine = this.engine) {
@@ -999,13 +1030,25 @@ export class OpenBubbles extends Reviewed {
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
 
-  record(input) {
-    if (input.event === 'send_confirm') return transaction(this.db, () => recordConfirm(this.db, input))
+  // A receipt that comes before its message changes nothing. After a crash both could come again, and then it would.
+  recordAll(events) {
+    const message = this.db.prepare('SELECT 1 FROM messages WHERE id=?')
+    const early = []
+    const changes = events.map(event => {
+      if (intake[event.event]?.length === 1 && !message.get(event.id)) early.push(event.id)
+      return this.record(event, (db, change) => change())
+    })
+    check(!early.some(id => message.get(id)), 'early_receipt', 'Store these events one by one.')
+    return changes
+  }
+
+  record(input, within = transaction) {
+    if (input.event === 'send_confirm') return within(this.db, () => recordConfirm(this.db, input))
     const { event: kind, ack, id, members, sender, title, time, conversation, isGroup, target, own, ...data } = frame.parse(input)
     const event = { kind: kind ?? 'message', legacy: (kind ?? 'message') === 'message' && data.parts === undefined,
       id, sender, time, echo: sender === 'me' && !ack, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
-    return transaction(this.db, () => {
+    return within(this.db, () => {
       if (!table) return apply(this.db, event)
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const loose = known && looseItem(this.db, id)
@@ -1104,7 +1147,26 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  async syncHistory({ since, attachments = false, changes = false } = {}) {
+  // Asks again for a page that failed, because two failed attempts in a row make the import drop every page it has.
+  // A send cannot start during a request, so the pause lasts at least as long as the request did.
+  async historyPage(method, params, patience) {
+    const { engine } = this
+    const start = performance.now()
+    let failed
+    for (let pause = 1000; ; pause = Math.min(pause * 2, 60000)) {
+      const asked = performance.now()
+      try {
+        return await engine.call(method, params)
+      } catch (error) {
+        const now = performance.now()
+        failed ??= now
+        if (error.code !== 'history_failed' || !params.token || now - start >= patience) throw Object.assign(error, { waited: now - failed })
+        await waitForInterval(Math.max(pause, now - asked), engine.closeSignal, true)
+      }
+    }
+  }
+
+  async syncHistory({ since, attachments = false, changes = false, patience = 1000 } = {}) {
     if (changes && !importFinished(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
@@ -1121,7 +1183,7 @@ export class OpenBubbles extends Reviewed {
         const { method, ...params } = request
         let result
         try {
-          result = await this.engine.call(method, params)
+          result = await this.historyPage(method, params, patience)
           lost = false
         } catch (error) {
           if (method !== 'history-download' || !(error instanceof Problem)) throw error
@@ -1247,16 +1309,19 @@ export class OpenBubbles extends Reviewed {
   }
 
   async withAttachment({ chat, target, part = this.firstPart(target) }, limit, use) {
-    const row = this.db.prepare(`SELECT a.name, a.mime, a.size, a.source FROM attachments a
+    const row = this.db.prepare(`SELECT a.* FROM attachments a
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
     checkAttachment(row, limit)
     return inWorkFolder(async temp => {
       const { video, ...source } = JSON.parse(row.source)
-      const result = source.cloud ? await this.engine.call('history-download', { files: { [source.cloud]: temp } })
-        : await this.engine.call('download', { source, path: temp, limit: limit.size })
+      const reused = source.cloud && await copySaved(this.db, row, source.cloud, limit, temp)
+      let result
+      if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size })
+      else if (!reused) await this.engine.call('history-download', { files: { [source.cloud]: temp } })
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
+      if (source.cloud && !reused && !await intact(this.db, source.cloud, temp)) throw problem('download_failed', 'wrong_checksum')
       return use(temp, { name: row.name, mime: row.mime, size: info.size }, video)
     })
   }

@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { saveAccess } from '../src/access.js'
-import { append, processLock } from '../src/data.js'
+import { append, lockHeld, Problem, processLock } from '../src/data.js'
 import { setOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
 import { followHistory, saveHistory } from '../src/setup.js'
+import { ConfirmedLog } from '../src/unread.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -69,6 +71,39 @@ test('the receiver replaces a crashed engine and keeps running', { timeout: 3000
   await until(() => lines(log).length === 2)
   await sleep(500)
   assert.equal(lines(log).length, 2, 'a command that outlives the engine is not started twice')
+})
+
+test('quiet service hooks and ordered acknowledgements survive an engine restart without replaying messages', { timeout: 15000 }, async t => {
+  const home = box(t)
+  const { db } = open(t)
+  const log = join(home, 'quiet-hook.ndjson')
+  setOnMessage(db, ['sh', '-c', 'test -z "$FREEBUBBLES_QUIET_RECEIVER" && cat >> "$0"', log])
+  const probe = 'data:text/javascript,' + encodeURIComponent(`process.stdout.write = () => process.stderr.write('display\\n')`)
+  arrive('before-1', 'before-2')
+  const child = spawn(process.execPath, ['--import', probe, 'bin/freebubbles', '--mode', 'live', 'wait', '--follow', '--json'], {
+    env: { ...process.env, FREEBUBBLES_QUIET_RECEIVER: '1' }, stdio: ['ignore', 'ignore', 'pipe']
+  })
+  t.after(() => child.kill())
+  const finished = once(child, 'close')
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  const journal = () => JSON.parse(readFileSync(process.env.FAKE_JOURNAL, 'utf8'))
+  const hooked = () => lines(log).flatMap(line => JSON.parse(line).messages.map(({ id }) => id))
+  await until(() => journal().acked.length === 3 && hooked().length === 2)
+  const old = engineOf(child)
+  assert.ok(old > 0)
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify(['before-1', 'before-2', 'before-1', 'after'].map(frame)))
+  process.kill(old, 'SIGKILL')
+  await until(() => journal().acked.length === 5 && hooked().length === 3)
+  assert.ok(engineOf(child) > 0 && engineOf(child) !== old)
+  child.kill('SIGTERM')
+  assert.deepEqual(await finished, [0, null])
+  assert.doesNotMatch(stderr, /^display$/m)
+  const { acked, delivered, pending } = journal()
+  assert.deepEqual(acked, Object.values(delivered))
+  assert.deepEqual(pending, [])
+  assert.deepEqual(hooked(), ['before-1', 'before-2', 'after'])
+  assert.deepEqual(db.prepare("SELECT id FROM messages WHERE id<>'first' ORDER BY seq").all().map(({ id }) => id), hooked())
 })
 
 test('a send that was going out when the engine died is not lost, not repeated and settles by itself', { timeout: 30000 }, async t => {
@@ -770,6 +805,134 @@ test('after a reconnect the receiver gets the messages that never arrived live',
   assert.equal(has(provider, 'missed'), undefined)
   provider.engine.child.kill('SIGKILL')
   await until(() => has(provider, 'missed'))
+})
+
+// Every request for page 2 fails after `ms`, until `left` of them have.
+function breakPage(engine, left, ms = 0) {
+  const call = engine.call.bind(engine)
+  const asked = []
+  engine.call = async (method, params) => {
+    if (params?.token !== 'page2' || engine.failure) return call(method, params)
+    const request = { start: performance.now() }
+    asked.push(request)
+    if (asked.length > left) return call(method, params)
+    await sleep(ms)
+    request.end = performance.now()
+    throw new Problem('history_failed', 'The line is down.')
+  }
+  return asked
+}
+
+for (const [where, ms, patience] of [['a terminal', 0], ['the background', 1300, 3000]]) test(`a page that fails in ${where} is asked for again, so the import goes on and keeps its pages`, { timeout: 30000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_LOG = join(home, 'requests')
+  const provider = open(t)
+  await provider.connect()
+  const close = t.mock.method(provider.engine.closed.promise, 'then')
+  const asked = breakPage(provider.engine, 1, ms)
+  assert.equal((await provider.syncHistory({ patience })).imported_messages, 2)
+  assert.equal(asked.length, 2)
+  assert.ok(asked[1].start - asked[0].end >= Math.max(ms, 1000) - 10, 'sends get as much time as the failed request took')
+  assert.deepEqual(lines(process.env.FAKE_LOG).filter(line => line.startsWith('history-')),
+    ['history-chats ', 'history-messages ', 'history-messages page2', 'history-attachments'])
+  assert.equal(close.mock.callCount(), 0, 'a finished retry leaves no callback on the engine')
+})
+
+test('while a page waits to be asked for again, a send goes out and a stop is quick', { timeout: 30000 }, async t => {
+  box(t)
+  const provider = open(t)
+  await provider.connect()
+  const asked = breakPage(provider.engine, Infinity)
+  const ended = provider.syncHistory({ patience: 420000 }).catch(error => error)
+  await until(() => asked.length === 3)
+  const context = { provider, people: new People(provider.db, provider.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: friend, text: 'now' })).state, 'sent')
+  await until(() => asked.length === 4)
+  const start = performance.now()
+  await provider.end()
+  assert.ok((await ended).waited > 6000, 'the next attempt counts from the first failure, also when the engine closes')
+  assert.ok(performance.now() - start < 5000, 'the next request was 8 seconds away')
+  assert.equal(asked.length, 4)
+  assert.equal(lockHeld('import.lock'), false)
+})
+
+test('time spent on asking again for a page never puts the next attempt off', { timeout: 30000 }, async t => {
+  box(t)
+  const attempts = async (choice, spent) => {
+    saveHistory(choice)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    syncBuiltinESMExports()
+    const minutes = []
+    let now = 0
+    const provider = { online() {}, engine: {}, async syncHistory({ patience }) {
+      minutes.push(Math.round(now / 60000))
+      if (patience) now += spent
+      throw Object.assign(new Problem('history_failed', 'The line is down.'), patience && { waited: spent })
+    } }
+    const following = followHistory(provider)
+    while (now < 250 * 60000) {
+      await new Promise(setImmediate)
+      t.mock.timers.tick(1000)
+      now += 1000
+    }
+    provider.ended = true
+    t.mock.timers.tick(3600000)
+    await following
+    t.mock.timers.reset()
+    syncBuiltinESMExports()
+    return minutes
+  }
+  const today = [0, 1, 3, 7, 15, 31, 63, 123, 183, 243]
+  assert.deepEqual(await attempts('imported', 423000), today)
+  assert.deepEqual(await attempts('wanted', 0), today)
+  assert.deepEqual(await attempts('wanted', 423000), [0, 15, 31, 63, 123, 183, 243])
+})
+
+const confirmed = id => `[2026-12-25 20:50:03.000001 +00:00] DEBUG [src/ids/identity_manager.rs:884] Certifying delivery for message ${id.toLowerCase()} notify false\n`
+function engineLog(home) {
+  const folder = join(home, '.freebubbles/state/logs')
+  mkdirSync(folder, { recursive: true })
+  return join(folder, 'java_rCURRENT.log')
+}
+
+test('the engine log is read once, also when a line comes in pieces and when a new file starts', t => {
+  const home = liveFixture(t)
+  const log = engineLog(home)
+  const id = n => `0A1B2C3D-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const reader = new ConfirmedLog(join(home, '.freebubbles/state'))
+  t.after(() => reader.close())
+  assert.deepEqual([...reader.read()], [], 'there may be no log yet')
+  writeFileSync(log, confirmed(id(1)) + 'x'.repeat(65500) + confirmed(id(2)) + confirmed(id(3)).slice(0, 110))
+  assert.deepEqual([...reader.read()], [id(1), id(2)])
+  appendFileSync(log, confirmed(id(3)).slice(110))
+  assert.deepEqual([...reader.read()], [id(3)])
+  appendFileSync(log, confirmed(id(4)))
+  renameSync(log, log.replace('CURRENT', '00001'))
+  writeFileSync(log, confirmed(id(5)))
+  assert.deepEqual([...reader.read()], [id(4), id(5)])
+  assert.deepEqual([...reader.read()], [])
+})
+
+test('a message that the engine confirmed to Apple but could not read is reported without its content', { timeout: 60000 }, async t => {
+  const home = box(t)
+  const log = engineLog(home)
+  const id = letter => '0A1B2C3D-0000-4000-8000-00000000000' + letter
+  writeFileSync(log, confirmed(id('A')))
+  arrive(id('B'))
+  const warnings = []
+  const warn = ({ message }) => warnings.push(message)
+  process.on('warning', warn)
+  t.after(() => process.off('warning', warn))
+  const provider = open(t)
+  provider.stayOnline({ owner: true })
+  await until(() => has(provider, id('B')))
+  appendFileSync(log, confirmed(id('B')) + confirmed(id('C')) + 'recieved a private text\n' + confirmed(id('D')))
+  await until(() => warnings.length)
+  assert.match(warnings[0], /could not read 2 messages/, 'a stored message and a line from before the start do not count')
+  assert.doesNotMatch(warnings[0], /0A1B2C3D|private/i)
+  appendFileSync(log, 'another line\n')
+  await sleep(17000)
+  assert.equal(warnings.length, 1)
 })
 
 test('text with any character arrives whole, live, from iCloud and in a send, also through a shared receiver', { timeout: 40000 }, async t => {

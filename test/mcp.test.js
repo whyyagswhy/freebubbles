@@ -389,6 +389,31 @@ test('waiting wakes on a new message, skips what the agent sent, and stops when 
   assert.equal((await call('get_status')).connected, true)
 })
 
+test('a pending wait keeps its chat but returns the renamed group', async t => {
+  isolate(t)
+  const provider = openProvider('demo')
+  t.after(() => provider.db.close())
+  const chat = 'group:00000000-0000-4000-8000-000000000001'
+  const name = 'Team planning'
+  const renamed = 'Weekend planning'
+  const group = { id: chat, title: name, members: [friend, neighbor] }
+  const call = (name, input) => invoke(provider, tools.find(tool => tool.name === name), input)
+  const message = (id, chat) => ({ id, chat, sender: friend, time: '2026-01-01T12:02:00Z', text: id, content: {} })
+  append(provider.db, { chats: [group], messages: [message('earlier', chat)] })
+  const { cursor: after } = await call('read_chat', { chat: name })
+
+  const pending = call('wait_for_messages', { chat: name, after, timeout: 5 })
+  append(provider.db, { chats: [{ ...group, title: renamed }, { ...group, id: 'picnic' }],
+    messages: [message('first arrival', chat), message('second arrival', chat), message('other chat', 'picnic')] })
+
+  const result = await pending
+  assert.deepEqual(result.messages.map(m => [m.id, m.chat]), [['first arrival', chat], ['second arrival', chat]])
+  assert.equal(result.cursor, after + 3)
+  assert.deepEqual(await call('wait_for_messages', { chat, after: result.cursor, timeout: 0 }),
+    { mode: 'demo', name: renamed, messages: [], cursor: result.cursor })
+  assert.deepEqual([result.name, ...result.messages.map(m => m.chat_name)], [renamed, renamed, renamed])
+})
+
 test('the server survives a service restart and still reads while the engine is gone', { timeout: 30000 }, async t => {
   const { live } = await box(t)
   await running(t, live)
