@@ -340,15 +340,27 @@ export async function setup(v, { json, track }) {
     keychain = await provider.keychain()
   }
   let imported_contacts = 0
+  let contactStatus = 'skipped'
   const known = provider.db.prepare('SELECT 1 FROM contacts WHERE name <> handle LIMIT 1').get()
   if (v.contacts || (interactive && !v['no-contacts'] && !known)) {
     try {
       imported_contacts = await provider.syncContacts()
+      contactStatus = imported_contacts ? 'imported' : 'empty'
     } catch (error) {
       if (v.contacts || provider.engine.failure) throw error
-      console.log('Contacts did not import. Run freebubbles setup again to retry.')
+      contactStatus = 'failed'
     }
   }
+  const contactMessages = {
+    skipped: 'not attempted.',
+    empty: 'iCloud returned no contact names.',
+    failed: 'could not import contact names.',
+    imported: `${imported_contacts} contact ${imported_contacts === 1 ? 'entry' : 'entries'} imported.`
+  }
+  const contactsMissing = contactStatus !== 'imported' && (!known || contactStatus === 'empty')
+  const contact_import = { status: contactStatus, message: contactMessages[contactStatus] + (contactsMissing
+    ? ' Use an exact chat ID from freebubbles chats to read or reply with your current access. Use freebubbles contacts NAME to check the local list. Check iCloud Contacts for the same Apple Account before refreshing; a refresh replaces local contacts.'
+    : '') }
   let imported = {}
   if (v.history && !(interactive && keychain.history === 'locked')) {
     imported = await provider.syncHistory()
@@ -358,6 +370,6 @@ export async function setup(v, { json, track }) {
   await release(provider)
   const trouble = startService(interactive)
   const left = nextStep({ connected: true, ...keychain })
-  return { ...status, ...keychain, imported_contacts, ...imported, access: readAccess(live), tools: addToAgents(),
+  return { ...status, ...keychain, imported_contacts, contact_import, ...imported, access: readAccess(live), tools: addToAgents(),
     ...(trouble && { problem: trouble }), ...left, ...(interactive && { next: left.tell_owner ? 'One step is left, below. Then tell your agent that setup is done.' : 'Tell your agent that setup is done.' }) }
 }
