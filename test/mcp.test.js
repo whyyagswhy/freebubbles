@@ -220,20 +220,46 @@ test('a repeat reports what happened to the first one, and an unconfirmed send s
   assert.equal(pushes().length, 3)
 })
 
-test('lowering access stops a send that is still waiting for the engine', { timeout: 30000 }, async t => {
-  const { live } = await box(t)
-  await running(t, live)
-  saveAccess('openbubbles', 'send')
-  const { call } = await stdio(t)
-  await call('get_status')
-  live.engine.pending.set(-1, { resolve() {}, reject() {} })
-  const sending = call('send_message', { to: 'Ann Lee', text: 'Late' })
-  await sleep(500)
-  saveAccess('openbubbles', 'read')
-  live.engine.pending.delete(-1)
-  assert.equal((await sending).state, 'needs_approval')
-  assert.equal(pushes().length, 0)
-})
+for (const [name, pushCount, state] of [
+  ['lowering access stops a send that is still waiting for the engine', 0, 'needs_approval'],
+  ['lowering access does not cancel a send already dispatched to the engine', 1, 'sent']
+]) {
+  test(name, { timeout: 30000 }, async t => {
+    const { live } = await box(t)
+    await running(t, live)
+    saveAccess('openbubbles', 'send')
+    const { call } = await stdio(t)
+    await call('get_status')
+
+    const attempted = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const engine = live.engine
+    const callEngine = engine.call.bind(engine)
+    if (pushCount === 0) engine.pending.set(-1, { resolve() {}, reject() {} })
+    t.mock.method(engine, 'call', async (method, params) => {
+      if (method !== 'push') return callEngine(method, params)
+      try {
+        return await callEngine(method, params)
+      } finally {
+        attempted.resolve()
+        await release.promise
+      }
+    })
+    const sending = call('send_message', { to: 'Ann Lee', text: 'Late' })
+    try {
+      await Promise.race([
+        attempted.promise,
+        sending.then(result => assert.fail(`Send returned before the engine attempt: ${JSON.stringify(result)}`))
+      ])
+      assert.equal(pushes().length, pushCount)
+      saveAccess('openbubbles', 'read')
+    } finally {
+      engine.pending.delete(-1)
+      release.resolve()
+    }
+    assert.deepEqual([(await sending).state, pushes().length], [state, pushCount])
+  })
+}
 
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
   const { home } = await box(t)
