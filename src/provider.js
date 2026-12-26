@@ -251,16 +251,30 @@ export class Archive {
   }
 }
 
+const changeSignals = new WeakMap()
+
+function changeSignal(change) {
+  if (!change) return
+  if (!changeSignals.has(change)) {
+    const done = new AbortController()
+    change.then(() => done.abort(null), error => done.abort(error))
+    changeSignals.set(change, done.signal)
+  }
+  return changeSignals.get(change)
+}
+
 export async function changeOrTimeout(change, ms, signal) {
-  const done = new AbortController()
-  const timer = sleep(ms, undefined, { signal: signal ? AbortSignal.any([signal, done.signal]) : done.signal })
+  const notice = changeSignal(change)
+  const wait = signal && notice ? AbortSignal.any([signal, notice]) : signal ?? notice
   try {
-    await Promise.race([timer, ...(change ? [change] : [])])
+    await sleep(ms, undefined, { signal: wait })
   } catch (error) {
     signal?.throwIfAborted()
+    if (notice?.aborted) {
+      if (notice.reason === null) return
+      throw notice.reason
+    }
     throw error
-  } finally {
-    done.abort()
   }
 }
 

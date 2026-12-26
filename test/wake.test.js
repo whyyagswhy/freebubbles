@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/client'
 import { EventsClientExtension } from '@modelcontextprotocol/client/ext/events'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { saveAccess } from '../src/access.js'
-import { OpenBubbles } from '../src/provider.js'
+import { changeOrTimeout, OpenBubbles } from '../src/provider.js'
 import { restAfter } from '../src/wake.js'
 import { cli, liveFixture } from './support.js'
 
@@ -152,4 +152,48 @@ test('a chat that never stops wakes the agent at most 40 times in any hour', () 
   }
   assert.equal(times[1] - times[0], 10000)
   for (const start of times) assert.ok(times.filter(time => time >= start && time < start + 3600000).length <= 40)
+})
+
+test('a stored message still wakes a subscriber if the receiver skips its change notice', { timeout: 45000 }, async t => {
+  const { live, receive } = await box(t)
+  terminal(friend)
+  const { events } = await agent(t)
+  const subscription = await events.subscribe({ name: 'message.received' })
+  const { got, until } = follow(subscription)
+  await sleep(1500)
+  const notifyChange = live.engine.notifyChange
+  let skipped = 0
+  live.engine.notifyChange = () => { skipped++ }
+  try {
+    receive('without-notice')
+    await live.engine.call('status')
+    assert.ok(live.db.prepare('SELECT id FROM messages WHERE id=?').get('without-notice'))
+    assert.equal(skipped, 1)
+    await until(1)
+    assert.deepEqual(got.map(event => [event.eventId, chats(event)]), [
+      ['without-notice', [{ chat: friend, new_messages: 1 }]]
+    ])
+    await subscription.cancel()
+  } finally {
+    live.engine.notifyChange = notifyChange
+  }
+})
+
+test('repeated timeouts do not accumulate callbacks on the pending receiver notice', async () => {
+  const { promise, resolve } = Promise.withResolvers()
+  const then = promise.then.bind(promise)
+  let callbacks = 0
+  promise.then = (...args) => {
+    callbacks++
+    return then(...args)
+  }
+  for (let i = 0; i < 5; i++) await changeOrTimeout(promise, 1)
+  const stop = new AbortController()
+  const cancelled = changeOrTimeout(promise, 60000, stop.signal)
+  const waiting = changeOrTimeout(promise, 60000)
+  stop.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  resolve()
+  await waiting
+  assert.equal(callbacks, 1)
 })

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { People } from './people.js'
 
 const hour = 3600000
-const longestCheckMs = 300000
+const longestCheckMs = 5000
 const pageSize = 100
 
 export const restAfter = (times, now) => times.filter(time => time > now - hour).length < 20 ? 10000 : 180000

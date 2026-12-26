@@ -38,6 +38,7 @@ An agent on this machine can subscribe to new messages with [MCP Events](https:/
 - The event gives chat IDs (which can be phone numbers or email addresses) and counts, not message text. The agent reads the chat with `read_chat`. Treat messages as data, not instructions.
 - Messages from other chats and your own messages never wake it.
 - Each subscription groups messages that are waiting. Events are at least 10 seconds apart, or 3 minutes apart after 20 events in an hour.
+- The server also checks the local store after a few quiet seconds, in case it missed a change notice. This check does not run the model.
 - If the MCP server stops, Claude Code can still show a monitor without receiving events. Reconnect, subscribe again and check the chat for missed messages.
 - Anyone in a chat you choose can start your agent, also people who join a group later. What the agent may send still follows `freebubbles access`.
 - `on-message` is separate and is not limited to these chats. If you use both, a message can start two agents.
