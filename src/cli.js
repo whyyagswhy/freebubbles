@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, fstatSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { help } from './help.js'
@@ -229,13 +229,21 @@ async function main() {
       await answer(item, yes)
       return print(await invoke(provider, tools.find(t => t.command === 'request'), { request_id: item.id }, settings()))
     }
-    process.stdout.on('error', error => {
-      if (error.code !== 'EPIPE') throw error
-      provider.engine?.close()
-      process.exit(0)
-    })
-    if (!json && process.stdout.isTTY) console.error('Waiting for messages. Press Ctrl+C to stop.')
-    input.after ??= provider.latest()
+    let quiet = false
+    if (v.mode === 'live' && json && !rest.length && fields.length === 1 && process.env.FREEBUBBLES_QUIET_RECEIVER === '1') {
+      delete process.env.FREEBUBBLES_QUIET_RECEIVER
+      const stdout = fstatSync(1)
+      quiet = stdout.isCharacterDevice() && stdout.rdev === statSync('/dev/null').rdev
+    }
+    if (!quiet) {
+      process.stdout.on('error', error => {
+        if (error.code !== 'EPIPE') throw error
+        provider.engine?.close()
+        process.exit(0)
+      })
+      if (!json && process.stdout.isTTY) console.error('Waiting for messages. Press Ctrl+C to stop.')
+      input.after ??= provider.latest()
+    }
     if (engine) {
       const { followRemote } = await import('./remote.js')
       followRemote(provider)
@@ -247,7 +255,8 @@ async function main() {
         await provider.end()
         process.exit(0)
       })
-      provider.stayOnline({ owner: true, onOwner: () => { running = receive(stopping.signal) }, onProblem: error => console.error(error.message) })
+      const online = provider.stayOnline({ owner: true, onOwner: () => { running = receive(stopping.signal) }, onProblem: error => console.error(error.message) })
+      if (quiet) return online
     }
     for (;;) {
       const result = await invoke(provider, tool, { ...input, timeout: longestWait }, settings())

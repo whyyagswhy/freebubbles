@@ -58,6 +58,6 @@ Use one method per machine.
 
 The archive's SHA-256 is `578563ca838529b29f3166b342229cdbfcacd227f6ac79181e87afd6355b21d0`. Unpack it, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
 
-npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
+npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
 
 Windows works through Ubuntu on WSL2. It is experimental, and messages stop when WSL shuts down.
