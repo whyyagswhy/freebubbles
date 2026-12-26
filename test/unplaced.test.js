@@ -8,6 +8,7 @@ import { formatOutput } from '../src/output.js'
 import { People } from '../src/people.js'
 import { OpenBubbles } from '../src/provider.js'
 import { act } from '../src/send.js'
+import { invoke, tools } from '../src/tools.js'
 import { indexReplies } from '../src/unplaced.js'
 import { cli, liveFixture } from './support.js'
 
@@ -270,6 +271,71 @@ test('a send stops when a message in iCloud came from someone who is not known t
   icloud([record(1, { members: [ann, cy] })], [...newer, item('newest', guid(1), 5)])
   await update(provider)
   await refused()
+})
+
+test('empty iCloud roster: a newer exact-key outsider stops group sends across restart', { timeout: 40000 }, async t => {
+  let provider = await open(t)
+  const send = (to, text) => invoke(provider, tools.find(tool => tool.name === 'send_message'), { to, text }, { access: 'send' })
+  const sent = async (to, text, members, id, name) => {
+    const before = pushes().length
+    assert.equal((await send(to, text)).state, 'sent')
+    assert.deepEqual(pushes().slice(before).map(p => [p.participants, p.group_id, p.group_name]), [[members, id, name]])
+  }
+  const blocked = async text => {
+    const before = pushes().length
+    const result = await send(group(1), text).then(r => r.state, e => e.code)
+    assert.deepEqual([result, pushes().slice(before).map(p => p.participants)], ['members_unknown', []])
+  }
+  provider.record(live('live', 1, 60))
+  icloud([record(1)], [])
+  await provider.syncHistory()
+  await sent(group(1), 'Before the import', [ann, bo], guid(1), undefined)
+
+  provider.record(live('renamed', 1, 50, { event: 'rename_message', parts: undefined, name: 'Weekend' }))
+  const empty = record(1, { members: [], title: 'Weekend' })
+  const older = item('older outsider', 'chat1', 70, { sender: cy })
+  const known = [older, item('in the group', 'chat1', 30)]
+  icloud([empty, record(1, { group_id: guid(1).toLowerCase() })], known)
+  await update(provider)
+  await sent('Weekend', 'After the rename', [ann, bo], guid(1), 'Weekend')
+
+  const outsider = item('newer outsider', 'chat1', 20, { sender: cy })
+  icloud([], [...known, outsider])
+  await update(provider)
+  assert.equal(provider.locate(outsider.id).chat, group(1))
+  await blocked('Do not send to the old group')
+  provider.engine.close()
+  provider.db.close()
+  provider = await connect(t)
+  await update(provider)
+  await blocked('Still blocked after restart')
+
+  const count = pushes().length
+  assert.equal((await send(ann, 'Direct message')).state, 'sent')
+  assert.deepEqual(pushes().slice(count).map(p => p.participants), [[ann]])
+
+  provider.record(live('new live membership', 1, 10, { sender: cy, members: [ann, cy] }))
+  await sent('Weekend', 'Send to the confirmed members', [ann, cy], guid(1), 'Weekend')
+  icloud([empty], [...known, outsider, item('late older record', 'chat1', 15, { sender: bo })])
+  await update(provider)
+  await sent('Weekend', 'An older message changes nothing', [ann, cy], guid(1), 'Weekend')
+})
+
+test('empty iCloud roster: the chat record can arrive after the exact-key outsider', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60, { time: '2025-05-01T12:01:20.000Z' }))
+  const messages = [item('newer outsider', 'chat1', 20, { sender: cy, time: '2025-05-01T12:01:21.000Z' })]
+  icloud([record(1)], messages)
+  await provider.syncHistory()
+  icloud([record(1, { members: [] })], messages)
+  assert.equal((await update(provider)).imported_messages, 0)
+  await refused(provider)
+  assert.equal(pushes().length, 0)
+
+  provider.record(live('same-minute recovery', 1, 20, { time: '2025-05-01T12:01:22.000Z' }))
+  await update(provider)
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'Membership confirmed' })).state, 'sent')
+  assert.deepEqual(pushes().map(p => p.participants), [[ann, bo]])
 })
 
 test('a chat record that comes after its messages is compared with the live members', { timeout: 40000 }, async t => {

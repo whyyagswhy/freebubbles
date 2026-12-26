@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -19,6 +19,7 @@ const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.
   m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
+const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
 const recentRows = 3000
 const mostCandidates = 5000
 const fromOthers = "m.sender<>'me' AND m.sender IN (SELECT value FROM json_each(?))"
@@ -256,7 +257,8 @@ export class Archive {
     const { content, ...fields } = row
     const active = new Map()
     for (const reaction of this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
-      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL ORDER BY unixepoch(time,'subsec'), seq`).iterate(chat, target)) {
+      FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL
+      ORDER BY unixepoch(time,'subsec'), ${reactionSequence}, seq`).iterate(chat, target)) {
       const part = reaction.part ?? 0
       const key = JSON.stringify([reaction.sender, part])
       active.delete(key)
@@ -352,11 +354,11 @@ class Reviewed extends Archive {
   proposal(id) {
     const row = this.db.prepare('SELECT * FROM proposals WHERE id=?').get(id)
     check(row, 'unknown_request', 'No matching request in this mode.')
-    const state = row.state === 'pending' && row.expires <= Date.now() ? 'expired' : row.state
+    const state = ['pending', 'preparing'].includes(row.state) && row.expires <= Date.now() ? 'expired' : row.state
     return { ...row, state, action: JSON.parse(row.action), result: JSON.parse(row.result) }
   }
 
-  queue(request_id, action) {
+  queue(request_id, action, state = 'pending') {
     check(!['send', 'direct', 'groupsend'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
     const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
     for (const file of action.files ?? []) {
@@ -366,7 +368,7 @@ class Reviewed extends Archive {
     }
     const body = JSON.stringify(action)
     this.db.prepare(`INSERT OR IGNORE INTO proposals(id,action,expires,state)
-      VALUES (?,?,?,'pending')`).run(request_id, body, Date.now() + 300000)
+      VALUES (?,?,?,?)`).run(request_id, body, Date.now() + 300000, state)
     const item = this.proposal(request_id)
     check(JSON.stringify(item.action) === body, 'request_conflict', 'This ID belongs to a different request.')
     return item
@@ -389,13 +391,13 @@ class Reviewed extends Archive {
 
   // The one who asked was told that it failed. An approval now could send it a second time.
   giveUp(id) {
-    this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state='pending'").run(id)
+    this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state IN ('pending','preparing')").run(id)
   }
 
-  claim(item, state, apply) {
+  claim(item, state, apply, expected = 'pending') {
     return transaction(this.db, () => {
       const current = this.proposal(item.id)
-      check(current.state === 'pending' && JSON.stringify(current) === JSON.stringify(item),
+      check(current.state === expected && JSON.stringify(current) === JSON.stringify(item),
         'not_pending', 'Request changed, expired or already reviewed.')
       const result = apply ? apply(current.action) : null
       this.db.prepare('UPDATE proposals SET state=?,result=? WHERE id=?')
@@ -404,9 +406,6 @@ class Reviewed extends Archive {
     })
   }
 }
-
-const reactionLabel = ({ reaction, emoji, remove }) =>
-  reaction && (remove ? '-' : '') + (reaction === 'emoji' ? emoji : reaction)
 
 function checkAction({ reaction, emoji, reply_to, reply_part }) {
   check((reaction === 'emoji') === (emoji !== undefined), 'invalid_input', 'Use emoji with reaction emoji, and only then.')
@@ -806,9 +805,8 @@ const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destinati
 const chatOf = (kind, destination) => destination.id ?? (kind === 'direct' ? destination.members[0] : null)
 const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-// A finished import left its own date limit in the store.
-const importFinished = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()
-  && db.prepare("SELECT 1 FROM import_state WHERE phase='changes'").get()
+const hasImportScope = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()
+  && db.prepare("SELECT 1 FROM import_state WHERE phase IN ('changes', 'pending')").get()
 
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
@@ -816,14 +814,44 @@ export class OpenBubbles extends Reviewed {
   get fileLimit() { return sendLimit }
   get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
   #stopping = new AbortController()
+  #sending = new Map()
   engine = new Engine()
 
-  propose(kind, { request_id, ...params }) {
-    const action = { kind, ...params }
-    return this.queue(request_id, { ...action, ...this.prepare(action) })
+  tapbackRetry(action, { implicit = false, claiming = false } = {}) {
+    const { chat, target, part = 0 } = action
+    const label = reactionLabel(action)
+    const rows = this.db.prepare(`SELECT id, action, state, result FROM proposals
+      WHERE json_extract(action,'$.kind')='tapback' AND json_extract(action,'$.account') IS ?
+      AND json_extract(action,'$.chat')=? AND json_extract(action,'$.target')=?
+      AND coalesce(json_extract(action,'$.part'),0)=?
+      AND (state IN ('sending','unknown') OR (? AND expires>? AND state IN ('pending','accepted')))
+      ORDER BY state IN ('sending','unknown') DESC, rowid DESC`)
+      .all(this.account ?? null, chat, target, part, Number(implicit && !claiming), Date.now())
+    for (const row of rows) {
+      const same = reactionLabel(JSON.parse(row.action)) === label
+      if (row.state === 'sending' || row.state === 'unknown') {
+        check(!claiming && same, 'tapback_unconfirmed',
+          'An earlier tapback on this message may have gone out. Check get_request with its request_id and get_message for the target. Do not send again while uncertain.',
+          { request_id: row.id })
+        return this.proposal(row.id)
+      }
+      if (!same) continue
+      if (row.state === 'pending') return this.proposal(row.id)
+      const latest = this.db.prepare(`SELECT id, reaction FROM messages WHERE chat=? AND reply_to=? AND sender='me'
+        AND reaction IS NOT NULL AND coalesce(json_extract(content,'$.part'),0)=?
+        ORDER BY unixepoch(time,'subsec') DESC, ${reactionSequence} DESC, seq DESC LIMIT 1`)
+        .get(chat, target, part)
+      if (latest?.reaction === label && latest.id === JSON.parse(row.result)?.message) return this.proposal(row.id)
+      break
+    }
   }
 
-  async decide(item, accept, { checkSend } = {}) {
+  propose(kind, { request_id, ...params }, state) {
+    const action = { kind, ...params }
+    return this.queue(request_id, { ...action, ...this.prepare(action) }, state)
+  }
+
+  async decide(item, accept, { checkSend, expected } = {}) {
     if (!accept) return this.claim(item, 'denied')
     const current = this.prepare(item.action)
     const { account, sender, destination } = item.action
@@ -844,26 +872,50 @@ export class OpenBubbles extends Reviewed {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
       action.group = claimed.chat
     }
-    await this.write(() => {
-      action.checkSend?.()
-      return this.claim(item, 'sending', () => claimed)
-    })
-    const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
-      .run(state, JSON.stringify(result), item.id).changes
-    let result
+    const finished = new AbortController()
     try {
-      result = await this.deliver(action)
-    } catch (error) {
-      const state = accessStopped || error.code === 'engine_busy' ? item.state
-        : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
-      if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
+      await this.write(() => {
+        action.checkSend?.()
+        this.claim(item, 'sending', () => {
+          if (action.kind === 'tapback' && action.input) this.tapbackRetry(action, { claiming: true })
+          return claimed
+        }, expected)
+        this.#sending.set(action.uuid, finished.signal)
+      })
+      const settle = (state, result, open = '') => this.db.prepare(`UPDATE proposals SET state=?,result=? WHERE id=? ${open}`)
+        .run(state, JSON.stringify(result), item.id).changes
+      let result
+      try {
+        result = await this.deliver(action)
+      } catch (error) {
+        const state = accessStopped || error.code === 'engine_busy' ? item.state
+          : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
+        if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
+        return this.proposal(item.id)
+      }
+      await retryBusy(this.db, () => transaction(this.db, () => {
+        if (result.sms === 'pending') result.sms = this.relayed(result.message)
+        settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
+      }))
       return this.proposal(item.id)
+    } finally {
+      this.#sending.delete(action.uuid)
+      finished.abort()
     }
-    await retryBusy(this.db, () => transaction(this.db, () => {
-      if (result.sms === 'pending') result.sms = this.relayed(result.message)
-      settle(result.sms === 'failed' ? 'failed' : 'accepted', result)
-    }))
-    return this.proposal(item.id)
+  }
+
+  async sendOutcome(item, signal) {
+    if (item.action.held_by) item = this.proposal(item.action.held_by)
+    if (item.state !== 'sending') return item
+    const message = item.result?.message
+    const finished = this.#sending.get(message)
+    if (!finished) return item
+    const until = AbortSignal.any(signal ? [finished, signal] : [finished])
+    if (!until.aborted) await new Promise(resolve => until.addEventListener('abort', resolve, { once: true }))
+    signal?.throwIfAborted()
+    const current = this.proposal(item.id)
+    if (current.state === 'pending' || (current.state === 'sending' && current.result?.message !== message)) return item
+    return current
   }
 
   async connect(state = sessionPath(), enroll) {
@@ -1022,10 +1074,17 @@ export class OpenBubbles extends Reviewed {
 
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
   takeImported(id) {
-    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived}) RETURNING chat, read, delivered`).get(id)
+    return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived})
+      RETURNING chat, read, delivered, reaction`).get(id)
   }
 
-  replaceImported(id, { read, delivered }) {
+  replaceImported(id, { read, delivered, reaction }) {
+    const sameTapback = reaction && this.db.prepare(`SELECT old.seq FROM messages old JOIN messages m ON m.id=?
+      WHERE old.id=? || ' (imported)' AND old.sender='me' AND m.sender=old.sender
+        AND m.chat=old.chat AND m.reply_to=old.reply_to AND m.reaction=old.reaction
+        AND coalesce(json_extract(m.content,'$.part'),0)=coalesce(json_extract(old.content,'$.part'),0)
+        AND unixepoch(m.time,'subsec')=unixepoch(old.time,'subsec')`).get(id, id)
+    if (sameTapback) this.db.prepare("UPDATE messages SET content=json_set(content,'$.reaction_seq',?) WHERE id=?").run(sameTapback.seq, id)
     this.db.prepare('UPDATE messages SET read=?, delivered=? WHERE id=?').run(read, delivered, id)
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
@@ -1167,8 +1226,9 @@ export class OpenBubbles extends Reviewed {
   }
 
   async syncHistory({ since, attachments = false, changes = false, patience = 1000 } = {}) {
-    if (changes && !importFinished(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
-    const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
+    if (changes && !hasImportScope(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
+    const workerData = { path: this.db.location(), since, changes, account: this.account,
+      attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')
     const worker = new Worker(new URL('./history.js', import.meta.url), { workerData })

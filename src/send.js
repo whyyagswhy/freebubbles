@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { check, Problem, transaction } from './data.js'
-import { requestView } from './view.js'
+import { check, Problem, retryBusy, transaction } from './data.js'
+import { requestView, unconfirmedTapback } from './view.js'
 
 const busyFor = 20000
 
@@ -73,33 +73,43 @@ const drafts = {
 }
 
 // The iPhone answers for an SMS after the engine is free again, usually within seconds.
-export async function sendNow(context, item) {
-  const sent = await deliver(context, item)
+export async function sendNow(context, item, expected = 'pending') {
+  const sent = await deliver(context, item, expected)
   return sent.result?.sms === 'pending' ? context.provider.smsAnswer(sent.id) : sent
 }
 
-async function deliver({ provider, level = () => 'send' }, item) {
+async function deliver({ provider, level = () => 'send' }, item, expected) {
   const deadline = performance.now() + busyFor
   const checkSend = () => check(level() === 'send', 'send_access_changed', 'The owner changed send access.')
   for (;;) {
-    if (level() !== 'send') return provider.proposal(item.id)
+    if (level() !== 'send') break
     try {
       await provider.online?.()
-      if (level() !== 'send') return provider.proposal(item.id)
-      return await provider.decide(item, true, { checkSend })
+      if (level() !== 'send') break
+      return await provider.decide(item, true, { checkSend, expected })
     } catch (error) {
-      if (error.code === 'not_pending' || error.code === 'send_access_changed') return provider.proposal(item.id)
+      if (error.code === 'not_pending') return provider.proposal(item.id)
+      if (error.code === 'send_access_changed') break
       if (error.code !== 'engine_busy' || performance.now() > deadline) throw error
       await sleep(200)
     }
   }
+  if (expected === 'preparing') {
+    try {
+      return await retryBusy(provider.db, () => provider.claim(item, 'pending', null, expected))
+    } catch (error) {
+      if (error.code !== 'not_pending') throw error
+    }
+  }
+  return provider.proposal(item.id)
 }
 
 export async function act(context, command, { request_id, ...args }) {
-  const { provider, people } = context
+  const { provider, people, signal } = context
   const loaded = args.files?.map(path => provider.load(path))
   const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
   const earlier = () => {
+    if (!request_id && command === 'react' && provider.tapbackRetry) return
     const last = request_id ? provider.known(request_id) : provider.recent(input)
     return last && (request_id || command === 'send' || last.state === 'pending') ? last : undefined
   }
@@ -111,25 +121,41 @@ export async function act(context, command, { request_id, ...args }) {
       const [kind, params] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
-        return repeat ?? provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() })
+        if (kind === 'tapback' && !repeat) {
+          repeat = provider.tapbackRetry?.(params, { implicit: !request_id })
+          if (repeat && request_id) {
+            return provider.queue(request_id, { ...repeat.action, input, held_by: repeat.id }, 'failed')
+          }
+        }
+        if (repeat) return repeat
+        const state = provider.mode === 'live' && command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
+        return provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
       })
     }
     id = item.id
-    check(item.action.input === input, 'request_conflict', 'This request_id belongs to a different request. Use a new one.')
-    const repeated = !request_id && item === repeat && item.state !== 'pending'
-    if (item.state === 'pending') {
+    const reused = item === repeat && item.id !== request_id
+    check((command === 'react' && reused) || item.action.input === input,
+      'request_conflict', 'This request_id belongs to a different request. Use a new one.')
+    const repeated = reused && item.state !== 'pending'
+    if (item.state === 'pending' || (!repeat && item.state === 'preparing')) {
       try {
-        item = await sendNow(context, item)
+        item = await sendNow(context, item, item.state)
       } catch (error) {
-        provider.giveUp(id)
+        await retryBusy(provider.db, () => provider.giveUp(id))
         throw error
       }
     }
+    item = await provider.sendOutcome?.(item, signal) ?? item
     const view = requestView(item, people, provider.mode)
+    if (repeated && command === 'react') return { ...view, repeated, next: view.next ?? 'This tapback was already sent. Nothing new was sent.' }
     return { ...view, ...(repeated && { repeated,
       next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }
   } catch (error) {
-    if (id && provider.known(id)) error.details = { ...error.details, request_id: id }
+    const known = id && provider.known(id)
+    if (known) {
+      error.details = { request_id: id, ...error.details }
+      if (command === 'react' && ['sending', 'unknown'].includes(known.state)) error.message = unconfirmedTapback
+    }
     throw error
   }
 }

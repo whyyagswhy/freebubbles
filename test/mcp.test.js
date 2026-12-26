@@ -3,7 +3,9 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
 import { z } from 'zod'
@@ -11,8 +13,10 @@ import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { readAccess, saveAccess } from '../src/access.js'
 import { append } from '../src/data.js'
+import { createKey } from '../src/grants.js'
 import { setOnMessage } from '../src/on-message.js'
 import { openProvider, OpenBubbles } from '../src/provider.js'
+import { remoteApplication } from '../src/server.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, connect, isolate, liveFixture, service } from './support.js'
 
@@ -33,11 +37,36 @@ async function stdio(t, args = [], mode = 'legacy') {
   await client.connect(transport)
   const call = async (name, input = {}, options) =>
     JSON.parse((await client.callTool({ name, arguments: input }, options)).content[0].text)
-  return { client, call }
+  return { client, call, pid: transport.pid }
 }
 
 const pushes = () => readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   .filter(request => request.method === 'push')
+
+function holdPush(t, home) {
+  const gate = process.env.FAKE_PUSH_GATE = join(home, 'allow-push')
+  const release = (outcome = 'send') => writeFileSync(gate, outcome)
+  t.after(() => { if (!existsSync(gate)) release('exit') })
+  return {
+    release,
+    async reached() {
+      const deadline = performance.now() + 15000
+      while (!pushes().length && performance.now() < deadline) await sleep(10)
+      assert.equal(pushes().length, 1)
+    }
+  }
+}
+
+async function remoteMcp(t, live) {
+  const listener = createServer()
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  t.after(() => { listener.close(); listener.closeAllConnections() })
+  const origin = `http://127.0.0.1:${listener.address().port}`
+  listener.on('request', remoteApplication(live, { origin }))
+  const { key } = await createKey(live.db, { access: 'send' })
+  return (mode, request) => connect(t, origin + '/mcp', key, mode, request)
+}
 
 const frame = (id, sender, text, data) => ({ event: 'message', id, sender, members: [sender], service: 'imessage',
   parts: [{ type: 'text', idx: 0, text }], time: new Date().toISOString(), ...data })
@@ -273,6 +302,217 @@ test('two agents sending the same message at once send it once', { timeout: 3000
   }
 })
 
+test('a repeat while the engine is busy shares the automatic send and never asks for approval', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  await live.connect()
+  const tool = tools.find(tool => tool.name === 'send_message')
+  const send = to => invoke(live, tool, { to, text: 'Once' }, { access: 'send' })
+  live.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const first = send(friend)
+  await sleep(0)
+  const waiting = live.waiting().length
+  live.engine.pending.delete(-1)
+  const [sent, repeat] = await Promise.all([first, send(friend)])
+  assert.equal(waiting, 0)
+  assert.equal(pushes().length, 1)
+  assert.equal(sent.state, 'sent')
+  assert.deepEqual([repeat.request_id, repeat.state, repeat.repeated], [sent.request_id, 'unconfirmed', true])
+})
+
+test('same-ID callers join a running send after the first stdio call is cancelled', { timeout: 60000 }, async t => {
+  const { home } = await box(t)
+  const gate = holdPush(t, home)
+  saveAccess('openbubbles', 'send')
+  const { call, client } = await stdio(t, [], { pin: '2026-07-28' })
+  assert.equal((await call('get_status')).connected, true)
+  const request_id = 'join-stdio'
+  const message = { to: 'Ann Lee', text: 'Once under load', request_id }
+  const cancel = new AbortController()
+  const lost = assert.rejects(call('send_message', message, { signal: cancel.signal }))
+  await gate.reached()
+  cancel.abort()
+  await lost
+  const conflict = await call('send_message', { ...message, text: 'Different intent' })
+  assert.equal(conflict.error.code, 'request_conflict')
+
+  const joined = Array.from({ length: 48 }, (_, i) => i % 2
+    ? call('get_request', { request_id })
+    : call('send_message', message))
+  const stopped = new AbortController()
+  const cancelled = call('get_request', { request_id }, { signal: stopped.signal })
+  await client.listTools()
+  stopped.abort()
+  await cancelled.catch(() => {})
+  gate.release()
+  const answers = await Promise.all(joined)
+  const sent = answers.filter(answer => answer.state === 'sent')
+  const { messages } = await call('read_chat', { chat: 'Ann Lee' })
+  const copies = messages.filter(row => row.text === message.text)
+  t.diagnostic(`${sent.length}/${answers.length} sent, ${pushes().length} engine pushes, ${copies.length} stored copies`)
+  assert.equal(pushes().length, 1)
+  assert.equal(copies.length, 1)
+  assert.deepEqual(sent.map(answer => [answer.request_id, answer.message]), Array.from({ length: 48 }, () => [request_id, copies[0].id]))
+})
+
+test('a fresh HTTP MCP client joins after the first HTTP connection drops', { timeout: 60000 }, async t => {
+  const { home, live } = await box(t)
+  const gate = holdPush(t, home)
+  const connectRemote = await remoteMcp(t, live)
+  const mode = { pin: '2026-07-28' }
+  const drop = new AbortController()
+  const cut = (url, options) => fetch(url, { ...options, signal: options.signal ? AbortSignal.any([options.signal, drop.signal]) : drop.signal })
+  const first = await connectRemote(mode, cut)
+  const resumed = await connectRemote(mode)
+  const request_id = 'join-http-cut'
+  const message = { to: 'Ann Lee', text: 'One push despite a dropped socket', request_id }
+  const lost = assert.rejects(first.call('send_message', message))
+  await gate.reached()
+  drop.abort()
+  await lost
+
+  const status = resumed.call('get_request', { request_id })
+  const repeat = resumed.call('send_message', message)
+  await resumed.client.listTools()
+  gate.release()
+  const answers = (await Promise.all([status, repeat])).map(({ result }) => result)
+  const sent = answers.filter(answer => answer.state === 'sent')
+  t.diagnostic(`${sent.length}/${answers.length} sent after reconnect, ${pushes().length} engine pushes`)
+  assert.equal(pushes().length, 1)
+  assert.deepEqual(answers.map(answer => [answer.state, answer.request_id]), [['sent', request_id], ['sent', request_id]])
+  assert.ok(answers[0].message)
+  assert.equal(answers[0].message, answers[1].message)
+})
+
+test('HTTP callers do not wait for or dispatch a preparing reservation', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  const connectRemote = await remoteMcp(t, live)
+  const sender = await connectRemote({ pin: '2026-07-28' })
+  const observer = await connectRemote('legacy')
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const decide = live.decide.bind(live)
+  t.mock.method(live, 'decide', async (...args) => {
+    entered.resolve()
+    await release.promise
+    return decide(...args)
+  })
+  const request_id = 'join-preparing'
+  const intent = { to: 'Ann Lee', text: 'Only its creator may dispatch' }
+  const original = sender.call('send_message', { ...intent, request_id })
+  try {
+    await Promise.race([entered.promise, original.then(() => assert.fail('Original returned before reserving'))])
+    const cheap = Promise.all([
+      observer.call('get_request', { request_id }),
+      observer.call('send_message', { ...intent, request_id }),
+      sender.call('send_message', intent)
+    ])
+    const answers = await Promise.race([
+      cheap, sleep(3000, undefined, { ref: false }).then(() => assert.fail('A preparing reservation blocked an observer'))
+    ])
+    assert.deepEqual(answers.map(({ result }) => [result.state, result.request_id]),
+      Array.from({ length: 3 }, () => ['unconfirmed', request_id]))
+    assert.equal(live.waiting().length, 0)
+    assert.equal(pushes().length, 0)
+  } finally {
+    release.resolve()
+  }
+  assert.equal((await original).result.state, 'sent')
+  assert.equal(pushes().length, 1)
+  t.diagnostic('3/3 returned before dispatch, zero approval candidates, one push after release')
+})
+
+for (const [label, engineOutcome, expected] of [['send', 'send', 'sent'], ['tapback', 'exit', 'unconfirmed']]) {
+  test(`an HTTP waiter can leave the delayed ${label} without interrupting other clients`, { timeout: 30000 }, async t => {
+    const { home, live } = await box(t)
+    const gate = holdPush(t, home)
+    const connectRemote = await remoteMcp(t, live)
+    const mode = { pin: '2026-07-28' }
+    const sender = await connectRemote(mode)
+    const observer = await connectRemote('legacy')
+    const stop = new AbortController()
+    const cut = (url, options) => fetch(url, { ...options, signal: options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal })
+    const leaving = await connectRemote(mode, cut)
+    const request_id = `delayed-${label}`
+    const tool = label === 'send' ? 'send_message' : 'react'
+    const intent = label === 'send' ? { to: 'Ann Lee', text: 'Wait for the outcome' } : { message: 'first', reaction: 'love' }
+    const original = sender.call(tool, { ...intent, request_id })
+    await gate.reached()
+    const observed = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
+    const cancelledAtServer = Promise.withResolvers()
+    let index = 0
+    const outcome = live.sendOutcome.bind(live)
+    t.mock.method(live, 'sendOutcome', async (item, signal) => {
+      const arrival = item.id === request_id && item.state === 'sending' ? index++ : -1
+      observed[arrival]?.resolve()
+      try {
+        return await outcome(item, signal)
+      } catch (error) {
+        if (arrival === 0 && signal.aborted) cancelledAtServer.resolve()
+        throw error
+      }
+    })
+    const abandoned = assert.rejects(leaving.call('get_request', { request_id }))
+    await observed[0].promise
+    const waitingSince = performance.now()
+    let completed = 0
+    const follows = [
+      observer.call('get_request', { request_id }),
+      sender.call(tool, { ...intent, request_id })
+    ].map(call => call.then(answer => { completed++; return answer.result }))
+    await Promise.all(observed.slice(1).map(wait => wait.promise))
+    if (label === 'tapback') {
+      const conflict = await observer.call('react', { ...intent, reaction: 'laugh', request_id: 'tapback-conflict' })
+      assert.equal(conflict.result.error.code, 'tapback_unconfirmed')
+    }
+    stop.abort()
+    await abandoned
+    await Promise.race([
+      cancelledAtServer.promise,
+      sleep(3000, undefined, { ref: false }).then(() => assert.fail('Cancelled waiter did not leave before the engine was released'))
+    ])
+    assert.equal(completed, 0)
+    assert.equal(pushes().length, 1)
+    const releasedAt = performance.now()
+    gate.release(engineOutcome)
+    const answers = await Promise.all(follows)
+    const first = (await original).result
+    assert.deepEqual(answers.map(answer => [answer.state, answer.request_id]), [[expected, request_id], [expected, request_id]])
+    if (label === 'send') {
+      assert.equal(first.state, 'sent')
+      assert.ok(first.message)
+      assert.ok(answers.every(answer => answer.message === first.message))
+    } else {
+      assert.equal(first.error.request_id, request_id)
+      assert.match(answers[0].next, /Do not send it again while uncertain/)
+    }
+    assert.equal(pushes().length, 1)
+    t.diagnostic(`cancelled before release; two survivors ${expected}; one fake-engine push; held ${Math.round(releasedAt - waitingSince)} ms, settled ${Math.round(performance.now() - releasedAt)} ms after release`)
+  })
+}
+
+test('a lost sender process leaves the same ID unconfirmed without dispatching again', { timeout: 60000 }, async t => {
+  const { home, live } = await box(t)
+  const gate = holdPush(t, home)
+  await running(t, live)
+  saveAccess('openbubbles', 'send')
+  const first = await stdio(t)
+  const request_id = 'join-process-exit'
+  const message = { to: 'Ann Lee', text: 'Do not resend after a crash', request_id }
+  const lost = assert.rejects(first.call('send_message', message))
+  await gate.reached()
+  process.kill(first.pid, 'SIGKILL')
+  await lost
+  gate.release('exit')
+
+  const resumed = await stdio(t)
+  const status = await resumed.call('get_request', { request_id }, { timeout: 2000 })
+  const repeat = await resumed.call('send_message', message)
+  assert.deepEqual([status.state, repeat.state, status.request_id, repeat.request_id],
+    ['unconfirmed', 'unconfirmed', request_id, request_id])
+  assert.match(status.next, /Do not send it again while uncertain/)
+  assert.equal(pushes().length, 1)
+})
+
 test('a repeat reports what happened to the first one, and an unconfirmed send stays blocked after 5 minutes', { timeout: 30000 }, async t => {
   const { home, live } = await box(t)
   const { call, client } = await stdio(t)
@@ -343,6 +583,385 @@ for (const [name, pushCount, state] of [
     assert.deepEqual([(await sending).state, pushes().length], [state, pushCount])
   })
 }
+
+async function interruptedSend(t) {
+  const { home, live } = await box(t)
+  await running(t, live)
+  saveAccess('openbubbles', 'send')
+  const { call, pid } = await stdio(t)
+  await call('get_status')
+  const lock = new DatabaseSync(join(home, 'openbubbles/store.sqlite'), { timeout: 5000 })
+  t.after(() => lock.close())
+  live.engine.pending.set(-1, { resolve() {}, reject() {} })
+  const sending = call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'first-try' })
+  for (;;) {
+    lock.exec('BEGIN IMMEDIATE')
+    if (live.known('first-try')?.result === null) break
+    lock.exec('COMMIT')
+    await sleep(20)
+  }
+  await sleep(2000)
+  live.engine.close()
+  return { call, pid, sending, lock }
+}
+
+async function retryThenApprove(call) {
+  assert.equal(pushes().length, 0)
+  assert.equal((await call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'second-try' })).state, 'sent')
+  const approval = spawnSync('python3', ['test/terminal.py', 'approve', 'first-try', 'y', '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
+  assert.equal(pushes().length, 1)
+  assert.match(approval.stdout, /already reviewed/)
+}
+
+test('a send that failed while the store was locked cannot be approved after the agent sent it again', { timeout: 40000 }, async t => {
+  const { call, sending, lock } = await interruptedSend(t)
+  await sleep(6000)
+  lock.exec('COMMIT')
+  const { error } = await sending
+  await retryThenApprove(call)
+  assert.equal(error.code, 'engine_closed')
+})
+
+test('killing the sender under a store lock does not leave a request the owner can approve', { timeout: 40000 }, async t => {
+  const { pid, sending, lock } = await interruptedSend(t)
+  await sleep(500)
+  process.kill(pid, 'SIGKILL')
+  await assert.rejects(sending)
+  lock.exec('COMMIT')
+  const { call } = await stdio(t)
+  const intent = { to: 'Ann Lee', text: 'Once' }
+  for (const input of [{ request_id: 'first-try' }, {}]) {
+    const retry = await call('send_message', { ...intent, ...input })
+    assert.deepEqual([retry.state, retry.request_id], ['unconfirmed', 'first-try'])
+    assert.match(retry.next, /Check this request again before retrying/)
+  }
+  assert.equal(pushes().length, 0)
+  await retryThenApprove(call)
+  assert.equal((await call('send_message', { to: 'Ann Lee', text: 'Once', request_id: 'first-try' })).state, 'unconfirmed')
+  assert.equal(pushes().length, 1)
+})
+
+test('a tapback retry reuses the latest result but does not swallow intentional changes', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  append(live.db, { chats: [], messages: [{ id: 'second', chat: friend, sender: friend,
+    time: '2026-01-01T00:01:00Z', text: 'Another note', content: {} }] })
+  saveAccess('openbubbles', 'send')
+  const { call } = await stdio(t)
+  const react = (input = {}) => call('react', { message: 'first', reaction: 'love', ...input })
+  const first = await react()
+  assert.equal(first.state, 'sent')
+  const reused = await react({ remove: false })
+  assert.deepEqual([reused.state, reused.request_id, reused.repeated], ['sent', first.request_id, true])
+  assert.equal(pushes().length, 1)
+
+  assert.equal((await react({ request_id: first.request_id, message: 'second' })).error.code, 'request_conflict')
+  assert.equal((await react({ message: 'invented-target' })).error.code, 'unknown_message')
+  assert.equal((await react({ chat: 'invented-chat' })).error.code, 'invalid_input')
+  assert.equal(pushes().length, 1)
+
+  const repeat = await react({ request_id: 'intentional-tapback' })
+  assert.deepEqual([repeat.state, repeat.request_id], ['sent', 'intentional-tapback'])
+  const removed = await react({ remove: true })
+  assert.equal(removed.state, 'sent')
+  assert.equal((await react({ remove: true })).request_id, removed.request_id)
+  const afterRemoval = await call('get_message', { message: 'first' })
+  assert.deepEqual([afterRemoval.id, afterRemoval.reactions], ['first', undefined])
+  const changed = await react({ reaction: 'laugh' })
+  assert.equal(changed.state, 'sent')
+  const added = await react()
+  assert.equal(added.state, 'sent')
+  assert.notEqual(added.request_id, first.request_id)
+  assert.deepEqual((await call('get_message', { message: 'first' })).reactions, [{ from: 'me', reaction: 'love' }])
+  assert.deepEqual(pushes().map(({ kind, target, reaction, enable }) => [kind, target, reaction, enable]), [
+    ['react', 'first', 'heart', true], ['react', 'first', 'heart', true], ['react', 'first', 'heart', false],
+    ['react', 'first', 'laugh', true], ['react', 'first', 'heart', true]
+  ])
+})
+
+test('an explicit tapback retry does not replace a later reaction after restart', { timeout: 30000 }, async t => {
+  await box(t)
+  const intent = { message: 'first', reaction: 'love' }
+  const a = 'pending-tapback-a'
+  const b = 'new-tapback-b'
+  const asking = await stdio(t)
+  const pending = await asking.call('react', { ...intent, request_id: a })
+  assert.deepEqual([pending.state, pending.request_id, pushes().length], ['needs_approval', a, 0])
+  await asking.client.close()
+
+  saveAccess('openbubbles', 'send')
+  const sending = await stdio(t)
+  const sent = await sending.call('react', { ...intent, request_id: b })
+  assert.equal(sent.state, 'sent')
+  const original = await sending.call('get_request', { request_id: a })
+  const stored = await sending.call('get_request', { request_id: b })
+  const changed = await sending.call('react', { ...intent, reaction: 'laugh', request_id: 'change-tapback' })
+  assert.equal(changed.state, 'sent')
+  await sending.client.close()
+
+  const { call } = await stdio(t, [], { pin: '2026-07-28' })
+  const replay = await call('react', { ...intent, request_id: b })
+  const reactions = (await call('get_message', { message: 'first' })).reactions
+  const outcomes = pushes().map(({ reaction }) => reaction)
+  t.diagnostic(`original=${original.state}; explicit=${sent.request_id}; stored=${stored.state ?? stored.error?.code}; pushes=${outcomes.join(',')}`)
+  assert.deepEqual(outcomes, ['heart', 'laugh'])
+  assert.deepEqual(reactions, [{ from: 'me', reaction: 'laugh' }])
+  assert.deepEqual([sent.request_id, replay.request_id, replay.message, stored.state, original.state],
+    [b, b, sent.message, 'sent', 'needs_approval'])
+  const conflict = await call('react', { ...intent, reaction: 'laugh', request_id: b })
+  assert.equal(conflict.error.code, 'request_conflict')
+  assert.equal(pushes().length, 2)
+
+  const fresh = await call('react', { ...intent, reaction: 'laugh', request_id: 'fresh-tapback' })
+  assert.deepEqual([fresh.state, fresh.request_id], ['sent', 'fresh-tapback'])
+  assert.deepEqual(pushes().map(({ reaction }) => reaction), ['heart', 'laugh', 'laugh'])
+  assert.equal(readAccess('openbubbles'), 'send')
+  assert.equal((await call('get_request', { request_id: a })).state, 'needs_approval')
+})
+
+test('an explicit send retry keeps its ID beside an older pending send', { timeout: 30000 }, async t => {
+  await box(t)
+  const intent = { to: 'Ann Lee', text: 'Once' }
+  const a = 'pending-text'
+  const b = 'explicit-text'
+  const asking = await stdio(t)
+  assert.equal((await asking.call('send_message', { ...intent, request_id: a })).state, 'needs_approval')
+  await asking.client.close()
+  saveAccess('openbubbles', 'send')
+  const sending = await stdio(t)
+  const sent = await sending.call('send_message', { ...intent, request_id: b })
+  assert.deepEqual([sent.state, sent.request_id], ['sent', b])
+  await sending.client.close()
+
+  const { call } = await stdio(t)
+  const replay = await call('send_message', { ...intent, request_id: b })
+  assert.deepEqual([replay.state, replay.request_id, replay.message], ['sent', b, sent.message])
+  assert.equal((await call('get_request', { request_id: a })).state, 'needs_approval')
+  assert.equal(pushes().length, 1)
+})
+
+test('an uncertain tapback survives an engine and client restart without another push', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  append(live.db, { chats: [], messages: [{ id: 'second', chat: friend, sender: friend,
+    time: '2026-01-01T00:01:00Z', text: 'Another note', content: {} }] })
+  saveAccess('openbubbles', 'send')
+  process.env.FAKE_FAILURE = 'dies_mid_send'
+  const first = await stdio(t)
+  const intent = { message: 'first', reaction: 'love' }
+  const request_id = 'tapback-engine-crash'
+  const { error } = await first.call('react', { ...intent, request_id })
+  assert.equal(error.request_id, request_id)
+  assert.equal(pushes().length, 1)
+  await first.client.close()
+  delete process.env.FAKE_FAILURE
+  live.db.prepare('UPDATE proposals SET expires=? WHERE id=?').run(Date.now() - 1000, request_id)
+
+  const { call } = await stdio(t, [], { pin: '2026-07-28' })
+  const status = await call('get_request', { request_id })
+  assert.equal(status.state, 'unconfirmed')
+  assert.match(status.next, /get_request.*same request_id.*get_message.*Absence.*does not prove.*Do not send/)
+  assert.equal(error.message, status.next)
+  for (const change of [{ request_id }, { remove: false }, { request_id: 'different-id' }]) {
+    const retry = await call('react', { ...intent, ...change })
+    assert.deepEqual([retry.state, retry.request_id], ['unconfirmed', request_id])
+  }
+  for (const change of [{ remove: true }, { reaction: 'laugh' }]) {
+    const { error } = await call('react', { ...intent, ...change })
+    assert.deepEqual([error.code, error.request_id], ['tapback_unconfirmed', request_id])
+  }
+  assert.equal(pushes().length, 1)
+  const unseen = await call('get_message', { message: 'first' })
+  assert.deepEqual([unseen.id, unseen.reactions], ['first', undefined])
+  assert.equal((await call('react', { message: 'second', reaction: 'laugh' })).state, 'sent')
+  assert.deepEqual(pushes().map(push => push.target), ['first', 'second'])
+
+  const [original] = pushes()
+  live.record({ event: 'react', id: original.uuid, sender: 'me', members: [friend], target: 'first',
+    time: '2026-01-01T00:00:00Z', reaction: 'heart', part: 0, enable: true })
+  assert.equal((await call('get_request', { request_id })).state, 'sent')
+  assert.equal((await call('react', { ...intent, remove: true })).state, 'sent')
+  assert.deepEqual(pushes().map(({ target, enable }) => [target, enable]), [
+    ['first', true], ['second', true], ['first', false]
+  ])
+  assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+  const replay = await call('react', { ...intent, request_id: 'different-id' })
+  assert.equal(pushes().length, 3, 'a held explicit ID cannot send after the original settles')
+  assert.deepEqual([replay.state, replay.request_id], ['sent', request_id])
+  assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+  const conflict = await call('react', { ...intent, reaction: 'laugh', request_id: 'different-id' })
+  assert.equal(conflict.error.code, 'request_conflict')
+  assert.equal(pushes().length, 3)
+})
+
+test('a queued tapback approval cannot bypass another uncertain tapback', { timeout: 30000 }, async t => {
+  await box(t)
+  const asking = await stdio(t)
+  const first = await asking.call('react', { message: 'first', reaction: 'love' })
+  const change = await asking.call('react', { message: 'first', reaction: 'laugh' })
+  assert.deepEqual([first.state, change.state, pushes().length], ['needs_approval', 'needs_approval', 0])
+  await asking.client.close()
+
+  saveAccess('openbubbles', 'send')
+  process.env.FAKE_FAILURE = 'dies_mid_send'
+  const failing = await stdio(t)
+  const { error } = await failing.call('react', { message: 'first', reaction: 'love' })
+  assert.equal(error.request_id, first.request_id)
+  assert.equal(pushes().length, 1)
+  await failing.client.close()
+  delete process.env.FAKE_FAILURE
+
+  const approval = spawnSync('python3', ['test/terminal.py', 'approve', change.request_id, 'y', '--mode', 'live'], { encoding: 'utf8', timeout: 10000 })
+  assert.match(approval.stdout, /Do not send again while uncertain/)
+  assert.equal(pushes().length, 1)
+})
+
+async function crashedTapback(t, conversation) {
+  const { home, live } = await box(t)
+  const time = '2026-01-01T00:00:00Z'
+  const members = conversation ? [friend, neighbor] : [friend]
+  const own = 'mailto:me@example.invalid'
+  const intent = { message: conversation ? 'group-target' : 'first', reaction: 'love' }
+  if (conversation) live.record(frame(intent.message, friend, 'Group note',
+    { members, own, time, isGroup: true, conversation }))
+  saveAccess('openbubbles', 'send')
+  const original = 'history-tapback-original'
+  const held = 'history-tapback-held'
+  process.env.FAKE_FAILURE = 'dies_mid_send'
+  const crashed = await stdio(t)
+  assert.equal((await crashed.call('react', { ...intent, request_id: original })).error.request_id, original)
+  assert.equal(pushes().length, 1)
+  const [{ uuid, target, part }] = pushes()
+  await crashed.client.close()
+  delete process.env.FAKE_FAILURE
+  const waiting = await stdio(t)
+  const retry = await waiting.call('react', { ...intent, request_id: held })
+  assert.deepEqual([retry.state, retry.request_id, pushes().length], ['unconfirmed', original, 1])
+  await waiting.client.close()
+  const echo = () => live.record({ event: 'react', id: uuid, sender: 'me', members, conversation,
+    own, target, time, reaction: 'heart', part, enable: true })
+  const importReceipt = (change = {}) => {
+    process.env.FAKE_ICLOUD = join(home, 'cloud-receipt.json')
+    writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+      chats: [{ id: friend, keys: ['cloud-direct'], members: [friend] }],
+      messages: [{ kind: 'reaction', id: uuid, chat: 'cloud-direct', direct: friend,
+        sender: 'me', service: 'imessage', reply_to: target, reaction: 'love', part, time, ...change }]
+    }))
+    return cli('history', 'import').imported_messages
+  }
+  return { home, live, intent, original, held, uuid, echo, importReceipt }
+}
+
+for (const liveFirst of [false, true]) {
+  test(`tapback receipt from ${liveFirst ? 'live before history' : 'history before live'} settles across restart`, { timeout: 30000 }, async t => {
+    const { intent, original, held, uuid, echo, importReceipt } = await crashedTapback(t)
+    if (liveFirst) echo()
+    assert.equal(importReceipt(), liveFirst ? 0 : 1)
+    const observer = await stdio(t, [], { pin: '2026-07-28' })
+    const { call } = observer
+    assert.deepEqual((await call('get_message', { message: 'first' })).reactions, [{ from: 'me', reaction: 'love' }])
+    const status = await call('get_request', { request_id: original })
+    assert.deepEqual([status.state, status.message], ['sent', uuid])
+    const heldStatus = await call('get_request', { request_id: held })
+    assert.deepEqual([heldStatus.state, heldStatus.request_id, heldStatus.message], ['sent', original, uuid])
+    assert.equal((await call('react', { ...intent, remove: true, request_id: 'history-removal' })).state, 'sent')
+    assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+    assert.equal((await call('react', { ...intent, reaction: 'laugh', request_id: 'history-replacement' })).state, 'sent')
+    await observer.client.close()
+    if (!liveFirst) echo()
+    const restarted = await stdio(t)
+    for (const request_id of [original, held]) {
+      const replay = await restarted.call('react', { ...intent, request_id })
+      assert.deepEqual([replay.state, replay.request_id, replay.message], ['sent', original, uuid])
+    }
+    assert.deepEqual((await restarted.call('get_message', { message: 'first' })).reactions, [{ from: 'me', reaction: 'laugh' }])
+    assert.deepEqual(pushes().map(({ reaction, enable }) => [reaction, enable]),
+      [['heart', true], ['heart', false], ['laugh', true]])
+  })
+}
+
+for (const [source, change] of Object.entries({
+  'another UUID': { id: 'another-reaction' },
+  'incoming direction': { sender: friend },
+  'another chat': { chat: 'unknown-chat', direct: neighbor },
+  'another target': { reply_to: 'second' },
+  'another part': { part: 1 },
+  'another reaction': { reaction: 'laugh' },
+  'another account': {}
+})) {
+  test(`tapback receipt with ${source} does not settle`, { timeout: 30000 }, async t => {
+    const { live, intent, original, held, importReceipt } = await crashedTapback(t)
+    if (source === 'another account') live.db.prepare("UPDATE proposals SET action=json_set(action,'$.account','another-account') WHERE id=?").run(original)
+    assert.equal(importReceipt(change), 1)
+    const { call } = await stdio(t)
+    for (const request_id of [original, held]) {
+      const status = await call('get_request', { request_id })
+      assert.deepEqual([status.state, status.request_id], ['unconfirmed', original])
+    }
+    if (source !== 'another account') {
+      const removal = await call('react', { ...intent, remove: true, request_id: 'guarded-removal' })
+      assert.deepEqual([removal.error.code, removal.error.request_id], ['tapback_unconfirmed', original])
+    }
+    assert.equal(pushes().length, 1)
+  })
+}
+
+test('tapback receipt settles when catch-up names its group without fetching it again', { timeout: 30000 }, async t => {
+  const guid = '0A1B2C3D-0000-4000-8000-000000000001'
+  const group = `group:${guid.toLowerCase()}`
+  const { home, intent, original, held, uuid } = await crashedTapback(t, guid)
+  const key = 'later-group-key'
+  const receipt = { kind: 'reaction', id: uuid, chat: key, sender: 'me', service: 'imessage', reply_to: intent.message,
+    reaction: 'love', part: 0, time: '2026-01-01T00:00:00Z' }
+  process.env.FAKE_ICLOUD = join(home, 'cloud-group-receipt.json')
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [], messages: [receipt] }))
+  assert.equal(cli('history', 'import').imported_messages, 1)
+  const before = await stdio(t)
+  assert.deepEqual((await before.call('get_message', { message: intent.message })).reactions, [{ from: 'me', reaction: 'love' }])
+  for (const request_id of [original, held]) {
+    assert.equal((await before.call('get_request', { request_id })).state, 'unconfirmed')
+  }
+  await before.client.close()
+
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: group, keys: [key], members: [friend, neighbor],
+    own: 'mailto:me@example.invalid', group_id: guid, service: 'imessage' }], messages: [] }))
+  const background = new OpenBubbles()
+  try {
+    await background.connect()
+    assert.equal((await background.syncHistory({ changes: true, patience: 0 })).imported_messages, 0)
+  } finally {
+    background.engine.close()
+    background.db.close()
+  }
+  const after = await stdio(t)
+  for (const request_id of [original, held]) {
+    const result = await after.call('get_request', { request_id })
+    assert.deepEqual([result.state, result.request_id, result.message], ['sent', original, uuid])
+  }
+  assert.equal((await after.call('react', { ...intent, remove: true, request_id: 'group-removal' })).state, 'sent')
+  const replay = await after.call('react', { ...intent, request_id: held })
+  assert.deepEqual([replay.state, replay.message], ['sent', uuid])
+  assert.deepEqual(pushes().map(({ enable }) => enable), [true, false])
+  assert.equal((await after.call('get_message', { message: intent.message })).reactions, undefined)
+})
+
+test('tapback receipt delivered live reaches a wait cursor created after import', { timeout: 30000 }, async t => {
+  const { home, live } = await box(t)
+  const id = '10000000-0000-4000-8000-000000000001'
+  const time = '2026-01-01T00:00:01.000Z'
+  process.env.FAKE_ICLOUD = join(home, 'cloud-device-receipt.json')
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: friend, keys: ['cloud-direct'], members: [friend] }],
+    messages: [{ kind: 'reaction', id, chat: 'cloud-direct', direct: friend, sender: 'me', service: 'imessage',
+      reply_to: 'first', reaction: 'love', part: 0, time }]
+  }))
+  assert.equal(cli('history', 'import').imported_messages, 1)
+  const { call } = await stdio(t)
+  const before = await call('wait_for_messages', { chat: friend, timeout: 0 })
+  assert.deepEqual(before.messages, [])
+  live.record({ event: 'react', id, sender: 'me', members: [friend], own: 'mailto:me@example.invalid',
+    target: 'first', time, reaction: 'heart', part: 0, enable: true, ack: 'another-device-ack' })
+  const after = await call('wait_for_messages', { chat: friend, after: before.cursor, timeout: 0 })
+  assert.deepEqual(after.messages.map(m => [m.id, m.reacted]), [[id, 'love']])
+})
 
 test('an engine that starts signed out is replaced once the account is back', { timeout: 30000 }, async t => {
   const { home } = await box(t)

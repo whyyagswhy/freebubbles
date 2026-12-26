@@ -62,7 +62,7 @@ The CLI and the MCP server use the same words.
 | `mark-read CHAT` | `mark_read` | Read receipt |
 | `typing CHAT` | `set_typing` | Typing indicator |
 | `download MESSAGE` | `save_attachment` | Saves a file |
-| `request ID` | `get_request` | State of a send that waits for approval |
+| `request ID` | `get_request` | State of a send, including an interrupted attempt |
 
 `freebubbles --help` lists every option.
 
@@ -70,6 +70,7 @@ The CLI and the MCP server use the same words.
 
 - Setup starts a background service that keeps receiving. It reconnects by itself after a crash or an outage, and `freebubbles status` says what is wrong.
 - `freebubbles on-message -- COMMAND` runs your agent when messages arrive.
+- If an automatic send stops before it reaches the engine, it does not wait for approval. Check `freebubbles request ID` before you retry.
 
 ## Use it from Claude or ChatGPT
 

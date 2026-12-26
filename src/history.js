@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, indexSenders, intact, memberGroup, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { check, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, noteLoose, placeHistory } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -147,7 +147,8 @@ function routeFromCloud(db, missed) {
   // Without a list of members from iCloud, a new message from someone else still shows that the list here is out of date.
   // So does one that only a proof put here, whatever iCloud's list says.
   const stranger = db.prepare(`UPDATE routes SET group_id=NULL WHERE chat=? AND EXISTS (SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat
-    WHERE m.chat=routes.chat AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members))
+    WHERE m.chat=routes.chat AND (${messageTime}) >= strftime('%Y%m%d%H%M', routes.seen)
+      AND m.time > routes.seen AND m.sender<>'me' AND m.sender NOT IN (SELECT value FROM json_each(c.members))
       AND (? OR m.id IN (SELECT id FROM import_loose)))`)
   for (const { chat, changed } of missed) {
     const row = cloud.get(chat)
@@ -166,7 +167,37 @@ function routeFromCloud(db, missed) {
   }
 }
 
-function publish(db, since) {
+const currentTapbacks = `SELECT h.id message, h.chat, h.reply_to target, h.reaction,
+    json_extract(h.data,'$.part') part
+  FROM temp.history h CROSS JOIN messages m ON m.id=h.id
+  WHERE h.kind='reaction' AND h.sender='me' AND h.service='imessage' AND NOT h.loose
+    AND (h.direct IS NULL OR h.direct=h.chat)
+    AND m.chat=h.chat AND m.sender=h.sender AND m.reply_to=h.reply_to AND m.reaction=h.reaction
+    AND json_extract(m.content,'$.part')=json_extract(h.data,'$.part')`
+
+const placedTapbacks = `SELECT m.id message, m.chat, m.reply_to target, m.reaction,
+    json_extract(m.content,'$.part') part
+  FROM temp.settled s CROSS JOIN messages m ON m.id=s.id
+  WHERE m.chat=s.chat AND m.sender='me' AND m.service='imessage' AND m.reaction IS NOT NULL
+    AND json_extract(m.content,'$.history_account')=?`
+
+function settleTapbacks(db, account, source, ...bindings) {
+  if (!account) return
+  const receipts = db.prepare(`SELECT p.id, p.action, r.* FROM (${source}) r
+    CROSS JOIN proposals p ON json_extract(p.result,'$.message')=r.message
+    WHERE p.state IN ('sending','unknown') AND json_extract(p.action,'$.kind')='tapback'`).all(...bindings)
+  const settle = db.prepare("UPDATE proposals SET state='accepted', result=? WHERE id=?")
+  for (const { id, action, message, chat, target, reaction, part } of receipts) {
+    const pending = JSON.parse(action)
+    if (pending.account !== account || pending.chat !== chat || pending.target !== target ||
+        (pending.part ?? 0) !== part || reactionLabel(pending) !== reaction) continue
+    settle.run(JSON.stringify({ message, chat, confirmed: true }), id)
+  }
+}
+
+function publish(db, since, workerAccount) {
+  const account = workerAccount && db.prepare('SELECT account FROM session WHERE id=1').get()?.account === workerAccount
+    ? workerAccount : null
   db.exec(`PRAGMA cache_size=-32768; DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
     CREATE TEMP TABLE places (key TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO places SELECT key, ${currentChat('k.key')} FROM (SELECT DISTINCT chat key FROM import_items) k;
@@ -201,15 +232,17 @@ function publish(db, since) {
   const messages = db.prepare(`INSERT OR IGNORE INTO messages
     (id,chat,sender,time,text,reply_to,files,reaction,service,content)
     SELECT id, chat, sender, time, text, reply_to, ${files}, reaction, service,
-      iif(kind='reaction', json_object('part', json_extract(data,'$.part'), 'imported', json('true')), NULL) FROM temp.history h
-    WHERE kind IN ('message','reaction') ORDER BY time, id`).run().changes
+      CASE WHEN kind='reaction' THEN json_patch(json_object('part', json_extract(data,'$.part'), 'imported', json('true')),
+        iif(loose AND sender='me' AND service='imessage' AND ? IS NOT NULL, json_object('history_account', ?), '{}')) END
+    FROM temp.history h WHERE kind IN ('message','reaction') ORDER BY time, id`).run(account, account).changes
   db.exec(`UPDATE messages AS m SET time=h.time FROM temp.history h
     WHERE h.id=m.id AND m.time LIKE '%:%:__Z' AND unixepoch(m.time)%1000=0 AND abs(unixepoch(h.time)-unixepoch(m.time)) <= 1000`)
   db.exec(`UPDATE messages AS m SET files=${files} FROM temp.history h WHERE h.id=m.id AND m.content IS NULL
     AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   const events = db.prepare(`INSERT OR IGNORE INTO events (id,kind,chat,sender,time,target,data)
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
-  placeHistory(db)
+  placeHistory(db, () => settleTapbacks(db, account, placedTapbacks, account))
+  settleTapbacks(db, account, currentTapbacks)
   db.exec("INSERT OR IGNORE INTO contacts SELECT DISTINCT sender, sender FROM messages WHERE chat GLOB 'history:*' AND sender<>'me'")
   // What came before the chat record is compared with its list of members later.
   db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
@@ -218,7 +251,12 @@ function publish(db, since) {
         JOIN routes r ON r.chat=e.chat AND e.time > r.seen;
     DELETE FROM import_unchecked;
     INSERT OR IGNORE INTO import_unchecked SELECT id FROM newer WHERE chat NOT IN (SELECT id FROM import_chats WHERE members<>'[]')`)
-  const missed = db.prepare('SELECT chat, max(changed) changed FROM temp.newer GROUP BY chat').all()
+  const missed = db.prepare(`SELECT chat, max(changed) changed FROM (
+    SELECT chat, changed FROM temp.newer
+    UNION ALL
+    SELECT i.id, 0 FROM import_chats i JOIN routes r ON r.chat=i.id
+    WHERE i.id GLOB 'group:*' AND i.members='[]' AND r.seen IS NOT NULL AND r.group_id IS NOT NULL
+  ) GROUP BY chat`).all()
   routeFromCloud(db, missed)
   const attachments = db.prepare(`INSERT INTO attachments (message,part,name,mime,uti,size,source,state)
     SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
@@ -230,7 +268,7 @@ function publish(db, since) {
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
   db.exec(`DROP TABLE temp.history; DROP TABLE temp.places; DROP TABLE temp.fresh; DROP TABLE temp.newer;
     UPDATE import_state SET done=0, stalled=0;
-    DELETE FROM import_state WHERE phase='changes'`)
+    DELETE FROM import_state WHERE phase IN ('changes', 'pending')`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
   return {
     imported_chats, imported_messages: messages,
@@ -239,18 +277,22 @@ function publish(db, since) {
 }
 
 // After a full import, the tokens and the date limit stay, so that the next request with `changes` brings only what is new in iCloud.
-async function importHistory(db, { since, attachments, changes }) {
-  await retryBusy(db, () => transaction(db, () => {
+async function importHistory(db, { since, attachments, changes, account }) {
+  const cutoff = await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
     const last = lastImport(db)
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
-    if (last && changes) since = last.since ?? undefined
+    const saved = changes && (last ?? db.prepare("SELECT token since FROM import_state WHERE phase='pending'").get())
+    const cutoff = saved ? saved.since : since
     if (stalled || (last && !changes)) discard(db)
+    if (stalled || !last || !changes) db.prepare("INSERT OR REPLACE INTO import_state (phase, token) VALUES ('pending', ?)").run(cutoff ?? null)
+    return cutoff
   }), { worker: true })
   indexReplies(db)
   indexSenders(db)
   const chat = db.prepare(`INSERT INTO import_chats VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-    title=excluded.title, members=iif(excluded.members='[]', members, excluded.members), group_id=excluded.group_id, own=coalesce(excluded.own, own)
+    title=excluded.title, members=iif(excluded.members='[]' AND excluded.id NOT GLOB 'group:*', members, excluded.members),
+    group_id=excluded.group_id, own=coalesce(excluded.own, own)
     WHERE group_id IS NULL OR excluded.group_id <= group_id`)
   const key = db.prepare('INSERT OR REPLACE INTO import_keys VALUES (?,?)')
   const oldKey = db.prepare('INSERT OR IGNORE INTO import_links VALUES (lower(?),?)')
@@ -272,7 +314,7 @@ async function importHistory(db, { since, attachments, changes }) {
     if (f.md5) checksum.run(f.record, f.md5)
     else noChecksum.run(f.record)
   })
-  const result = await retryBusy(db, () => transaction(db, () => publish(db, since)), { worker: true })
+  const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff, account)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result
 }

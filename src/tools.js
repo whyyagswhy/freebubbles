@@ -246,8 +246,9 @@ export const tools = [
     title: 'Check a request',
     description: `Check a send or action by request_id after needs_approval or an uncertain result.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
-    call({ provider, people, local }, input) {
-      const { to, ...status } = requestView(provider.proposal(input.request_id), people, provider.mode)
+    async call({ provider, people, local, signal }, input) {
+      const item = provider.proposal(input.request_id)
+      const { to, ...status } = requestView(await provider.sendOutcome?.(item, signal) ?? item, people, provider.mode)
       return local ? { ...status, to } : status
     }
   }

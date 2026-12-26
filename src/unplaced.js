@@ -58,7 +58,7 @@ function move(db) {
 
 // First come items that iCloud names a chat for by now. They are loose no longer, so they can prove where others belong.
 // A live copy leaves its chat only for one that iCloud names.
-export function placeHistory(db) {
+export function placeHistory(db, onSettled) {
   if (!db.prepare('SELECT 1 FROM import_loose LIMIT 1').get()) return
   db.exec(`CREATE TEMP TABLE settled (id TEXT PRIMARY KEY, chat TEXT);
     INSERT INTO settled SELECT h.id, h.chat FROM temp.history h JOIN import_loose l ON l.id=h.id WHERE NOT h.loose;
@@ -69,6 +69,7 @@ export function placeHistory(db) {
     CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, s.chat FROM settled s CROSS JOIN messages m ON m.id=s.id WHERE m.chat<>s.chat
       UNION SELECT e.id, e.chat, s.chat FROM settled s CROSS JOIN events e ON e.id=s.id WHERE e.chat<>s.chat`)
   move(db)
+  onSettled()
   db.exec(`DELETE FROM import_loose WHERE id IN (SELECT id FROM settled);
     DROP TABLE settled;
     CREATE TEMP TABLE replies AS SELECT id, chat, reply_to target FROM messages WHERE reply_to IS NOT NULL AND (${loose('id')} OR ${loose('reply_to')})
