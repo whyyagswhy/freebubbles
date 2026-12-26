@@ -825,9 +825,9 @@ export class OpenBubbles extends Reviewed {
       WHERE json_extract(action,'$.kind')='tapback' AND json_extract(action,'$.account') IS ?
       AND json_extract(action,'$.chat')=? AND json_extract(action,'$.target')=?
       AND coalesce(json_extract(action,'$.part'),0)=?
-      AND (state IN ('sending','unknown') OR (? AND expires>? AND (state='pending' OR (? AND state='accepted'))))
+      AND (state IN ('sending','unknown') OR (? AND expires>? AND state IN ('pending','accepted')))
       ORDER BY state IN ('sending','unknown') DESC, rowid DESC`)
-      .all(this.account ?? null, chat, target, part, Number(!claiming), Date.now(), Number(implicit))
+      .all(this.account ?? null, chat, target, part, Number(implicit && !claiming), Date.now())
     for (const row of rows) {
       const same = reactionLabel(JSON.parse(row.action)) === label
       if (row.state === 'sending' || row.state === 'unknown') {
@@ -905,6 +905,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async sendOutcome(item, signal) {
+    if (item.action.held_by) item = this.proposal(item.action.held_by)
     if (item.state !== 'sending') return item
     const message = item.result?.message
     const finished = this.#sending.get(message)

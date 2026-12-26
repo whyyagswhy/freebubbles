@@ -678,6 +678,67 @@ test('a tapback retry reuses the latest result but does not swallow intentional 
   ])
 })
 
+test('an explicit tapback retry does not replace a later reaction after restart', { timeout: 30000 }, async t => {
+  await box(t)
+  const intent = { message: 'first', reaction: 'love' }
+  const a = 'pending-tapback-a'
+  const b = 'new-tapback-b'
+  const asking = await stdio(t)
+  const pending = await asking.call('react', { ...intent, request_id: a })
+  assert.deepEqual([pending.state, pending.request_id, pushes().length], ['needs_approval', a, 0])
+  await asking.client.close()
+
+  saveAccess('openbubbles', 'send')
+  const sending = await stdio(t)
+  const sent = await sending.call('react', { ...intent, request_id: b })
+  assert.equal(sent.state, 'sent')
+  const original = await sending.call('get_request', { request_id: a })
+  const stored = await sending.call('get_request', { request_id: b })
+  const changed = await sending.call('react', { ...intent, reaction: 'laugh', request_id: 'change-tapback' })
+  assert.equal(changed.state, 'sent')
+  await sending.client.close()
+
+  const { call } = await stdio(t, [], { pin: '2026-07-28' })
+  const replay = await call('react', { ...intent, request_id: b })
+  const reactions = (await call('get_message', { message: 'first' })).reactions
+  const outcomes = pushes().map(({ reaction }) => reaction)
+  t.diagnostic(`original=${original.state}; explicit=${sent.request_id}; stored=${stored.state ?? stored.error?.code}; pushes=${outcomes.join(',')}`)
+  assert.deepEqual(outcomes, ['heart', 'laugh'])
+  assert.deepEqual(reactions, [{ from: 'me', reaction: 'laugh' }])
+  assert.deepEqual([sent.request_id, replay.request_id, replay.message, stored.state, original.state],
+    [b, b, sent.message, 'sent', 'needs_approval'])
+  const conflict = await call('react', { ...intent, reaction: 'laugh', request_id: b })
+  assert.equal(conflict.error.code, 'request_conflict')
+  assert.equal(pushes().length, 2)
+
+  const fresh = await call('react', { ...intent, reaction: 'laugh', request_id: 'fresh-tapback' })
+  assert.deepEqual([fresh.state, fresh.request_id], ['sent', 'fresh-tapback'])
+  assert.deepEqual(pushes().map(({ reaction }) => reaction), ['heart', 'laugh', 'laugh'])
+  assert.equal(readAccess('openbubbles'), 'send')
+  assert.equal((await call('get_request', { request_id: a })).state, 'needs_approval')
+})
+
+test('an explicit send retry keeps its ID beside an older pending send', { timeout: 30000 }, async t => {
+  await box(t)
+  const intent = { to: 'Ann Lee', text: 'Once' }
+  const a = 'pending-text'
+  const b = 'explicit-text'
+  const asking = await stdio(t)
+  assert.equal((await asking.call('send_message', { ...intent, request_id: a })).state, 'needs_approval')
+  await asking.client.close()
+  saveAccess('openbubbles', 'send')
+  const sending = await stdio(t)
+  const sent = await sending.call('send_message', { ...intent, request_id: b })
+  assert.deepEqual([sent.state, sent.request_id], ['sent', b])
+  await sending.client.close()
+
+  const { call } = await stdio(t)
+  const replay = await call('send_message', { ...intent, request_id: b })
+  assert.deepEqual([replay.state, replay.request_id, replay.message], ['sent', b, sent.message])
+  assert.equal((await call('get_request', { request_id: a })).state, 'needs_approval')
+  assert.equal(pushes().length, 1)
+})
+
 test('an uncertain tapback survives an engine and client restart without another push', { timeout: 30000 }, async t => {
   const { live } = await box(t)
   append(live.db, { chats: [], messages: [{ id: 'second', chat: friend, sender: friend,
@@ -715,12 +776,20 @@ test('an uncertain tapback survives an engine and client restart without another
 
   const [original] = pushes()
   live.record({ event: 'react', id: original.uuid, sender: 'me', members: [friend], target: 'first',
-    time: '2026-01-01T00:02:00Z', reaction: 'heart', part: 0, enable: true })
+    time: '2026-01-01T00:00:00Z', reaction: 'heart', part: 0, enable: true })
   assert.equal((await call('get_request', { request_id })).state, 'sent')
   assert.equal((await call('react', { ...intent, remove: true })).state, 'sent')
   assert.deepEqual(pushes().map(({ target, enable }) => [target, enable]), [
     ['first', true], ['second', true], ['first', false]
   ])
+  assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+  const replay = await call('react', { ...intent, request_id: 'different-id' })
+  assert.equal(pushes().length, 3, 'a held explicit ID cannot send after the original settles')
+  assert.deepEqual([replay.state, replay.request_id], ['sent', request_id])
+  assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
+  const conflict = await call('react', { ...intent, reaction: 'laugh', request_id: 'different-id' })
+  assert.equal(conflict.error.code, 'request_conflict')
+  assert.equal(pushes().length, 3)
 })
 
 test('a queued tapback approval cannot bypass another uncertain tapback', { timeout: 30000 }, async t => {

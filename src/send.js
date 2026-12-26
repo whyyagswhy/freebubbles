@@ -121,7 +121,12 @@ export async function act(context, command, { request_id, ...args }) {
       const [kind, params] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
-        if (kind === 'tapback') repeat ??= provider.tapbackRetry?.(params, { implicit: !request_id })
+        if (kind === 'tapback' && !repeat) {
+          repeat = provider.tapbackRetry?.(params, { implicit: !request_id })
+          if (repeat && request_id) {
+            return provider.queue(request_id, { ...repeat.action, input, held_by: repeat.id }, 'failed')
+          }
+        }
         if (repeat) return repeat
         const state = provider.mode === 'live' && command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
         return provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
