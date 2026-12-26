@@ -2,10 +2,13 @@ import com.localob.messaging.backend.rust.*
 import com.localob.messaging.app.contacts.CardDavClient
 import com.localob.messaging.app.contacts.parseVCard
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel as RequestQueue
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
@@ -16,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.exitProcess
 
 private lateinit var channel: Channel
@@ -58,6 +62,26 @@ internal class Acknowledger(private val journaled: (String) -> Unit) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
         for (worker in listOf(journal, apple)) worker.awaitTermination(end - System.nanoTime(), TimeUnit.NANOSECONDS)
     }
+}
+
+// A request can take minutes, and Apple waits for the confirmations. So those go ahead, and the requests stay in order.
+// Only a push keeps them behind it: the engine takes any answer from Apple for the answer to the message it sends.
+// A null is a line that is not JSON.
+internal fun requests(input: BufferedReader, pushes: AtomicInteger, ack: (String) -> Unit): ReceiveChannel<JSONObject?> {
+    val waiting = RequestQueue<JSONObject?>(RequestQueue.UNLIMITED)
+    Thread({
+        try {
+            input.forEachLine { line ->
+                val request = try { JSONObject(line) } catch (_: Exception) { null }
+                val method = request?.opt("method")
+                if (method == "push") pushes.incrementAndGet()
+                if (method != "ack" || pushes.get() > 0) waiting.trySend(request)
+                else try { ack(request.getString("event")) } catch (_: Throwable) {}
+            }
+            waiting.close()
+        } catch (e: Throwable) { waiting.close(e) }
+    }, "requests").apply { isDaemon = true }.start()
+    return waiting
 }
 
 // The iPhone may answer before the SMS itself is out. The answer then waits, so that it always comes second.
@@ -418,10 +442,9 @@ private suspend fun serve(state: String) {
         session = Session(restored, getHandles(restored), acknowledger, state)
         pipeline.setReceiver(session)
     }
-    val input = System.`in`.bufferedReader()
-    while (true) {
-        val line = input.readLine() ?: break
-        val request = try { JSONObject(line) } catch (_: Exception) {
+    val pushes = AtomicInteger()
+    for (request in requests(System.`in`.bufferedReader(), pushes, acknowledger::ack)) {
+        if (request == null) {
             emit("error" to "invalid_request")
             continue
         }
@@ -528,13 +551,13 @@ private suspend fun serve(state: String) {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
                     s.smsStatus(id, request)
                 }
-                "push" -> {
+                "push" -> try {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
-                    try {
-                        s.push(id, request)
-                    } catch (_: IllegalArgumentException) {
-                        emit("id" to id, "error" to "invalid_request")
-                    }
+                    s.push(id, request)
+                } catch (_: IllegalArgumentException) {
+                    emit("id" to id, "error" to "invalid_request")
+                } finally {
+                    pushes.decrementAndGet()
                 }
                 "download", "upload", "release-uploads" -> {
                     val s = session ?: run { emit("id" to id, "error" to "not_signed_in"); continue }
