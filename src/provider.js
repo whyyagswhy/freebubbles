@@ -20,6 +20,9 @@ const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const recentRows = 3000
+const mostCandidates = 5000
+const fromOthers = "m.sender<>'me' AND m.sender IN (SELECT value FROM json_each(?))"
+const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters, and the index does not.
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
@@ -33,15 +36,20 @@ function containing(query) {
 
 function caseForms(letter) {
   const upper = letter.toUpperCase()
-  return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase()].map(form => [...form][0]))]
+  return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase(), ...(upper === 'I' ? ['İ'] : [])].map(form => [...form][0]))]
+}
+
+function termHits(letters) {
+  const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
+  return [prefixes.map(() => 'SELECT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION ALL '),
+    ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'.repeat(3)])]
 }
 
 function searchCandidates(query) {
   const letters = [...query]
   if (letters.length < 3) {
-    const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
-    return [prefixes.map(() => 'SELECT DISTINCT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION '),
-      ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'])]
+    const [hits, ...terms] = termHits(letters)
+    return [`SELECT DISTINCT hit FROM (${hits})`, ...terms]
   }
   const grams = new Set(letters.slice(2).map((_, i) => `"${letters.slice(i, i + 3).join('').replaceAll('"', '""')}"`))
   return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...grams].join(' AND ')]
@@ -76,10 +84,20 @@ export class Archive {
     return { chat: row.chat, target: id }
   }
 
-  listChats({ query, unread, limit, offset }) {
+  // Several reads that belong together see one state, while the receiver writes from another process.
+  snapshot(read) {
+    this.db.exec('BEGIN')
+    try {
+      return read()
+    } finally {
+      this.db.exec('COMMIT')
+    }
+  }
+
+  listChats({ query, unread, before, limit, offset }) {
     const countUnread = this.unreadCounter()
     const chosen = this.matchingChats(query, unread && countUnread)
-    const page = (chosen ? this.orderChats(chosen) : this.latestChats(offset + limit) ?? this.orderChats())
+    const page = (chosen || before !== undefined ? this.orderChats(chosen, before) : this.latestChats(offset + limit) ?? this.orderChats())
       .slice(offset, offset + limit)
     const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return { chats: page.map(({ id, seq }) => ({
@@ -110,10 +128,11 @@ export class Archive {
     }
   }
 
-  orderChats(ids) {
+  orderChats(ids, before) {
     return this.db.prepare(`SELECT c.id, m.seq FROM ${ids ? 'json_each(?) j JOIN chats c ON c.id=j.value' : 'chats c'}
       LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE chat=c.id AND reaction IS NULL ${newestFirst} LIMIT 1)
-      ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []))
+      ${before === undefined ? '' : `WHERE (${messageTime}, m.seq) < (SELECT ${messageTime}, seq FROM messages WHERE seq=?)`}
+      ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []), ...(before === undefined ? [] : [before]))
   }
 
   unreadCounter() {
@@ -126,6 +145,11 @@ export class Archive {
       const seen = lastSeen.get(chat)
       return newer.get(chat, seen?.instant ?? '', seen?.seq ?? 0).unread
     }
+  }
+
+  unreadMessages({ id, unread }) {
+    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadRow} ${newestFirst} LIMIT ?`)
+      .iterate(id, unread).map(decode)
   }
 
   listContacts({ query, limit, offset }) {
@@ -162,7 +186,7 @@ export class Archive {
     if (until !== undefined) add(`${messageTime} < ?`, instant(until))
     if (before !== undefined) {
       const row = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(before)
-      if (row) add(`(${messageTime},seq) < (?,?)`, row.instant, before)
+      if (row) add(`${messageTime} <= ? AND (${messageTime},seq) < (?,?)`, row.instant, row.instant, before)
       else add('m.seq<?', before)
     }
     if (after !== undefined) add('m.seq>?', after)
@@ -181,21 +205,41 @@ export class Archive {
       }
       return { found, scanned }
     }
-    const broad = from && [...query].length < 3
-    const window = indexed && !broad && !searchBacklog(this.db) ? recentRows : -1
+    const window = indexed && !searchBacklog(this.db) ? recentRows : -1
     const sentBy = '(? OR m.sender IN (SELECT value FROM json_each(?)))'
     const senders = active => [active ? 0 : 1, JSON.stringify(from ?? [])]
-    const recent = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m
-      ${where ? `${where} AND` : 'WHERE'} ${sentBy} ${order} LIMIT ?`).iterate(...args, ...senders(from && window < 0), window))
+    const newest = count => pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m
+      ${where ? `${where} AND` : 'WHERE'} ${sentBy} ${order} LIMIT ?`).iterate(...args, ...senders(from && count < 0), count))
+    const recent = newest(window)
     let { found } = recent
     if (found.length < limit && recent.scanned === window) {
+      if (from && this.wroteLittle(from)) {
+        return this.rows(pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m INDEXED BY by_sender
+          ${where ? `${where} AND` : 'WHERE'} ${fromOthers} ${order}`).iterate(...args, JSON.stringify(from))).found)
+      }
+      if (from && [...query].length < 3 && (unindexed.test(query) || this.hasManyHits(query))) return this.rows(newest(-1).found)
       const [candidates, ...terms] = searchCandidates(query)
       ;({ found } = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM (${candidates}) s CROSS JOIN messages m ON m.seq=s.hit
           AND ${sentBy}
         ${where} ${order}`).iterate(...terms, ...senders(from), ...args)))
     }
+    return this.rows(found)
+  }
+
+  rows(found) {
     const row = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return found.map(seq => row.get(seq))
+  }
+
+  wroteLittle(from) {
+    if (from.includes('me') || !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_sender'").get()) return false
+    return this.db.prepare(`SELECT count(*) n FROM (SELECT 1 FROM messages m INDEXED BY by_sender WHERE ${fromOthers} LIMIT ?)`)
+      .get(JSON.stringify(from), recentRows + 1).n <= recentRows
+  }
+
+  hasManyHits(query) {
+    const [hits, ...terms] = termHits([...query])
+    return this.db.prepare(`SELECT count(*) n FROM (${hits} LIMIT ?)`).get(...terms, mostCandidates + 1).n > mostCandidates
   }
 
   message({ chat, target }) {
@@ -656,6 +700,22 @@ function receipt(field) {
     WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
 }
 
+const wrongSender = `sender='me' AND service='sms' AND content GLOB '*"from_handle":"[^"]*'`
+
+// These indexes hold only the rows that may still need a repair, so a connect does not read the whole store to find none.
+// They are part of the file: a row that an older version writes wrong gets in too, which a mark for "repaired" would miss.
+// GLOB takes any text. A JSON function in an index would refuse to store a message whose content it cannot read.
+function indexRepairs(db) {
+  try {
+    db.exec(`CREATE INDEX IF NOT EXISTS wrong_times ON messages(seq)
+        WHERE time<'1971' OR read<'1971' OR delivered<'1971' OR edited<'1971' OR unsent<'1971';
+      CREATE INDEX IF NOT EXISTS wrong_event_times ON events(seq) WHERE time<'1971';
+      CREATE INDEX IF NOT EXISTS wrong_senders ON messages(seq) WHERE ${wrongSender}`)
+  } catch (error) {
+    if (!cannotStore(error)) throw error
+  }
+}
+
 // Version 0.6.0 read the engine's milliseconds as nanoseconds, so live events got dates in January 1970.
 // What is left of such a date is exact to 1000 seconds. An import from iCloud brings the exact time.
 function repairTimes(db) {
@@ -668,7 +728,7 @@ function repairTimes(db) {
 
 // Version 0.6.0 stored every SMS that the iPhone passed on as sent by the owner.
 function repairSmsSenders(db, own) {
-  const wrong = db.prepare(`SELECT id, json_extract(content,'$.sms.from_handle') writer FROM messages WHERE sender='me' AND service='sms'
+  const wrong = db.prepare(`SELECT id, json_extract(content,'$.sms.from_handle') writer FROM messages WHERE ${wrongSender}
     AND json_extract(content,'$.sms.from_handle')<>'' AND json_extract(content,'$.verification_failed') IS NULL`).all()
   const put = db.prepare('UPDATE messages SET sender=? WHERE id=?')
   for (const { id, writer } of wrong) put.run(smsAuthor(writer, own), id)
@@ -728,6 +788,10 @@ const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destinati
 const chatOf = (kind, destination) => destination.id ?? (kind === 'direct' ? destination.members[0] : null)
 const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
+// A finished import left its own date limit in the store.
+const importFinished = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()
+  && db.prepare("SELECT 1 FROM import_state WHERE phase='changes'").get()
+
 export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
@@ -780,6 +844,7 @@ export class OpenBubbles extends Reviewed {
       if (enroll) await enroll(engine)
       const status = await engine.call('status')
       if (!status?.connected) throw problem(status?.problem ?? 'not_signed_in')
+      if (engine.child) await this.write(() => indexRepairs(this.db))
       if (engine.child) await this.write(() => transaction(this.db, () => repairTimes(this.db)))
       this.handles = handles.parse(status.handles)
       this.account = await this.write(() => bindAccount(this.db, this.handles))
@@ -1014,7 +1079,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async syncHistory({ since, attachments = false, changes = false } = {}) {
-    if (changes) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
+    if (changes && !importFinished(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, attachments: attachments && directory('openbubbles/attachments') }
     const lock = processLock('import.lock')
     check(lock, 'import_busy', 'Old messages are already being imported. freebubbles status says when that is done.')

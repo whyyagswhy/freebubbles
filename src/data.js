@@ -258,6 +258,15 @@ function prepareSearch(db) {
   })
 }
 
+// Only a search uses this index, and it works without it. So a full disk or a busy store only means that the next import tries again.
+export function indexSenders(db) {
+  try {
+    db.exec("CREATE INDEX IF NOT EXISTS by_sender ON messages(sender) WHERE sender<>'me'")
+  } catch {
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)') } catch {} // Gives back the disk space that the failed build took.
+  }
+}
+
 export const searchBacklog = db => db.prepare('SELECT last FROM search_backlog').get().last
 
 export function indexSearchChunk(db, rows = 2000) {
