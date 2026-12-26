@@ -86,7 +86,8 @@ fun main() {
         pathc = null, md5 = null)
     val described = CloudAttachment(meta).historyAttachment("record")!!
     check(described["record"] == "record" && described["id"] == "file" && described["name"] == "IMG_1.jpeg")
-    check(described["mime"] == "image/jpeg" && described["size"] == 5L)
+    check(described["mime"] == "image/jpeg" && described["size"] == 5L && described["md5"] == null)
+    check(CloudAttachment(meta.copy(md5 = "0A1B2C3D4E5F6071")).historyAttachment("record")!!["md5"] == "0A1B2C3D4E5F6071")
     check(CloudAttachment(meta.copy(guid = "")).historyAttachment("record") == null)
 
     val codes = (1..200).map { newDevicePasscode(SecureRandom()) }
@@ -126,7 +127,9 @@ fun main() {
     val secret = "0A1B-record https://files.example.invalid/key"
     for ((message, reason) in mapOf(
         "No record found? $secret" to "no_record", "No Asset!" to "no_asset", "No bundled asset!" to "no_asset",
-        "PCS key failed: $secret" to "no_key", "Ford chunk has no key! $secret" to "file_format", "HTTP status client error (404 Not Found) for url ($secret)" to "http:status_404",
+        "PCS key failed: $secret" to "no_key", "Ford chunk has no key! $secret" to "file_format",
+        "task 57 panicked with message \"called `Result::unwrap()` on an `Err` value: $secret\"" to "file_format",
+        "HTTP status client error (404 Not Found) for url ($secret)" to "http:status_404",
         "Response error 503 Service Unavailable" to "http:status_503", "HTTP error: $secret" to "http:unreachable",
         "Cloudkit error $secret" to "cloudkit_error", "MMCS GET failed Some($secret)" to "file_refused",
         "Too many requests!" to "too_many_requests", "410 $secret" to "exception:IllegalStateException"

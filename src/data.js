@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { closeSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, createReadStream, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -16,6 +16,15 @@ export class Problem extends Error {
 
 export function check(ok, code, message, details) {
   if (!ok) throw new Problem(code, message, details)
+}
+
+// The size in iCloud can be wrong for a whole file, so only the checksum counts. Many records have none, and it can be shorter than a whole MD5.
+export async function intact(db, record, path) {
+  const listed = db.prepare('SELECT md5 FROM import_checksums WHERE record=?').get(record)
+  if (!listed) return true
+  const hash = createHash('md5')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex').startsWith(listed.md5)
 }
 
 export function dataPath(mode) {
@@ -303,6 +312,7 @@ export function openDatabase(mode) {
       message TEXT, part INTEGER, name TEXT, mime TEXT, uti TEXT, size INTEGER, source TEXT,
       PRIMARY KEY (message, part)
     );
+    CREATE TABLE IF NOT EXISTS import_checksums (record TEXT PRIMARY KEY, md5 TEXT);
     CREATE TABLE IF NOT EXISTS import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER);
     CREATE TABLE IF NOT EXISTS import_links (key TEXT, chat TEXT, PRIMARY KEY (key, chat));
     CREATE TABLE IF NOT EXISTS routes (chat TEXT PRIMARY KEY, group_id TEXT, own TEXT, seen TEXT);

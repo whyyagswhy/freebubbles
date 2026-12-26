@@ -180,7 +180,7 @@ for await (const line of requestLines()) {
       if (process.env.FAKE_HELPER) endWithHelper()
       process.exit(134)
     }
-    if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: 'no_record' })
+    if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: process.env.FAKE_REASON ?? 'no_record' })
     else {
       writeFileSync(path, 'bytes', { mode: 0o644 })
       emit({ id, result: { downloaded: 1 } })

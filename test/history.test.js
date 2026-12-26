@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Engine } from '../src/engine.js'
@@ -108,6 +108,54 @@ test('download saves an attachment that came from the iCloud import', t => {
   assert.equal(statSync(join(home, 'photo.jpeg')).mode & 0o777, 0o600)
   process.env.FAKE_MISSING = 'record-2'
   assert.equal(save('1', 'clip.mov').error.code, 'download_failed')
+})
+
+test('a file from iCloud is refused when its checksum is wrong, not when only its size is', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+  const md5 = '4b3a6218bb3e3a7303e8a171a60fcf92'
+  const sums = { whole: md5, half: md5.slice(0, 16).toUpperCase(), none: undefined, odd: 'not a checksum', wrong: '0'.repeat(16) }
+  const names = Object.keys(sums)
+  const store = files => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+    chats: [{ id: 'mailto:friend@example.invalid', keys: ['direct'], members: ['mailto:friend@example.invalid'] }],
+    messages: names.map((id, i) => ({ id, chat: 'direct', sender: 'mailto:friend@example.invalid', time: `2025-02-01T00:00:0${i}Z`, files: [id] })),
+    files }))
+  store(names.map(id => ({ id, record: id, name: `${id}.bin`, size: 999, md5: sums[id] })))
+  const imported = cli('history', 'import', '--attachments')
+  assert.deepEqual([imported.downloaded_attachments, imported.failed_attachments], [4, 1])
+  const folder = join(process.env.FREEBUBBLES_HOME, 'openbubbles/attachments')
+  assert.equal(readdirSync(folder).length, 4)
+  const save = id => cli('download', id, '--out', join(home, `${id}.bin`))
+  for (const id of names.slice(0, 4)) assert.equal(save(id).size, 5, id)
+  const { error } = save('wrong')
+  assert.deepEqual([error.code, error.reason], ['download_failed', 'wrong_checksum'])
+  assert.match(error.message, /not saved/)
+  assert.equal(existsSync(join(home, 'wrong.bin')), false)
+
+  store(names.map(id => ({ id, record: id, name: `${id}.bin`, size: 999 })))
+  cli('history', 'import')
+  assert.equal(save('wrong').size, 5)
+})
+
+test('a failed download from iCloud says what to do for each reason', t => {
+  const home = fixture(t)
+  cli('setup')
+  process.env.FAKE_FULL = '1'
+  cli('history', 'import')
+  process.env.FAKE_MISSING = 'record-2'
+  for (const [reason, said] of [
+    ['no_asset', /gave no copy to download.*probably not help.*iPhone, iPad or Mac/], ['no_record', /no longer in Messages in iCloud/],
+    ['no_key', /no key for this file/], ['file_format', /cannot open this file from iCloud yet/], ['too_many_requests', /limits downloads/],
+    ['http:status_503', /did not deliver/], ['http:unreachable', /did not deliver/], ['cloudkit_error', /did not deliver/], ['file_refused', /did not deliver/],
+    ['exception:InternalException', /no known reason.*report the reason code/], ['constructor', /no known reason/]
+  ]) {
+    process.env.FAKE_REASON = reason
+    const { error } = cli('download', 'photo', '--part', '1', '--out', join(home, 'clip.mov'))
+    assert.deepEqual([error.code, error.reason], ['download_failed', reason])
+    assert.match(error.message, said)
+    assert.doesNotMatch(error.message, /expired/)
+  }
 })
 
 test('an interrupted import resumes from its token and restarts after a stalled resume', t => {

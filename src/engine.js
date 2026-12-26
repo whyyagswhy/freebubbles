@@ -45,10 +45,26 @@ const errors = {
 export const safeReason = reason =>
   typeof reason === 'string' && /^[a-z][a-z_]{0,40}(:[A-Za-z][\w.]{0,60})?$/.test(reason) ? reason : undefined
 
+const elsewhere = 'Look for it on an iPhone, iPad or Mac that has this chat.'
+const undelivered = 'iCloud did not deliver the file. Try again later.'
+const downloadErrors = {
+  no_asset: `iCloud lists this file but gave no copy to download. Trying again will probably not help. ${elsewhere}`,
+  no_record: 'This file is no longer in Messages in iCloud. Trying again will not help.',
+  no_key: 'This machine has no key for this file. Trying again will not help.',
+  file_format: `freebubbles cannot open this file from iCloud yet. Trying again will not help. ${elsewhere}`,
+  wrong_checksum: 'The file that came from iCloud is damaged or incomplete, so it was not saved. Try again later.',
+  too_many_requests: 'iCloud limits downloads at the moment. Try again later.',
+  http: undelivered, cloudkit_error: undelivered, file_refused: undelivered,
+  other: 'The engine could not download this file and gave no known reason. Try once more. If it fails again, report the reason code.'
+}
+
 export function problem(code, reason) {
   const key = Object.hasOwn(errors, code) ? code : 'engine_error'
-  const error = new Problem(key, errors[key])
-  if (safeReason(reason)) error.reason = reason
+  const known = safeReason(reason)
+  const kind = known?.split(':')[0]
+  const text = known && key === 'download_failed' ? downloadErrors[Object.hasOwn(downloadErrors, kind) ? kind : 'other'] : errors[key]
+  const error = new Problem(key, text)
+  if (known) error.reason = known
   return error
 }
 
