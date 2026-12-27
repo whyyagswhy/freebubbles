@@ -314,9 +314,10 @@ export class Engine {
 
   get problemSince() { return this.outageStart ?? (this.link?.missing && new Date(this.link.missing).toISOString()) }
 
+  // An outage that another process saw first keeps the start that this one recorded.
   look() {
-    this.link.look()
-    this.outageStart = this.problem && (this.problemSince ?? new Date().toISOString())
+    this.link?.look()
+    this.outageStart = this.problem && (this.outageStart ?? this.recordedStart?.() ?? this.problemSince ?? new Date().toISOString())
   }
 
   async start(state, receive, { allowEmpty = false, owner = false, standby = () => false, receiveBatch } = {}) {
@@ -342,15 +343,16 @@ export class Engine {
     return Boolean(peer)
   }
 
-  // What the process that runs the engine says about it. Starts none.
+  // What the process that runs the engine says about it, or null if that one is too busy to answer. Starts none.
   static async ask() {
     const engine = new Engine()
     engine.socket = receiverSocket()
     try {
       if (!await engine.join(() => {})) return
-      return await Promise.race([engine.call('status'), sleep(2000, undefined, { ref: false })])
+      return await Promise.race([engine.call('status'), sleep(500, null, { ref: false })])
     } catch {} finally {
       engine.close()
+      engine.output?.destroy()
     }
   }
 

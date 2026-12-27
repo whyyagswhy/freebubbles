@@ -36,17 +36,24 @@ function formatChat({ chat, name, unread, last, messages, left_out, older }) {
     ...rows.map(row => `    ${clean(row.time ?? '')}  ${clean(row.from)}: ${formatContent(row)}`)].join('\n')
 }
 
+const formatProblem = ({ problem, problem_since }) => problem ? [`Problem: ${clean(problem)}${problem_since ? ` Since ${clean(problem_since)}.` : ''}`] : []
+
+const formatCatchUp = ({ catch_up, last_catch_up, catch_up_failing_since, catch_up_next }) => catch_up ? [
+  `Catch-up: ${clean(catch_up)}${catch_up_failing_since ? ` since ${clean(catch_up_failing_since)}` : ''}${last_catch_up ? `, last one that worked: ${clean(last_catch_up)}` : ''}`,
+  ...(catch_up_next ? [clean(catch_up_next)] : [])] : []
+
 function formatStatus(command, result) {
   const lines = [
-    `${result.mode}${result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
+    `${result.mode}${result.problem ? ' (not working)' : result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
     `Chats: ${result.chats}  Contacts: ${result.contacts}  Messages: ${result.messages}  Cursor: ${result.cursor}`
   ]
+  lines.push(...formatProblem(result))
   if (command === 'status' && result.mode === 'live') lines.push(`Last live message: ${clean(result.last_received ?? 'none yet')}`)
   if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
   if (result.missed) lines.push(`Missed: ${result.missed}. ${clean(result.missed_next)}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
-  lines.push(...formatHistory(result), ...formatSms(result))
+  lines.push(...formatHistory(result), ...formatCatchUp(result), ...formatSms(result))
   if (command === 'doctor') {
     lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
       `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
@@ -120,13 +127,15 @@ export function formatOutput(command, result) {
     const { code, message, reason, candidates = [], request_id } = result.error
     return [`${clean(code)}: ${clean(message)}${reason ? ` (reason: ${clean(reason)})` : ''}`,
       ...candidates.map(c => `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`),
+      ...(result.problem_since ? [`Since ${clean(result.problem_since)}.`] : []), ...formatCatchUp(result),
       ...(request_id ? [`request_id: ${clean(request_id)}`] : []), ...formatLeft(result)].join('\n')
   }
   switch (command) {
     case 'setup':
       return formatSetup(result).join('\n')
     case 'chats':
-      return [...result.chats.map(formatChat), ...(result.next_offset ? [`More: --offset ${result.next_offset}`] : result.older ? [`More: --before ${result.older}`] : [])].join('\n') || 'No chats.'
+      return [...(result.chats.length ? result.chats.map(formatChat) : ['No chats.']), ...(result.next_offset ? [`More: --offset ${result.next_offset}`] : result.older ? [`More: --before ${result.older}`] : []),
+        ...formatProblem(result), ...formatCatchUp(result)].join('\n')
     case 'doctor':
     case 'status':
       return formatStatus(command, result)
@@ -141,11 +150,12 @@ export function formatOutput(command, result) {
     case 'read':
     case 'search':
     case 'wait': {
-      if (!result.messages.length) return `${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`
+      if (!result.messages.length) return [`${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`, ...formatProblem(result)].join('\n')
       const lines = result.messages.map(formatMessage)
       if (command === 'read') lines.unshift(label(result.name, result.chat))
       if (result.older) lines.push(`Older: --before ${result.older}`)
       if (result.cursor !== undefined) lines.push(`Cursor: ${result.cursor}`)
+      lines.push(...formatProblem(result))
       return lines.join('\n')
     }
     case 'send':

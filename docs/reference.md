@@ -32,7 +32,7 @@ freebubbles wait --timeout 45
 
 ## Connection
 
-`status`, `wait` and `chats --unread` tell a quiet time from an outage:
+`status`, an empty `wait` and `chats --unread` tell a quiet time from an outage:
 
 - `problem` says what keeps new messages from arriving: no connection to Apple, an ended sign-in, a full disk, or nothing that receives. Without it, freebubbles knows of nothing wrong, so an empty result most likely means that nobody wrote.
 - `problem_since` is when that began. It stays the same through retries, restarts and a changed reason until messages can arrive again, so an agent can tell its owner once. It is left out if nobody recorded the start.

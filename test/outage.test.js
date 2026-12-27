@@ -178,14 +178,31 @@ test('an ended sign-in is not called connected in the terminal, and an empty wai
   assert.match(formatOutput('wait', first), /^No messages\.\nProblem: /)
 })
 
-test('the unread messages say so when nothing receives', { timeout: 20000 }, async t => {
+test('a process with an engine of its own gives the start that the receiver recorded', { timeout: 20000 }, async t => {
+  box(t)
+  const [provider, other] = [open(t), open(t)]
+  await provider.connect()
+  await other.report({ code: 'offline', message: 'No connection.' })
+  const { since } = other.outage()
+  await sleep(5)
+  writeFileSync(process.env.FAKE_PROBLEM, 'offline')
+  await provider.engine.call('status')
+  assert.equal((await provider.health()).problem_since, since)
+})
+
+test('the unread messages say so when nothing receives, but not when the receiver is only busy', { timeout: 20000 }, async t => {
   box(t)
   const { problem, chats } = await unread()
   assert.match(problem, /Nothing receives messages/)
   assert.equal(chats.length, 1)
   assert.match(formatOutput('chats', { chats: [], problem }), /^No chats\.\nProblem: Nothing receives/)
-  receiver(t)
+  const service = receiver(t)
   await until(async () => !(await unread()).problem)
+  service.kill('SIGSTOP')
+  const start = performance.now()
+  assert.equal((await unread()).problem, undefined)
+  assert.ok(performance.now() - start < 8000, 'a busy receiver does not hold up an answer')
+  service.kill('SIGCONT')
   assert.equal('problem' in await run('--mode', 'demo', 'chats', '--unread'), false)
 })
 

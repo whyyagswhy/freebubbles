@@ -1058,10 +1058,14 @@ export class OpenBubbles extends Reviewed {
       this.account = await this.write(() => bindAccount(this.db, this.handles))
       if (engine.child) await this.write(() => transaction(this.db, () => repairSmsSenders(this.db, this.handles)))
       if (engine.child) {
-        engine.outageStart = this.outage()?.since
+        engine.recordedStart = () => this.outage()?.since
+        engine.outageStart = engine.recordedStart()
         engine.look()
       }
-      if (this.stays) await engine.share(this.handles)
+      if (this.stays) {
+        await this.observe(engine)
+        await engine.share(this.handles)
+      }
     } catch (error) {
       ready.resolve(false)
       throw error
@@ -1118,14 +1122,21 @@ export class OpenBubbles extends Reviewed {
   }
 
   // One outage keeps its start through every retry and restart, also when its reason changes. So whoever tells the owner can do it once.
+  // Of several processes, the first to see it records it. Only the receiver, if one runs, changes or ends it.
   async report(error, engine = this.engine) {
-    const known = this.outage()
-    const since = error && (engine.problemSince ?? known?.since ?? new Date().toISOString())
-    engine.outageStart = since
-    if (known?.code === error?.code && known?.since === since) return
-    if (!this.lock && lockHeld(receiverLock)) return
-    const row = error ? JSON.stringify({ code: error.code, message: error.message, since }) : null
-    await retryBusy(this.db, () => this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(row)).catch(() => {})
+    const now = error && (engine.problemSince ?? new Date().toISOString())
+    const start = known => error && (known?.since ?? now)
+    const same = known => known?.code === error?.code && known?.since === start(known)
+    let known = this.outage()
+    if (!same(known)) {
+      await retryBusy(this.db, () => transaction(this.db, () => {
+        known = this.outage()
+        if (same(known) || (!this.lock && receiverRunning() && (known || !error))) return
+        const row = error ? JSON.stringify({ code: error.code, message: error.message, since: start(known) }) : null
+        this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(row)
+      })).catch(() => {})
+    }
+    engine.outageStart = start(known)
   }
 
   // Reconnects until the process ends. Of several processes, the one with the lock runs the engine and the others use it.
@@ -1209,7 +1220,7 @@ export class OpenBubbles extends Reviewed {
       } catch (error) {
         if (!cannotStore(error)) throw error
         engine.blocked = true
-        engine.outageStart ??= new Date().toISOString()
+        engine.look()
         await sleep(2000, undefined, { ref: false })
       }
     }
@@ -1302,7 +1313,7 @@ export class OpenBubbles extends Reviewed {
     if (answer) return answer.problem ? { problem: problem(answer.problem).message, problem_since: answer.problem_since } : {}
     const known = this.outage()
     if (known) return { problem: known.message, problem_since: known.since }
-    return !local || this.stays || lockHeld(receiverLock) ? {} : { problem: problem('not_running').message }
+    return !local || answer === null || this.stays || receiverRunning() ? {} : { problem: problem('not_running').message }
   }
 
   status() {
