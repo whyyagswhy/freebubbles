@@ -302,6 +302,115 @@ test('two agents sending the same message at once send it once', { timeout: 3000
   }
 })
 
+test('a contact remap reports the earlier request only inside the existing send window', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  await running(t, live)
+  const connectRemote = await remoteMcp(t, live)
+  const { call } = await connectRemote('legacy')
+  const intent = { to: 'Ann Lee', text: 'Once' }
+  const { result: first } = await call('send_message', intent)
+  assert.deepEqual([first.state, first.chat], ['sent', friend])
+  live.db.prepare('UPDATE contacts SET name=? WHERE handle=?').run('Ann Green', friend)
+  live.db.prepare('INSERT INTO contacts VALUES (?,?)').run(neighbor, 'Ann Lee')
+  const retry = await call('send_message', intent)
+  assert.deepEqual([retry.result.error?.code, retry.result.error?.request_id, pushes().map(r => r.participants)],
+    ['destination_changed', first.request_id, [[friend]]])
+  const status = await call('get_request', { request_id: first.request_id })
+  assert.deepEqual([status.result.state, status.result.chat, status.result.message], ['sent', friend, first.message])
+  const exact = await call('send_message', { ...intent, request_id: first.request_id })
+  assert.deepEqual([exact.result.chat, exact.result.message, pushes().length], [friend, first.message, 1])
+  const fresh = await call('send_message', { ...intent, request_id: 'deliberate-copy' })
+  assert.deepEqual([fresh.result.state, fresh.result.chat], ['sent', neighbor])
+  live.db.exec('UPDATE proposals SET expires=0')
+  const later = await call('send_message', intent)
+  assert.deepEqual([later.result.state, later.result.chat, pushes().map(r => r.participants)],
+    ['sent', neighbor, [[friend], [neighbor], [neighbor]]])
+})
+
+test('a colliding contact retry cannot dispatch the old approval when access is raised', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  const { call } = await stdio(t)
+  const intent = { to: 'Ann Lee', text: 'Once' }
+  const first = await call('send_message', intent)
+  assert.equal(first.state, 'needs_approval')
+  live.db.prepare('UPDATE contacts SET name=? WHERE handle=?').run('Ann Green', friend)
+  live.db.prepare('INSERT INTO contacts VALUES (?,?)').run(neighbor, 'Ann Lee')
+  saveAccess('openbubbles', 'send')
+  const { error } = await call('send_message', intent)
+  assert.deepEqual([error?.code, error?.request_id, pushes().length], ['destination_changed', first.request_id, 0])
+  assert.deepEqual(live.waiting().map(item => item.id), [first.request_id])
+  const chosen = await call('send_message', { ...intent, to: neighbor })
+  assert.deepEqual([chosen.state, chosen.chat, pushes().map(r => r.participants)], ['sent', neighbor, [[neighbor]]])
+})
+
+test('a contact remap does not dispatch an uncertain request after five minutes', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  saveAccess('openbubbles', 'send')
+  process.env.FAKE_FAILURE = 'send_failed'
+  const { call } = await stdio(t)
+  const intent = { to: 'Ann Lee', text: 'Could have gone out' }
+  const { error: first } = await call('send_message', intent)
+  assert.equal(first.code, 'send_failed')
+  live.db.prepare('UPDATE proposals SET expires=?').run(Date.now() - 1000)
+  live.db.prepare('UPDATE contacts SET name=? WHERE handle=?').run('Ann Green', friend)
+  live.db.prepare('INSERT INTO contacts VALUES (?,?)').run(neighbor, 'Ann Lee')
+  const { error } = await call('send_message', intent)
+  assert.deepEqual([error?.code, error?.request_id, pushes().length], ['destination_changed', first.request_id, 1])
+  assert.match(error.message, /Do not resend while .*uncertain/)
+  const status = await call('get_request', { request_id: first.request_id })
+  assert.deepEqual([status.state, status.request_id], ['unconfirmed', first.request_id])
+  assert.equal((await call('send_message', { ...intent, request_id: first.request_id })).state, 'unconfirmed')
+  assert.deepEqual(pushes().map(r => r.participants), [[friend]])
+})
+
+for (const [step, method] of [['lookup', 'recent'], ['engine readiness', 'online'], ['attachment upload', 'upload']]) {
+  test(`a contact sync during retry ${step} cannot send an earlier pending request`, { timeout: 30000 }, async t => {
+    const { home, live } = await box(t)
+    await live.connect()
+    const tool = tools.find(tool => tool.name === 'send_message')
+    const intent = { to: 'Ann Lee', text: 'Once' }
+    if (method === 'upload') {
+      const file = join(home, 'note.txt')
+      writeFileSync(file, 'Note')
+      intent.files = [file]
+    }
+    const first = await invoke(live, tool, intent, { access: 'ask', local: true })
+    assert.equal(first.state, 'needs_approval')
+    const rename = (handle, name) => live.db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)').run(handle, name)
+    const original = live[method]
+    live[method] = (...args) => {
+      const result = original.apply(live, args)
+      delete live[method]
+      rename(friend, 'Ann Green')
+      rename(neighbor, 'Ann Lee')
+      return result
+    }
+    await assert.rejects(invoke(live, tool, intent, { access: 'send', local: true }),
+      { code: 'destination_changed', details: { request_id: first.request_id } })
+    assert.deepEqual([live.proposal(first.request_id).state, pushes().length], ['pending', 0])
+    rename(friend, 'Ann Lee')
+    rename(neighbor, 'Jo Lee')
+    const sent = await invoke(live, tool, intent, { access: 'send', local: true })
+    assert.deepEqual([sent.state, sent.request_id, pushes().map(r => r.participants)],
+      ['sent', first.request_id, [[friend]]])
+  })
+}
+
+test('the CLI checks a remapped implicit retry but an explicit ID keeps its recipient', { timeout: 30000 }, async t => {
+  const { live } = await box(t)
+  const first = cli('send', 'Ann Lee', 'Once')
+  assert.equal(first.state, 'needs_approval')
+  live.db.prepare('UPDATE contacts SET name=? WHERE handle=?').run('Ann Green', friend)
+  live.db.prepare('INSERT INTO contacts VALUES (?,?)').run(neighbor, 'Ann Lee')
+  saveAccess('openbubbles', 'send')
+  const { error } = cli('send', 'Ann Lee', 'Once')
+  assert.deepEqual([error?.code, error?.request_id, pushes().length], ['destination_changed', first.request_id, 0])
+  assert.equal(cli('request', first.request_id).state, 'needs_approval')
+  const explicit = cli('send', 'Ann Lee', 'Once', '--request-id', first.request_id)
+  assert.deepEqual([explicit.state, explicit.request_id, pushes().map(r => r.participants)],
+    ['sent', first.request_id, [[friend]]])
+})
+
 test('a repeat while the engine is busy shares the automatic send and never asks for approval', { timeout: 30000 }, async t => {
   const { live } = await box(t)
   await live.connect()

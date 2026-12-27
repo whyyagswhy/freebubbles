@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { check, Problem, retryBusy, transaction } from './data.js'
+import { People } from './people.js'
 import { requestView, unconfirmedTapback } from './view.js'
 
 const busyFor = 20000
@@ -78,9 +79,12 @@ export async function sendNow(context, item, expected = 'pending') {
   return sent.result?.sms === 'pending' ? context.provider.smsAnswer(sent.id) : sent
 }
 
-async function deliver({ provider, level = () => 'send' }, item, expected) {
+async function deliver({ provider, level = () => 'send', checkRecipient }, item, expected) {
   const deadline = performance.now() + busyFor
-  const checkSend = () => check(level() === 'send', 'send_access_changed', 'The owner changed send access.')
+  const checkSend = () => {
+    check(level() === 'send', 'send_access_changed', 'The owner changed send access.')
+    checkRecipient?.(item)
+  }
   for (;;) {
     if (level() !== 'send') break
     try {
@@ -104,13 +108,32 @@ async function deliver({ provider, level = () => 'send' }, item, expected) {
   return provider.proposal(item.id)
 }
 
+function sameRecipient({ action, result }, { chat, address, members, title = null }) {
+  const target = chat ?? address
+  return target ? [action.chat, action.address, result?.chat].includes(target)
+    : JSON.stringify([members, title]) === JSON.stringify([action.members, action.title ?? null])
+}
+
+class RetryRecipientChanged extends Problem {}
+
+function checkRetryRecipient(provider, item, { to, title, sms }) {
+  const people = new People(provider.db, provider.handles)
+  const { found, error } = attempt(() => recipient({ provider, people }, to, title, sms))
+  if (error && !['ambiguous', 'not_found', 'invalid_recipient', 'invalid_input'].includes(error.code)) throw error
+  if (!found || !sameRecipient(item, found)) throw new RetryRecipientChanged('destination_changed',
+    'Nothing new was sent. This input no longer resolves to the same recipient. Check the original request by its ID. Do not resend while the outcome is uncertain. For a new send, verify the intended chat or address.',
+    { request_id: item.id })
+}
+
 export async function act(context, command, { request_id, ...args }) {
   const { provider, people, signal } = context
   const loaded = args.files?.map(path => provider.load(path))
   const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
+  const checkRecipient = command === 'send' && !request_id ? item => checkRetryRecipient(provider, item, args) : undefined
   const earlier = () => {
     if (!request_id && command === 'react' && provider.tapbackRetry) return
     const last = request_id ? provider.known(request_id) : provider.recent(input)
+    if (last) checkRecipient?.(last)
     return last && (request_id || command === 'send' || last.state === 'pending') ? last : undefined
   }
   let id = request_id
@@ -139,9 +162,9 @@ export async function act(context, command, { request_id, ...args }) {
     const repeated = reused && item.state !== 'pending'
     if (item.state === 'pending' || (!repeat && item.state === 'preparing')) {
       try {
-        item = await sendNow(context, item, item.state)
+        item = await sendNow(reused && checkRecipient ? { ...context, checkRecipient } : context, item, item.state)
       } catch (error) {
-        await retryBusy(provider.db, () => provider.giveUp(id))
+        if (!(error instanceof RetryRecipientChanged)) await retryBusy(provider.db, () => provider.giveUp(id))
         throw error
       }
     }
