@@ -478,10 +478,9 @@ async function copySaved(db, { state, digest, size }, record, limit, temp) {
 }
 
 const stamp = path => {
-  const { ino, size, mtimeMs } = lstatSync(path, { throwIfNoEntry: false }) ?? {}
-  return [path, ino, size, mtimeMs].join()
+  const { ino, size, ctimeMs } = lstatSync(path, { throwIfNoEntry: false }) ?? {}
+  return [ino, size, ctimeMs].join()
 }
-const fileStamps = ({ path, jpeg, video }) => new Map([path, jpeg, video].filter(Boolean).map(file => [file, stamp(file)]))
 const unchanged = files => [...files].every(([path, known]) => stamp(path) === known)
 
 async function inWorkFolder(use) {
@@ -1416,8 +1415,9 @@ export class OpenBubbles extends Reviewed {
     const { message, part, source } = this.attachment(ref, { size: saveLimit })
     const key = createHash('sha256').update(JSON.stringify([message, part, source, ref.out])).digest('hex')
     let save = this.#saves.get(key)
-    if (!save?.signal?.aborted || (save.files && !unchanged(save.files))) {
-      save = { result: this.downloadTo(ref) }
+    if (!save?.signal?.aborted || !unchanged(save.files)) {
+      const files = new Map()
+      save = { files, result: this.downloadTo(ref, path => files.set(path, stamp(path))) }
       this.#saves.set(key, save)
     }
     save.signal = signal
@@ -1431,19 +1431,21 @@ export class OpenBubbles extends Reviewed {
       return result
     } finally {
       if (!save.signal?.aborted || !result || result.problem) forget()
-      else if (!save.files) {
-        save.files = fileStamps(result)
-        save.timer = setTimeout(forget, unclaimedMs).unref()
-      }
+      else save.timer ??= setTimeout(forget, unclaimedMs).unref()
     }
   }
 
-  async downloadTo({ out, ...ref }) {
+  async downloadTo({ out, ...ref }, placed) {
     const chosen = out && destination(out)
     return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
       const path = chosen ?? destination(out ?? freeName(file.name), file.name)
       place(temp, path)
-      return { ...file, path, jpeg: await jpegBeside(file, path, `${temp}.jpg`), ...(video && await this.saveVideo(video, path, `${temp}.mov`)) }
+      placed(path)
+      const jpeg = await jpegBeside(file, path, `${temp}.jpg`)
+      if (jpeg) placed(jpeg)
+      const extra = video && await this.saveVideo(video, path, `${temp}.mov`)
+      if (extra?.video) placed(extra.video)
+      return { ...file, path, jpeg, ...extra }
     })
   }
 
