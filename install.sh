@@ -134,19 +134,28 @@ mac_code() {
 }
 
 ensure_node() {
+  local tree=$node_home/tree-a old=$node_home/tree-b
   if [[ -x $node_home/bin/node ]]; then
     PATH=$node_home/bin:$PATH
     [[ $1 == pinned && $("$node_home/bin/node" -p process.versions.node 2>/dev/null) != "$node_version" ]] || return 0
   elif node_ready; then
     return 0
   fi
-  node_stage=$(mktemp -d -- "$cli/.node.XXXXXXXX")
+  if [[ $(readlink -- "$node_home/bin/npm" 2>/dev/null) == ../tree-a/* ]]; then
+    tree=$node_home/tree-b old=$node_home/tree-a
+  fi
   say "Getting a private Node.js $node_version (about 55 MB). Your system Node.js does not change."
-  unpack_node "$node_stage"
-  [[ ! -e $node_home ]] || mv -- "$node_home" "$node_stage/old"
-  mv -- "$node_stage/new" "$node_home"
-  rm -rf -- "$node_stage"
+  node_stage=$tree
+  rm -rf -- "$tree"
+  mkdir -p -- "$tree"
+  unpack_node "$tree"
+  rm -f -- "$tree/node.tar.gz"
+  mkdir -p -- "$node_home/bin"
+  ln -s -- "../${tree##*/}/new/bin/npm" "$tree/npm"
   node_stage=''
+  mv -f -- "$tree/npm" "$node_home/bin/npm"
+  mv -f -- "$tree/new/bin/node" "$node_home/bin/node"
+  rm -rf -- "$old"
   PATH=$node_home/bin:$PATH
 }
 
@@ -175,9 +184,10 @@ lock() {
 }
 
 cleanup() {
+  trap '' HUP INT TERM
   if [[ -n $node_stage ]]; then
-    [[ -e $node_home || ! -d $node_stage/old ]] || mv -- "$node_stage/old" "$node_home"
     rm -rf -- "$node_stage"
+    rm -d -- "$node_home" 2>/dev/null || true
   fi
   [[ -z $stage ]] || rm -rf -- "$stage"
   [[ -z $download ]] || rm -f -- "$download"
