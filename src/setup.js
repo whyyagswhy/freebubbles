@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { homedir, hostname } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -117,11 +117,27 @@ If setup stops, run it again. It continues from there. This Linux machine has to
 
 export const offlineStep = 'If this lasts longer than a few minutes, check the network of this machine. A new setup is not needed.'
 
+function hasSetsid() {
+  return process.env.PATH?.split(delimiter).some(dir => {
+    if (!dir) return false
+    const path = join(dir, 'setsid')
+    try {
+      accessSync(path, constants.X_OK)
+      return statSync(path).isFile()
+    } catch { return false }
+  })
+}
+
 // What to do if nothing receives messages after this command.
 function startReceiving({ unavailable, active, other_store }, run, owner) {
   if (unavailable ? receiverRunning() : active) return
-  const start = `setsid ${run} wait --follow --json >/dev/null 2>&1 &`
   const why = other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'
+  if (unavailable && !hasSetsid()) {
+    const start = `${run} wait --follow --json >/dev/null`
+    const step = `${why}, so no messages arrive in the background. Run this in a separate terminal and keep that terminal open. Messages stop when the command exits.`
+    return owner ? `${step} Once it starts, tell your agent that setup is done.\n\n  ${start}` : `${step}\n  ${start}`
+  }
+  const start = `setsid ${run} wait --follow --json >/dev/null 2>&1 &`
   if (!owner) return unavailable ? `${why}, so no messages arrive in the background. Run this now, and again after each restart of the machine: ${start}` :
     `Run ${run} setup --json. It starts the background service.`
   return `No new messages arrive yet. ${unavailable ? `${why}.
