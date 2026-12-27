@@ -1427,14 +1427,14 @@ export class OpenBubbles extends Reviewed {
     return row
   }
 
-  async withAttachment(ref, limit, use) {
+  async withAttachment(ref, limit, use, signal) {
     const row = this.attachment(ref, limit)
     return inWorkFolder(async temp => {
       const { video, ...source } = JSON.parse(row.source)
       const reused = source.cloud && await copySaved(this.db, row, source.cloud, limit, temp)
       let result
-      if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size })
-      else if (!reused) await this.engine.call('history-download', { files: { [source.cloud]: temp } })
+      if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size }, undefined, signal)
+      else if (!reused) await this.engine.call('history-download', { files: { [source.cloud]: temp } }, undefined, signal)
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')

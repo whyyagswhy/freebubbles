@@ -231,9 +231,9 @@ export const tools = [
     title: 'Look at a photo',
     description: `See a photo from a message as an image, made smaller. Use it when the files of a message list a photo and what it shows matters. For videos and other files only the name and size are available, unless save_attachment is offered.`,
     schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first') },
-    call: ({ provider }, { message, part }) =>
+    call: ({ provider, signal }, { message, part }) =>
       provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
-        async (path, { name }) => ({ name, image: await shrink(path) }))
+        async (path, { name }) => ({ name, image: await shrink(path) }), signal)
   },
   {
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,

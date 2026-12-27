@@ -384,6 +384,34 @@ test('asking again for a file after a client stopped waiting takes over the firs
   assert.equal((await ask({ part: 4 }).saved.catch(error => error)).code, 'unknown_attachment')
 })
 
+test('a cancelled photo that still waits is not downloaded, but a cancelled save is finished and handed over', { timeout: 15000 }, async t => {
+  fixture(t)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const { engine } = provider
+  const ask = (name, part) => {
+    const client = new AbortController()
+    const answer = invoke(provider, tools.find(tool => tool.name === name), { message: 'files', part }, { local: true, signal: client.signal })
+    answer.catch(() => {})
+    return { client, answer }
+  }
+  const busy = Promise.withResolvers()
+  engine.pending.set(-1, busy)
+  const view = ask('view_photo', 2)
+  const save = ask('save_attachment', 4)
+  view.client.abort()
+  save.client.abort()
+  const again = ask('save_attachment', 4)
+  engine.pending.delete(-1)
+  engine.idle.resolve()
+  engine.idle = Promise.withResolvers()
+  await assert.rejects(view.answer, { name: 'AbortError' })
+  assert.deepEqual(await again.answer, await save.answer)
+  assert.equal(readFileSync((await again.answer).path, 'utf8'), 'pears')
+  assert.deepEqual(requests().filter(({ method }) => method === 'download').map(({ source }) => Object.keys(source)), [['inline']])
+})
+
 test('a photo that is removed while its video is still downloading is saved again', { timeout: 15000 }, async t => {
   fixture(t)
   const provider = openProvider('live')

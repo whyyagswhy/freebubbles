@@ -484,17 +484,19 @@ export class Engine {
     if (!this.failure) this.output.write(JSON.stringify({ method: 'ack', event: token }) + '\n')
   }
 
-  // A send takes several calls. An import leaves the engine free for a moment, so that it does not get in between.
+  // A send takes several calls. Imports and downloads leave the engine free for a moment, so that they do not get in between.
   // A status check asks for the same phone numbers, but no send follows. It says so, or repeated checks would hold an import back.
   expectSend() {
     this.sendDue = performance.now() + 2000
   }
 
-  async call(method, params = {}, onDispatch) {
+  async call(method, params = {}, onDispatch, signal) {
     const history = method.startsWith('history-')
-    const deadline = performance.now() + 20000
-    while (!this.failure && (this.pending.size || (history && (this.queued || performance.now() < this.sendDue)))) {
-      if (method === 'push') this.expectSend()
+    const download = method === 'download'
+    const sends = ['push', 'upload'].includes(method) || (method === 'sms-status' && !params.only_status)
+    const deadline = performance.now() + (download ? 60000 : 20000)
+    while (!this.failure && (this.pending.size || (history && this.queued) || ((history || download) && performance.now() < this.sendDue))) {
+      if (sends) this.expectSend()
       if (method === 'push' || (!history && performance.now() > deadline)) throw problem('engine_busy')
       if (!history) this.queued++
       await Promise.race([sleep(this.pending.size ? 1000 : 50, undefined, { ref: history }), ...(this.pending.size ? [this.idle.promise] : [])])
@@ -502,6 +504,7 @@ export class Engine {
     }
     if (method === 'push' && (this.failure || this.leaving)) throw problem('engine_busy')
     if (this.failure) throw this.failure
+    signal?.throwIfAborted()
     if (method === 'push') this.sendDue = 0
     const id = ++this.serial
     const pending = Promise.withResolvers()
@@ -525,7 +528,7 @@ export class Engine {
         this.reported = result?.problem
       }
       if (pending.ack) this.ack(pending.ack)
-      if (method === 'upload' || (method === 'sms-status' && !params.only_status)) this.expectSend()
+      if (sends && method !== 'push') this.expectSend()
       return result
     } finally {
       this.pending.delete(id)
