@@ -467,6 +467,27 @@ class Reviewed extends Archive {
     return { name, digest, size: bytes.length }
   }
 
+  // For a request that the same transaction stores. Only a copy that is new here is marked, and only a marked one is ever dropped.
+  keepForRequest(request, { digest, bytes }) {
+    if (this.db.prepare('INSERT OR IGNORE INTO uploads VALUES (?,?)').run(digest, bytes).changes) {
+      this.db.prepare('INSERT OR IGNORE INTO request_uploads VALUES (?,?)').run(digest, request)
+    }
+  }
+
+  // Drops the copies that no request can use any more. One that is under way or unconfirmed keeps its copy, and so does a demo message,
+  // which opens it from here. A message that was really sent opens from Apple.
+  dropUploads() {
+    if (!this.db.prepare('SELECT 1 FROM request_uploads LIMIT 1').get()) return
+    transaction(this.db, () => {
+      const unused = this.db.prepare(`SELECT digest FROM request_uploads WHERE digest NOT IN (
+        SELECT json_extract(file.value,'$.digest') FROM proposals, json_each(action,'$.files') file
+        WHERE state NOT IN ('denied','failed','accepted') AND NOT (state IN ('pending','preparing') AND expires<=?))`).all(Date.now())
+      for (const { digest } of unused) {
+        for (const table of ['uploads', 'request_uploads']) this.db.prepare(`DELETE FROM ${table} WHERE digest=?`).run(digest)
+      }
+    })
+  }
+
   // The bytes of a local file, or of one that came from a card and is still on its way.
   staged(digest) {
     const stored = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
@@ -544,6 +565,13 @@ class Reviewed extends Archive {
   // The one who asked was told that it failed. An approval now could send it a second time.
   giveUp(id) {
     this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state IN ('pending','preparing')").run(id)
+    this.dropUploads()
+  }
+
+  deny(item) {
+    const denied = this.claim(item, 'denied')
+    try { this.dropUploads() } catch {}
+    return denied
   }
 
   claim(item, state, apply, expected = 'pending') {
@@ -582,7 +610,7 @@ export class Simulator extends Reviewed {
   }
 
   decide(item, accept) {
-    return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.claim(item, 'denied')
+    return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.deny(item)
   }
 
   async withAttachment({ target, part = 0 }, limit, use) {
@@ -1077,7 +1105,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async decide(item, accept, { checkSend, expected } = {}) {
-    if (!accept) return this.claim(item, 'denied')
+    if (!accept) return this.deny(item)
     const { destination } = item.action
     check(this.sameDestination(item.action).sender === item.action.sender, 'destination_changed', destinationChanged)
     const action = { ...item.action, uuid: randomUUID().toUpperCase() }
@@ -1128,6 +1156,7 @@ export class OpenBubbles extends Reviewed {
     } finally {
       this.#sending.delete(action.uuid)
       finished.abort()
+      if (action.files) await retryBusy(this.db, () => this.dropUploads()).catch(() => {})
     }
   }
 
@@ -1178,7 +1207,9 @@ export class OpenBubbles extends Reviewed {
     await engine.received
     if (engine.failure) throw engine.failure
     engine.ready = true
-    if (engine.child) this.indexSearch(engine).catch(() => {})
+    if (!engine.child) return
+    this.write(() => this.dropUploads()).catch(() => {})
+    this.indexSearch(engine).catch(() => {})
   }
 
   receiverStarting() {
