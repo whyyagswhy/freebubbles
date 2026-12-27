@@ -18,6 +18,10 @@ function decode(row) {
 const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
   m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
+// The echo of a send has the message ID that its request stored before it went out. The same words count only in the chat of the request,
+// and only if it has no ID, as before 0.6.0, or is an SMS: nobody has seen which ID the iPhone gives one that it reports back.
+const mayBeEcho = `(json_extract(result,'$.message') IS NULL OR json_extract(action,'$.service')='sms')
+  AND m.chat=coalesce(json_extract(result,'$.chat'), json_extract(action,'$.chat'), json_extract(action,'$.destination.members[0]'), m.chat)`
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
 const recentRows = 3000
@@ -320,7 +324,7 @@ export class Archive {
       WHERE m.seq>? AND m.seq<=? ${chat ? 'AND m.chat=?' : ''} AND ${this.arrived}
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=+m.id)
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
-          AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
+          AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text AND ${mayBeEcho})
       ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(row => this.decode(row))
     return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : last }
   }
