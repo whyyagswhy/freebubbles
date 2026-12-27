@@ -210,11 +210,14 @@ export class Archive {
 
   // A message that answers another one comes with that one as `parent`, if it is in the same chat.
   unreadMessages({ id, unread }) {
-    this.answered ??= this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND m.id=? AND m.reaction IS NULL`)
-    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadLive} ${newestFirst} LIMIT ?`)
+    this.answered ??= this.db.prepare(`SELECT ${messageFields}, m.content ${fromMessages} WHERE m.chat=? AND m.id=? AND m.reaction IS NULL`)
+    return this.db.prepare(`SELECT ${messageFields}, json_extract(m.content,'$.reply_part') reply_part
+      ${fromMessages} WHERE m.chat=? AND ${unreadLive} ${newestFirst} LIMIT ?`)
       .iterate(id, unread).map(row => {
         const parent = row.reply_to && this.answered.get(id, row.reply_to)
-        return { ...decode(row), parent: parent && decode(parent) }
+        if (!parent) return decode(row)
+        const { parts, unsent_parts = parent.unsent ? unsentParts(this.db, parent.id) : [] } = JSON.parse(parent.content) ?? {}
+        return { ...decode(row), parent: { ...decode(parent), parts, unsent_parts } }
       })
   }
 

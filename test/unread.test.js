@@ -26,6 +26,25 @@ const many = (chat, count, text) => Array.from({ length: count }, (_, i) => ({ c
 const length = value => JSON.stringify(value).length
 const texts = chat => chat.messages.map(([, , text]) => text)
 
+test('unread replies never quote another photo when the one they name is unsent', async t => {
+  const [chat] = people
+  const { provider, call } = store(t, [])
+  const send = (id, n, data) => provider.record({ id, time: at(n), sender: chat, members: [chat], service: 'imessage', ...data })
+  const photo = (idx, name) => ({ type: 'attachment', idx, name, mime: 'image/png', uti: 'public.png', size: 1, source: { inline: 'eA==' } })
+  send('album', 1, { parts: [photo(0, 'apple.png'), photo(1, 'pear.png')] })
+  send('first', 2, { parts: [{ type: 'text', text: 'Nice' }], reply_to: 'album', reply_part: '0:0:1' })
+  send('second', 3, { parts: [{ type: 'text', text: 'This too' }], reply_to: 'album', reply_part: '1:1:2' })
+  const unread = async () => (await call('list_chats', { unread: true })).chats[0].messages
+  const before = await unread()
+  send('withdraw', 4, { event: 'unsend', target: 'album', part: 0 })
+  const after = await unread()
+  assert.deepEqual(after[1][3], { id: 'first', reply_to: 'album', quote: { from: 'Person 0', text: '[unsent]', unsent: true } })
+  assert.deepEqual(after[2][3].quote, { from: 'Person 0', text: '[pear.png]' })
+  assert.equal((await call('get_message', { message: 'first' })).quote.unsent, true)
+  assert.doesNotMatch(JSON.stringify(after), /apple\.png|eA==/)
+  assert.deepEqual(before.slice(1).map(([, , , { quote }]) => quote.text), ['[apple.png]', '[pear.png]'])
+})
+
 test('one list_chats call has every unread message that read_chat returns chat by chat, and marks nothing read', async t => {
   const { provider, call } = store(t, people.slice(0, 40).flatMap((chat, i) => [{ chat, text: 'old ' + i }, { chat, sender: 'me', text: 'mine ' + i },
     ...many(chat, i % 5, n => `new ${i}.${n}`)]))

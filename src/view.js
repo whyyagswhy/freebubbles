@@ -48,19 +48,27 @@ export function chatView(row, people) {
 }
 
 export function unreadView(row, people) {
-  const parent = row.parent && messageView(row.parent, people, { length: 80, chat: false })
-  return { ...messageView(row, people, { chat: false }), ...(parent && { quote: { from: parent.from, text: preview(parent) } }) }
+  const view = messageView(row, people, { chat: false })
+  if (!row.parent) return view
+  const part = partNumber(row.reply_part)
+  const parent = quotedView(row.parent, part, people, 80)
+  const unsent = row.parent.unsent_parts.includes(part)
+  return { ...view, quote: compact({ from: parent.from, text: unsent ? '[unsent]' : preview(parent), unsent }) }
 }
 
 // A part is only named if the message has several, or if it is not the first one.
 const partOf = (message, part) => part > 0 || bubbles(message).length > 1 ? part : undefined
 
 // The message that this one is about. Only the ID links them. If a part is known, the text is that of the part.
-function quoteOf({ message, part }, people) {
-  if (!message) return { quote_missing: true }
+function quotedView(message, part, people, length) {
   const { text = null, file } = part === undefined ? { text: message.text } : bubbles(message).find(bubble => bubble.part === part) ?? {}
   const files = part === undefined ? message.files : file ? [file] : []
-  const shown = messageView({ ...message, text, files }, people, { length: 300, chat: false })
+  return messageView({ ...message, text, files }, people, { length, chat: false })
+}
+
+function quoteOf({ message, part }, people) {
+  if (!message) return { quote_missing: true }
+  const shown = quotedView(message, part, people, 300)
   return { quote: compact({ from: shown.from, time: shown.time, text: clip(preview(shown), 300).text || null, part: partOf(message, part), unsent: shown.unsent }) }
 }
 
