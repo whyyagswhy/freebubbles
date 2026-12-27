@@ -33,7 +33,7 @@ textarea{width:100%;min-height:48px;max-height:12rem;padding:12px 16px;border:1p
 <script>
 'use strict'
 // `redo` is a request that certainly sent nothing. Only that one gets a second try.
-let card, file, request, redo, job = 0
+let card, file, request, redo, stopSend, job = 0
 // A new upload waits until the last one is really over: a late part would bring back what Cancel removed.
 let active = Promise.resolve()
 
@@ -165,8 +165,13 @@ async function upload(stopped) {
 async function send({ again } = {}) {
   const mine = ++job
   const stopped = () => mine !== job
-  const discard = () => {
-    compose()
+  const discard = (fromHost = false) => {
+    if (stopped()) return
+    stopSend = undefined
+    if (fromHost) {
+      job++
+      end('Nothing was sent', 'The app stopped the upload. Ask again in the chat.')
+    } else compose()
     const fields = { digest: file.digest, name: file.name, size: file.bytes.length, offset: 0, discard: true }
     active = active.then(() => tool('file_card_upload', fields)).catch(() => {})
   }
@@ -174,6 +179,7 @@ async function send({ again } = {}) {
   say()
   try {
     for (let tries = 0; ; tries++) {
+      stopSend = () => discard(true)
       buttons(['Cancel', discard])
       $('actions').firstChild.className = 'quiet'
       show('upload')
@@ -185,19 +191,24 @@ async function send({ again } = {}) {
       active = uploading.catch(() => {})
       await uploading
       if (stopped()) return
+      let interrupted = false
+      stopSend = () => { interrupted = true }
       say(`Sending to ${card.to.name}`)
       buttons()
       show('result')
       try {
-        const answer = await insist(() => tool('file_card_send', fields))
+        const answer = await insist(() => tool('file_card_send', fields), { stopped: () => interrupted })
         return answer.state === 'sending' ? check(undefined, `Sending to ${card.to.name}`) : settle(answer)
       } catch (error) {
-        if (error.code !== 'upload_incomplete' || tries) throw Object.assign(error, { late: true })
+        if (error.code !== 'upload_incomplete' || tries || interrupted) throw Object.assign(error, { late: true })
         say()
+      } finally {
+        stopSend = undefined
       }
     }
   } catch (error) {
     if (stopped()) return
+    if (error.code || error.refused) stopSend = undefined
     if (error.code === 'destination_changed') {
       redo = error.request ?? redo
       return recheck()
@@ -302,6 +313,6 @@ $('pick').onchange = async () => {
   }
 }
 
-connect('Nothing was sent')
+connect('Nothing was sent', () => stopSend?.())
 </script>
 </html>

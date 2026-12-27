@@ -32,7 +32,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // The connection to the app that shows this card: JSON-RPC over postMessage, as MCP Apps defines it.
 let host = {}
-let draft, nothing
+let draft, nothing, onStop
 let lastId = 0
 const waiting = new Map()
 // Not an arrow function: when one returns this call directly, WebKit names the wrong sender, and the app ignores the message.
@@ -53,9 +53,14 @@ addEventListener('message', ({ source, data }) => {
   if (source !== parent || data?.jsonrpc !== '2.0') return
   if (data.method) {
     if (data.method === 'ui/notifications/tool-result') start(data.params ?? {})
-    else if (data.method === 'ui/notifications/tool-cancelled') end(nothing, 'The app stopped before the card was ready. Ask again in the chat.')
-    else if (data.method === 'ui/notifications/host-context-changed') look(data.params)
-    else if (data.id !== undefined) post({ id: data.id, ...(['ping', 'ui/resource-teardown'].includes(data.method) ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }) })
+    else if (data.method === 'ui/notifications/tool-cancelled') {
+      if (draft && onStop) onStop()
+      else end(nothing, 'The app stopped before the card was ready. Ask again in the chat.')
+    } else if (data.method === 'ui/notifications/host-context-changed') look(data.params)
+    else if (data.id !== undefined) {
+      if (data.method === 'ui/resource-teardown') onStop?.()
+      post({ id: data.id, ...(['ping', 'ui/resource-teardown'].includes(data.method) ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }) })
+    }
     return
   }
   const entry = waiting.get(data.id)
@@ -155,8 +160,9 @@ function partSizes(size) {
   }
 }
 
-function connect(unchanged) {
+function connect(unchanged, stop) {
   nothing = unchanged
+  onStop = stop
   const main = document.querySelector('main')
   new ResizeObserver(() => post({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(main.getBoundingClientRect().height) } })).observe(main)
   call('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'freebubbles', version: '1' }, appCapabilities: { availableDisplayModes: ['inline'] } }).then(answer => {
