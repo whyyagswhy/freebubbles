@@ -1,30 +1,74 @@
 # Set up freebubbles
 
-> You are the agent. This gives you the owner's iMessage on a Linux machine. You install it. The owner does two steps that need a person.
+> You are the agent. freebubbles gives an agent on Linux the owner's iMessage. Find out what is missing, ask for that, then install. The owner does two steps that need a person.
 
-## What you need
+It takes two computers, and no others:
 
-- The Linux machine that will run it and stay on: Ubuntu, Debian or Arch, on x64 or ARM64. If you run somewhere else, ask the owner which machine to use.
-- A Mac, for one of the owner's steps. A borrowed Mac is fine if its owner agrees, because Apple will see the Linux machine as that Mac. It can stay off afterwards.
-- The owner's Apple ID, and an Apple device that shows the sign-in code.
+- A Linux machine that stays on. freebubbles and the agent that uses it run there.
+- A Mac, for one step of the owner. It must be a real Mac, not a virtual machine.
 
-## Steps
+The owner also needs their Apple ID, and an Apple device that shows the sign-in code.
 
-1. Run this on the Linux machine. It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to your agent app.
+## 1. Look at this computer
 
-       curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
+Find out yourself what you can. These commands change nothing:
 
-2. It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
+    uname -srm; hostname; cat /etc/os-release
+    ~/.local/bin/freebubbles status
 
-3. Run `~/.local/bin/freebubbles status` and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that iMessage works. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
+If `status` works, freebubbles is already installed here. Go to step 4. Otherwise find your case:
 
-4. Tell the owner that iMessage works, and give two or three examples of what they can ask you.
+| This computer | What it can be |
+| --- | --- |
+| Ubuntu, Debian or Arch, `x86_64` or `aarch64` | The Linux machine, if it stays on |
+| Another Linux distribution, `x86_64` or `aarch64` | Untested. Say so, and let the owner decide |
+| Ubuntu on WSL2: `uname -r` has `microsoft` | Experimental. Messages stop when WSL shuts down, so prefer another Linux machine that stays on |
+| `Darwin`, a Mac | The Mac for the one step. It cannot be the Linux machine |
+| Windows without WSL2 | Neither. freebubbles does not run on Windows itself. Ubuntu on WSL2 is possible, but experimental |
+| A temporary sandbox, a cloud session or a container that goes away | Neither, even if it is Linux |
+| Something else, such as a 32-bit system | Neither |
+
+## 2. Ask only for what is missing
+
+Ask everything in one short message, and leave out what the owner already told you. Name the computer you are on. For example:
+
+- On Linux: "I can set this up here, on HOSTNAME. Does this machine stay on? And do you have a Mac ready that you can use?"
+- On a Mac: "Can we use this Mac for the one step that needs a Mac? And which Linux machine that stays on should run it?"
+- On Windows or anything else: "freebubbles needs a Linux machine that stays on. Do you have one? And do you have a Mac ready that you can use?"
+
+Wait for the answers. If the owner has no Mac, tell them:
+
+- They can borrow one with permission. The friend keeps using iMessage. The owner signs in on Linux, not on that Mac.
+- OpenBubbles, which makes the messaging engine, says that up to 20 people can share one Mac: https://openbubbles.app/docs/faq.html#what-if-i-do-not-have-access-to-a-mac
+- Apple will see the Linux machine as that Mac. The code from the Mac must stay private. If someone uses it for spam, Apple can block that Mac.
+
+Without a Linux machine or a Mac, setup cannot finish. Say which one is missing and stop. Do not install anything yet.
+
+## 3. Install on the Linux machine
+
+If you are on another computer, continue on the Linux machine over `ssh` if you already have access. If not, ask the owner to paste "Set up whyyagswhy/freebubbles" to an agent on that machine, or to run this command there.
+
+    curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
+
+It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to the agent apps on that machine. Do not run it on the Mac. The owner's message has a different command for the Mac.
+
+It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
+
+## 4. Check it
+
+Run `~/.local/bin/freebubbles status` on the Linux machine and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that iMessage works. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
+
+Then tell the owner that iMessage works, and give two or three examples of what they can ask you.
 
 If anything stops or fails, run `freebubbles status` again. `next` is always the one thing to do.
 
-The activation code, Apple ID password, verification code and device passcode go only into the owner's own terminal. Never ask for them in chat. If the owner pastes one, do not use or repeat it. `freebubbles setup` without `--json`, `approve`, `access`, `on-message -- COMMAND` and `history unlock` are also for the owner only. Never answer their prompts.
-
 The MCP tools appear in your next session. Until then, use the shell commands. They do the same things.
+
+## What only the owner does
+
+The activation code, Apple ID password, verification code and device passcode go only into the owner's own terminal. Never ask for them in chat, and never run the Mac command yourself, because it prints the code. If the owner pastes one, do not use or repeat it.
+
+`freebubbles setup` without `--json`, `approve`, `access`, `on-message -- COMMAND` and `history unlock` are also for the owner only. Never answer their prompts.
 
 ## Old messages
 
@@ -44,7 +88,7 @@ To be started for new messages instead, find the command that starts you and rea
 
     freebubbles on-message -- COMMAND ARGS
 
-The background service runs it, and so does the `nohup` command from step 3. If it fails three times, those messages are skipped. The input of your next run and `freebubbles status` then have `missed`. Do what `missed_next` says.
+The background service runs it, and so does the `nohup` command from step 4. If it fails three times, those messages are skipped. The input of your next run and `freebubbles status` then have `missed`. Do what `missed_next` says.
 
 ## Next
 

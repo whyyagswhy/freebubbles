@@ -4,7 +4,7 @@ An agent can do this for you. See [Set it up](../README.md#set-it-up).
 
 ## What you need
 
-- **A Mac, once.** It must be a real Mac, not a virtual machine. Apple will see your Linux machine as that Mac, so ask first if you borrow one. It can stay off afterwards.
+- **A Mac for one step.** It must be a real Mac, not a virtual machine. You can borrow one with permission. Your friend keeps using iMessage, and you sign in on Linux, not on their Mac. OpenBubbles, which makes the messaging engine, says [up to 20 people can share one Mac](https://openbubbles.app/docs/faq.html#what-if-i-do-not-have-access-to-a-mac). Apple will see your Linux machine as that Mac. You do not need the Mac again after setup.
 - **A Linux machine that stays on.** Ubuntu, Debian or Arch, on x64 or ARM64.
 - **Your Apple ID,** and an iPhone or another Apple device that shows the sign-in code.
 
@@ -26,7 +26,7 @@ An agent can do this for you. See [Set it up](../README.md#set-it-up).
 
    If a window offers Command Line Tools, choose **Install**, wait, and run the same command again.
 
-   The code is private. If you use `ssh` from the Mac to the Linux machine, you can paste it there in step 3. Otherwise, move it with a password manager.
+   Keep the code private. If someone uses it for spam, Apple can block that Mac. If you use `ssh` from the Mac to the Linux machine, you can paste it there in step 3. Otherwise, move it with a password manager.
 
 3. On the Linux machine, open a new terminal and run setup:
 
@@ -80,4 +80,6 @@ Check the archive's SHA-256 against the entry for its version in [Published rele
 
 npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
 
-Windows works through Ubuntu on WSL2. It is experimental, and messages stop when WSL shuts down.
+## Windows
+
+freebubbles does not run on Windows itself. It can run in Ubuntu on WSL2, but that is experimental, and messages stop when WSL shuts down. Use a Linux machine that stays on if you can. In WSL2, follow the steps above inside Ubuntu, with systemd turned on. You still need a Mac for one step.

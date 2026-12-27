@@ -30,8 +30,6 @@ freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
 
-To practice on the invented picnic chat, add `--mode demo` to a command. `freebubbles --mode demo search pears` finds Sam's message. Demo sends are simulated.
-
 ## History
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.

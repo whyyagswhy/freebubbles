@@ -36,7 +36,7 @@ test('links and pictures in the setup docs lead to real files and headings', () 
   const slug = heading => heading.toLowerCase().replace(/[^\w\- ]/g, '').replaceAll(' ', '-')
   for (const page of ['README.md', 'docs/install.md', 'docs/reference.md', 'docs/remote.md']) {
     const text = readFileSync(page, 'utf8')
-    const targets = [...text.matchAll(/\]\(([^)]+)\)|src="([^"]+)"/g)].map(([, link, src]) => link ?? src)
+    const targets = [...text.matchAll(/\]\(([^)]+)\)|src(?:set)?="([^"]+)"/g)].map(([, link, src]) => link ?? src)
     for (const target of targets.filter(t => !/^https?:/.test(t))) {
       const [path, anchor] = target.split('#')
       const file = path ? join(dirname(page), path) : page
