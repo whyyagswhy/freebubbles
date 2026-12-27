@@ -10,7 +10,7 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { initialize, requestSignIn } from '../src/grants.js'
 import { openProvider } from '../src/provider.js'
-import { cli, connect, isolate, liveFixture } from './support.js'
+import { cli, connect, isolate, liveFixture, withoutAccount } from './support.js'
 
 const origin = 'https://box.tail.invalid'
 const inService = { timeout: 60000, skip: process.platform !== 'linux' && 'the background service needs systemd' }
@@ -387,6 +387,13 @@ test('Tailscale problems name the one next step and leave remote off', inService
     delete process.env.FAKE_TAILSCALE
     assert.equal(cli('remote', 'status').remote, 'off')
   }
+  const { NODE_OPTIONS } = process.env
+  Object.assign(process.env, { FAKE_TAILSCALE: 'operator', NODE_OPTIONS: `${NODE_OPTIONS} ${withoutAccount}` })
+  const { error } = cli('remote', 'on', '--port', port)
+  assert.equal(error.code, 'tailscale_permission')
+  assert.match(error.message, new RegExp(`user ID ${process.getuid()} has none.*adds an account.*--operator=NAME`))
+  delete process.env.FAKE_TAILSCALE
+  process.env.NODE_OPTIONS = NODE_OPTIONS
   const other = { TCP: { 443: { HTTPS: true } }, Web: { 'box.tail.invalid:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } } } }
   serve(other)
   assert.equal(cli('remote', 'on', '--port', port).error.code, 'tailscale_port_busy')

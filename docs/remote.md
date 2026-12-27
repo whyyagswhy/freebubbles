@@ -121,7 +121,7 @@ The card to send is tested in Chromium, WebKit and Firefox, and the card to save
 
 ## Send a file from another machine
 
-An agent with a shell can send a file that it has itself. Its machine needs the freebubbles command, with the same or a newer version than yours, but no setup, Mac or Apple ID. This is not in release 0.6.5.
+An agent with a shell can send a file that it has itself. Its machine needs the freebubbles command, with the same or a newer version than yours, but no setup, Mac or Apple ID. A container whose user ID has no account name works too. This is not in release 0.6.5.
 
 First, once, on the machine that runs freebubbles:
 
