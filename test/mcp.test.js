@@ -932,7 +932,11 @@ test('an uncertain tapback survives an engine and client restart without another
   for (const change of [{ request_id }, { remove: false }, { request_id: 'different-id' }]) {
     const retry = await call('react', { ...intent, ...change })
     assert.deepEqual([retry.state, retry.request_id], ['unconfirmed', request_id])
+    assert.equal(retry.alias_request_id, change.request_id === 'different-id' ? 'different-id' : undefined)
   }
+  const held = await call('get_request', { request_id: 'different-id' })
+  assert.deepEqual(held, { ...status, alias_request_id: 'different-id' })
+  assert.match(owner('request', 'different-id'), /request_id: tapback-engine-crash\r?\nalias_request_id: different-id/)
   for (const change of [{ remove: true }, { reaction: 'laugh' }]) {
     const { error } = await call('react', { ...intent, ...change })
     assert.deepEqual([error.code, error.request_id], ['tapback_unconfirmed', request_id])
@@ -955,6 +959,8 @@ test('an uncertain tapback survives an engine and client restart without another
   const replay = await call('react', { ...intent, request_id: 'different-id' })
   assert.equal(pushes().length, 3, 'a held explicit ID cannot send after the original settles')
   assert.deepEqual([replay.state, replay.request_id], ['sent', request_id])
+  assert.equal(replay.alias_request_id, 'different-id')
+  assert.equal(replay.message, original.uuid)
   assert.equal((await call('get_message', { message: 'first' })).reactions, undefined)
   const conflict = await call('react', { ...intent, reaction: 'laugh', request_id: 'different-id' })
   assert.equal(conflict.error.code, 'request_conflict')
