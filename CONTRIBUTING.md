@@ -43,6 +43,7 @@ invented messages.
 | Remote server and access | [src/server.js](src/server.js), [src/oauth.js](src/oauth.js), [src/grants.js](src/grants.js), [src/remote.js](src/remote.js) |
 | Service and updates | [src/maintenance.js](src/maintenance.js), [install.sh](install.sh) |
 | Messaging engine | [src/engine.js](src/engine.js), [engine/](engine/) |
+| Checks with invented data | [scripts/eval-tools.mjs](scripts/eval-tools.mjs) for agent tool use, [scripts/bench-store.mjs](scripts/bench-store.mjs) for store speed |
 | Docs | [README.md](README.md), [llms.txt](llms.txt), [skills/freebubbles/SKILL.md](skills/freebubbles/SKILL.md), [docs/](docs/) |
 
 Tests use a temporary home and a fake engine. See `isolate` and `liveFixture` in [test/support.js](test/support.js), and [test/fake-engine.mjs](test/fake-engine.mjs).
@@ -52,7 +53,7 @@ Tests use a temporary home and a fake engine. See `isolate` and `liveFixture` in
 - Write the test for the result a user sees first. Include one input that must be refused.
 - Add an operation once in [src/tools.js](src/tools.js). The CLI and MCP both read it.
 - Validate input at the boundary. An error has a stable code and says what to do next. It never repeats private input.
-- No MCP tool may approve a send, change the send access or open any local path the caller names.
+- No MCP tool may approve a send or change the send access. No remote MCP tool may open a local path the caller names. The local `send_message` and `save_attachment` take paths and check them first.
 - An engine event needs a frame in [engine/Daemon.kt](engine/Daemon.kt), a schema in [src/data.js](src/data.js), a handler in [src/provider.js](src/provider.js) and a replay test. Acknowledge the event only after the store commits.
 - Update the docs in the same pull request. Keep them short.
 
