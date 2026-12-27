@@ -137,6 +137,27 @@ function installedEngine(f) {
   writeFileSync(join(runtime, '.archive-sha256'), 'a'.repeat(64))
 }
 
+test('Linux setup recovery command works when HOME contains spaces', t => {
+  const { env } = fixture(t)
+  env.HOME = join(env.HOME, 'Sam Jones')
+  env.FAKE_OS = 'Linux'
+  const bin = join(env.HOME, '.local/bin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'freebubbles'), `#!/bin/sh
+[ "$#" -gt 1 ] || exit 1
+printf '%s\\n' "$@"
+`, { mode: 0o755 })
+
+  const functions = readFileSync('install.sh', 'utf8').match(/^(?:say|next_step)\(\) \{.*?^}/gms)
+  const shell = input => spawnSync('bash', ['-s'], { input, env, encoding: 'utf8', timeout: 5000 })
+  const result = shell(`${functions.join('\n')}\nlink="$HOME/.local/bin/freebubbles"\nnext_step abc123`)
+  const hint = result.stderr.match(/^Next: (.+)$/m)
+  assert.ok(hint, result.stderr)
+  const retry = shell(hint[1])
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.equal(retry.stdout, 'setup\n--json\n')
+})
+
 test('Linux update refreshes the engine from the new release before publishing it', t => {
   const f = fixture(t)
   installedEngine(f)

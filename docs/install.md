@@ -17,6 +17,7 @@ An agent can do this for you. See [Set it up](../README.md#set-it-up).
    ```
 
    At the end, it prints a message for the owner. That is you, and steps 2 and 3 cover it.
+   If setup fails, copy the command after `Next:` into the same terminal. Keep any backslashes before spaces.
 
 2. On the Mac, open Terminal and get the code. The command prints the code and copies it.
 
