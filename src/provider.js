@@ -611,7 +611,10 @@ function openChat(db, chat, { time, echo }) {
 
 function insertMessage(db, { id, sender, time, echo }, chat, body) {
   openChat(db, chat, { time, echo })
-  append(db, { chats: [], messages: [{ id, chat: chat.id, sender, time, ...body }] })
+  const { inserted } = append(db, { chats: [], messages: [{ id, chat: chat.id, sender, time, ...body }] })
+  // Only for a message that is new here. The engine names no chat for an unsend, so its sender has to match.
+  const early = inserted ? db.prepare("SELECT target, time, data FROM events WHERE target=? AND kind='unsend' AND sender=? ORDER BY seq").all(id, sender) : []
+  for (const event of early) recordUnsend(db, decodeEvent(event))
   if (sender === 'me') settleSend(db, id, { chat: chat.id, ...(body.service === 'sms' && { sms: 'pending' }) })
 }
 
@@ -657,8 +660,8 @@ function recordMessage(db, event, chat, own) {
   }).filter(([, value]) => value != null))
   const writer = details.sms?.from_handle
   const sender = event.sender === 'me' && writer ? smsAuthor(writer, own) : event.sender
-  insertMessage(db, { ...event, sender }, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
   storeAttachments(db, event.id, parts)
+  insertMessage(db, { ...event, sender }, chat, { text: partText(parts), reply_to, service, content, files: partFiles(parts) })
   if (writer && !details.verification_failed) noteForwarding(db, true, event.time)
 }
 
@@ -697,6 +700,7 @@ function replaceParts(db, target, part, replacement, time, field) {
 function recordEdit(db, event) {
   check(event.target, 'invalid_input', 'The edit has no target.')
   const { part, parts: received } = payloads.edit.parse(event.data)
+  if (db.prepare("SELECT 1 FROM events WHERE target=? AND kind='unsend' AND sender=? AND json_extract(data,'$.part')=?").get(event.target, event.sender, part)) return { part, parts: [], previous: [] }
   const parts = received.map(item => ({ ...item, idx: item.idx ?? part }))
   const previous = replaceParts(db, event.target, part, parts, event.time, 'edited') ?? []
   return { part, parts: publicParts(parts), previous }
@@ -705,10 +709,9 @@ function recordEdit(db, event) {
 function recordUnsend(db, event) {
   check(event.target, 'invalid_input', 'The unsend has no target.')
   const { part } = payloads.unsend.parse(event.data)
-  if (replaceParts(db, event.target, part, [{ type: 'unsent', idx: part }], event.time, 'unsent')) {
-    db.prepare(`UPDATE events SET data=json_set(data,'$.parts',json('[]'),'$.previous',json('[]'))
-      WHERE kind='edit' AND target=? AND json_extract(data,'$.part')=?`).run(event.target, part)
-  }
+  const known = replaceParts(db, event.target, part, [{ type: 'unsent', idx: part }], event.time, 'unsent')
+  db.prepare(`UPDATE events SET data=json_set(data,'$.parts',json('[]'),'$.previous',json('[]'))
+    WHERE kind='edit' AND target=? AND json_extract(data,'$.part')=? AND (? OR sender=?)`).run(event.target, part, Number(Boolean(known)), event.sender ?? null)
   return { part }
 }
 
