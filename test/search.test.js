@@ -80,6 +80,25 @@ test('one or two letters from one person find the same old messages as reading e
   }
 })
 
+test('İ and zero characters are found on every page like in a plain filter, for a chat and a sender', t => {
+  const texts = ['YENİ', 'yeni', 'yeni\u0307', 'İyi günler', 'i\u0307yi günler', 'BİR İKİ', 'bi\u0307r İKi\u0307', 'xa\0b end', 'xab end', 'tail\0', '\0', 'İ', 'z\u0307a']
+  const provider = store(t, [...texts, ...texts].map((text, i) => ({ text, sender: i % 3 ? peer : 'me', chat: i % 4 ? 'c' : 'd' })).concat(filler, filler.map(row => ({ ...row, chat: 'd' }))))
+  const all = provider.messages({ limit: 1e6 }).messages
+  for (const query of ['yeni', 'YENİ', 'eni\u0307', 'İyi', 'i\u0307yi', '\u0307yi', 'I\u0307y', 'İ', '\u0307', 'i\u0307', 'bir i\u0307ki\u0307', 'xa\0b', 'a\0b end', '\0', 'l\0', '\0b', 'z\u0307a', 'xab']) {
+    for (const [chat, sender] of [[], ['c'], ['d'], [undefined, 'me'], ['c', 'me']]) {
+      const expected = all.filter(m => m.text.toLowerCase().includes(query.toLowerCase()) && (!chat || m.chat === chat) && (!sender || m.sender === sender)).map(m => m.id)
+      const seen = []
+      for (let before; ;) {
+        const page = provider.messages({ query, chat, from: sender && [sender], before, limit: 2 })
+        seen.push(...page.messages.map(m => m.id))
+        if (page.messages.length < 2) break
+        before = page.cursor
+      }
+      assert.deepEqual(seen, expected, JSON.stringify({ query, chat, sender }))
+    }
+  }
+})
+
 test('a rare word of two letters from me is looked up, and a common one is read in order', t => {
   const common = Array.from('bcdefghijklmnopqrstuvwxyz').flatMap(a => Array.from('bcdefgh').map(b => `q${a}${b}`)).join(' ')
   const provider = store(t, [{ text: 'qx', sender: 'me' }, { text: 'zj', sender: 'me' },

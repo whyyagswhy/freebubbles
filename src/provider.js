@@ -42,6 +42,7 @@ function containing(query) {
 }
 
 function caseForms(letter) {
+  if (letter === 'İ') return [letter]
   const upper = letter.toUpperCase()
   return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase(), ...(upper === 'I' ? ['İ'] : [])].map(form => [...form][0]))]
 }
@@ -52,14 +53,21 @@ function termHits(letters) {
     ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'.repeat(3)])]
 }
 
+function gramHits(letters) {
+  const quoted = gram => `"${gram.join('').replaceAll('"', '""')}"`
+  const grams = letters.slice(2).map((_, i) => quoted(letters.slice(i, i + 3)))
+  if (/i/i.test(letters.at(-1))) grams.push(`(${grams.pop()} OR ${quoted([...letters.slice(-3, -1), 'İ'])})`)
+  return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...new Set(grams)].join(' AND ')]
+}
+
+// The index leaves out zero characters. It keeps İ, which is an i and a dot in lower case, so a dot in the query is an İ or a dot in the message.
 function searchCandidates(query) {
-  const letters = [...query]
-  if (letters.length < 3) {
-    const [hits, ...terms] = termHits(letters)
-    return [`SELECT DISTINCT hit FROM (${hits})`, ...terms]
-  }
-  const grams = new Set(letters.slice(2).map((_, i) => `"${letters.slice(i, i + 3).join('').replaceAll('"', '""')}"`))
-  return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...grams].join(' AND ')]
+  const letters = [...query.replaceAll('\0', '').replace(/(^|i)\u0307/gi, 'İ')]
+  if (!letters.length) return ['SELECT seq hit FROM messages']
+  const [hits, ...terms] = letters.length < 3 ? termHits(letters) : gramHits(letters)
+  if (!query.toLowerCase().includes('\u0307')) return [letters.length < 3 ? `SELECT DISTINCT hit FROM (${hits})` : hits, ...terms]
+  const [dots, ...range] = termHits(['\u0307'])
+  return [`SELECT DISTINCT hit FROM (${hits} UNION ALL ${dots})`, ...terms, ...range]
 }
 
 export class Archive {
