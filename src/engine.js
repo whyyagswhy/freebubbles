@@ -607,6 +607,7 @@ export class Engine {
           const result = method === 'status' || method === 'handles'
             ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped, ...(this.problem && { problem: this.problem, problem_since: this.problemSince }) }) }
             : await this.call(method, params)
+          if (method === 'upload') await this.received
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {
           peer.write(JSON.stringify({ id, error: err.code ?? 'engine_error', reason: err.reason }) + '\n')

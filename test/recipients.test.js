@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/client'
@@ -112,6 +113,31 @@ for (const access of ['send', 'ask']) {
     })
   }
 }
+
+test('approval waits for a removal queued at the receiver during upload', { timeout: 30000 }, async t => {
+  const { live, file, uploading, finishUpload } = await box(t, [inGroup(trip, [ann, bo, cy])], { hold: true })
+  const call = await agent(t)
+  const { request_id } = await call('send_message', { to: chatOf(trip), files: [file] })
+  const review = approve(request_id)
+  await uploading()
+  const lock = new DatabaseSync(live.db.location())
+  try {
+    lock.exec('BEGIN IMMEDIATE')
+    const removal = change(trip, [ann, bo, cy], [ann, bo])
+    live.engine.child.stdio[3].push(Buffer.from(JSON.stringify(removal) + '\n'))
+    await until(() => live.engine.messages.busy)
+    finishUpload()
+    await until(() => live.engine.messages.checkpoints.size || pushes().length)
+  } finally {
+    lock.close()
+  }
+  const { code, output } = await review
+  assert.deepEqual(pushed(), [])
+  assert.equal(code, 1)
+  assert.match(output, /destination_changed|people in this chat changed/)
+  assert.equal((await call('get_request', { request_id })).state, 'failed')
+  assert.equal(requests('release-uploads').length, 1)
+})
 
 test('a removal that arrives together with the end of the upload stops the send', { timeout: 30000 }, async t => {
   const { live, file, uploading, finishUpload } = await box(t, [inGroup(trip, [ann, bo, cy])], { hold: true })
