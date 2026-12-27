@@ -91,6 +91,15 @@ fun main() {
         .intakeFrame(listOf(ME))?.get("verification_failed") == true)
     assertFrame(PushChatMessage.Delivered, """{"event":"delivered"}""")
     assertFrame(PushChatMessage.Read, """{"event":"read"}""")
+    for (kind in listOf(PushChatMessage.Delivered, PushChatMessage.Read)) {
+        val report = receipt.copy(conversation = null, message = kind, certifiedContext = addressed)
+        val peer = JSONObject(checkNotNull(report.intakeFrame(both)))
+        check(peer.getString("sender") == PEER && peer.getJSONArray("members").toList() == listOf(PEER) && peer.getString("own") == ME)
+        check(!peer.has("verification_failed") && !peer.has("conversation"))
+        check(JSONObject(checkNotNull(report.copy(sender = PHONE).intakeFrame(both))).getString("sender") == "me")
+        check(JSONObject(checkNotNull(report.copy(verificationFailed = true).intakeFrame(both))).getBoolean("verification_failed"))
+        check(report.copy(sender = null).intakeFrame(both) == null)
+    }
     assertFrame(PushChatMessage.MessageReadOnDevice, """{"event":"message_read_on_device"}""")
     assertFrame(PushChatMessage.MarkUnread, """{"event":"mark_unread"}""")
     assertFrame(PushChatMessage.Error(ErrorMessage("FAILED", 12u, "Reason")),

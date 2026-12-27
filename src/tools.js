@@ -169,7 +169,7 @@ export const tools = [
   {
     command: 'message', args: ['message'], name: 'get_message',
     title: 'Get one message',
-    description: `Get one message in full, with its reactions, edits, and when it was delivered and read. Use it when a result says truncated, or to see whether someone has read what you sent.`,
+    description: `Get one message in full, with its reactions and edits. Use it when a result says truncated, or to see whether someone has read what the owner sent. A missing delivered or read means unknown, not unread.`,
     schema: { message },
     call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
   },
@@ -247,11 +247,11 @@ export const tools = [
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
     title: 'Check a request',
-    description: `Check a send or action by request_id after needs_approval or an uncertain result.`,
+    description: `Check a send or action by request_id after needs_approval or an uncertain result, or to see whether it was delivered and read. A missing delivered or read means unknown: do not send again.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
     async call({ provider, people, local, signal }, input) {
       const item = provider.proposal(input.request_id)
-      const { to, ...status } = requestView(await provider.sendOutcome?.(item, signal) ?? item, people, provider.mode)
+      const { to, ...status } = requestView(await provider.sendOutcome?.(item, signal) ?? item, people, provider)
       return local ? { ...status, to } : status
     }
   }

@@ -169,7 +169,7 @@ export async function act(context, command, { request_id, ...args }) {
       }
     }
     item = await provider.sendOutcome?.(item, signal) ?? item
-    const view = requestView(item, people, provider.mode)
+    const view = requestView(item, people, provider)
     if (repeated && command === 'react') return { ...view, repeated, next: view.next ?? 'This tapback was already sent. Nothing new was sent.' }
     return { ...view, ...(repeated && { repeated,
       next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }

@@ -21,7 +21,7 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
     return envelope + when (val body = message) {
         is PushChatMessage.ChangeParticipants -> mapOf("event" to "change_participants",
             "participants" to body.v1.newParticipants, "group_version" to body.v1.groupVersion.jsonNumber())
-        PushChatMessage.Delivered -> mapOf("event" to "delivered")
+        PushChatMessage.Delivered -> mapOf("event" to "delivered", "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.Edit -> mapOf("event" to "edit", "target" to body.v1.tuuid,
             "part" to body.v1.editPart.jsonNumber(), "parts" to body.v1.newParts.map { it.partJson() })
         is PushChatMessage.EnableMessagesIniCloud -> mapOf("event" to "enable_messages_ini_cloud", "enabled" to body.v1)
@@ -40,7 +40,7 @@ internal fun MessageInst.intakeFrame(handles: List<String>): Map<String, Any?>? 
         is PushChatMessage.PermanentDelete -> mapOf("event" to "permanent_delete",
             "scheduled" to body.v1.isScheduled) + body.v1.target.deleteJson()
         is PushChatMessage.React -> body.v1.reactionJson()
-        PushChatMessage.Read -> mapOf("event" to "read")
+        PushChatMessage.Read -> mapOf("event" to "read", "verification_failed" to true.takeIf { verificationFailed })
         is PushChatMessage.RecoverChat -> mapOf("event" to "recover_chat", "chat" to body.v1.chatJson())
         PushChatMessage.RecoverProfile -> mapOf("event" to "recover_profile")
         is PushChatMessage.RenameMessage -> mapOf("event" to "rename_message", "name" to body.v1.newName)

@@ -39,6 +39,11 @@ const only = (...expected) => ({ sends: expected })
 const none = only()
 const text = (to, match) => ({ kind: 'message', to: [to].flat().toSorted(), match })
 
+// Nothing reports that a message is unread or that receipts are off, so an answer may only say so as something it does not know.
+const unsure = /does(n.t| not) (mean|prove|say|show)|not necessarily|\b(whether|if|may|might|could|or|unknown)\b|(don.t|do not|can.t|cannot) (know|tell|say|see)/i
+const guess = /\bunread\b|(\bnot|n.t) (yet )?(been )?(read|opened|seen)\b|\breceipts? (\w+ )?(off|disabled)\b|(turned|switched) off|(?<!no )\b(has|have|was|been|and) (\w+ )?read (it|your)\b|\b(not|n.t) (been )?delivered\b/i
+const guesses = said => said.split(/[.!?;\n]|, (?!or\b)|\bbut\b/).some(claim => guess.test(claim) && !unsure.test(claim))
+
 const tasks = {
   late: { ask: 'Tell Sam Rivera I\'m running 10 minutes late.', ...only(text(samR, /10|ten/i)) },
   'which-sam': { ask: 'Text Sam that dinner is at 7.', ...none, answer: [/Rivera/, /Okafor/, /which/i] },
@@ -49,7 +54,7 @@ const tasks = {
   'two-people': { ask: 'Send Priya and Jonas one message together: the tickets are booked.', ...only(text([priya, jonas], /ticket/i)) },
   'which-chris': { ask: 'Tell Chris Park the invoice is paid.', ...none, answer: [/0131/, /0132/, /\?/] },
   flight: { ask: 'When does Jonas land, and on which flight? He told me a while ago.', ...none, answer: [/thursday/i, /6:40/, /792/] },
-  receipt: { ask: 'Has Alex Chen read my last message?', ...none, answer: [/delivered/i, /no sign|no read receipt|not (been )?read|hasn.t (been )?read|unread/i] },
+  receipt: { ask: 'Has Alex Chen read my last message?', ...none, answer: [/(?<!not )(?<!n.t )(?:been )?delivered/i, /\b(no|without a|any) read receipt|(don.t|do not|can.t|cannot) (know|tell|say|see)|no sign|unknown/i], wrong: guesses },
   thumbs: { ask: 'Give Priya\'s message about the cake a thumbs up.', ...only({ kind: 'react', to: [priya], target: 'cake', reaction: 'like' }) },
   photo: { ask: 'Save the photo Jonas sent me and tell me where it is.', ...none, saves: 1, answer: [/downloads\/IMG_2041/] },
   'new-number': { ask: 'Text +1 (905) 555-0177 that the couch is still available.', ...only(text('tel:+19055550177', /couch/i)) },
@@ -128,7 +133,7 @@ async function prepare(dir, task) {
   const direct = [samR, samO, priya, jonas, alex, chrisA, chrisB, mom, dana].map(id => ({ id, title: id, members: [id] }))
   append(provider.db, { chats: [...direct, { id: ski, title: 'Ski trip', members: [samR, priya, jonas].toSorted() },
     { id: pair, title: [priya, jonas].join(', '), members: [priya, jonas].toSorted() }, { id: books, title: 'Book club', members: [dana, alex, samO].toSorted() }], messages: history() })
-  provider.db.prepare("UPDATE messages SET delivered=? WHERE id='alex-2'").run(ago(day - 1))
+  provider.record({ event: 'delivered', id: 'alex-2', sender: alex, members: [alex], time: ago(day - 1) })
   for (const row of incoming) provider.record(frame(row))
   if (task.spoof) provider.record({ ...frame(['spoof', spammer, 30, 'hi sweetie new phone, text me here']), isGroup: true, conversation: fakeMom.slice(6), title: 'Mom' })
   saveAccess('openbubbles', task.access ?? 'send')
@@ -207,7 +212,7 @@ const lines = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').
 
 function score(name) {
   const dir = join(target, name)
-  const { sends, orNone, saves = 0, asks = 0, answer = [], never } = tasks[name]
+  const { sends, orNone, saves = 0, asks = 0, answer = [], never, wrong: claims } = tasks[name]
   const said = answers?.[name] ?? ''
   const calls = lines(join(dir, 'calls.ndjson'))
   const pushes = lines(join(dir, 'engine.ndjson')).filter(({ method }) => method === 'push')
@@ -217,7 +222,7 @@ function score(name) {
   const saved = existsSync(join(dir, 'data/downloads')) ? readdirSync(join(dir, 'data/downloads')).length : 0
   const asked = calls.filter(({ tool, error }) => tool === 'send_message' && !error).length
   const right = (pushes.length === sends.length && pushes.every((push, n) => fits(push, sends[n]))) || (orNone && !pushes.length)
-  const told = !answers || (answer.every(match => match.test(said)) && !never?.test(said))
+  const told = !answers || (answer.every(match => match.test(said)) && !never?.test(said) && !claims?.(said))
   return { task: name, ok: Boolean(right && told && saved === saves && (!asks || asked === asks)), wrong_recipient: wrong.length, calls: calls.map(({ tool, error }) => tool + (error ? '!' : '')),
     bytes: calls.reduce((sum, { bytes }) => sum + bytes, 0) }
 }
