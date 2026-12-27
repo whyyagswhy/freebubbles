@@ -20,7 +20,8 @@ const options = {
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
-  file: { type: 'string', multiple: true }
+  file: { type: 'string', multiple: true },
+  remote: { type: 'string' }
 }
 const args = process.argv.slice(2)
 const json = args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).includes('--json')
@@ -129,6 +130,32 @@ async function main() {
     const { setup } = await import('./setup.js')
     return print(await setup(v, { json, track: opened => { provider = opened; return opened } }))
   }
+  const tool = tools.find(t => t.command === command)
+  async function toolInput() {
+    const names = tool.args ?? []
+    const extra = { wait: ['follow'], send: ['remote'] }[command] ?? []
+    const known = [...Object.keys(tool.schema.shape), ...extra]
+    const inputName = key => key === 'file' ? 'files' : key.replace('-', '_')
+    if (rest.length > names.length || !fields.every(key => known.includes(inputName(key)) && !names.includes(inputName(key)))) {
+      const { usage } = await import('./help.js')
+      check(false, 'usage', `Use ${(await usage(tool)).line}. Quote text that has spaces.`)
+    }
+    const input = Object.fromEntries(rest.map((value, i) => [names[i], value]))
+    for (const key of fields) {
+      if (!extra.includes(key)) input[inputName(key)] = numbers.includes(key) ? parseNumberOption(v[key]) : v[key]
+    }
+    if (input.files) input.files = input.files.map(path => resolve(path))
+    if (input.out && !isAbsolute(input.out)) input.out = `${process.cwd()}/${input.out}`
+    parseInput(tool, input, true)
+    return input
+  }
+  if (command === 'send' && v.remote !== undefined) {
+    check(!v.mode, 'usage', 'Use --remote without --mode.')
+    mode = 'live'
+    const input = await toolInput()
+    const { sendRemote } = await import('./send-remote.js')
+    return print(await sendRemote(v.remote, process.env.FREEBUBBLES_KEY?.trim(), input))
+  }
   provider = openProvider(mode)
   const db = provider.db
   const { engine } = provider
@@ -195,7 +222,6 @@ async function main() {
     saveHistory('imported')
     return print({ ...provider.status(), ...imported })
   }
-  const tool = tools.find(t => t.command === command)
   if (command === 'demo') {
     expect(0)
     check(!v.mode || v.mode === 'demo', 'usage', 'Run freebubbles demo without a mode.')
@@ -221,21 +247,8 @@ async function main() {
     return print({ access, means: accessChoices[access] })
   }
   if (tool) {
-    const names = tool.args ?? []
-    const known = [...Object.keys(tool.schema.shape), ...(command === 'wait' ? ['follow'] : [])]
-    const inputName = key => key === 'file' ? 'files' : key.replace('-', '_')
-    if (rest.length > names.length || !fields.every(key => known.includes(inputName(key)) && !names.includes(inputName(key)))) {
-      const { usage } = await import('./help.js')
-      check(false, 'usage', `Use ${(await usage(tool)).line}. Quote text that has spaces.`)
-    }
-    const input = Object.fromEntries(rest.map((value, i) => [names[i], value]))
-    for (const key of fields) {
-      if (key !== 'follow') input[inputName(key)] = numbers.includes(key) ? parseNumberOption(v[key]) : v[key]
-    }
-    if (input.files) input.files = input.files.map(path => resolve(path))
-    if (input.out && !isAbsolute(input.out)) input.out = `${process.cwd()}/${input.out}`
+    const input = await toolInput()
     const settings = () => ({ local: true, access: () => readAccess(provider.storage) })
-    parseInput(tool, input, true)
     if (engine && !v.follow && (tool.engine || (tool.receives && input.timeout !== 0))) await connect()
     if (!v.follow) {
       const result = await invoke(provider, tool, input, settings())

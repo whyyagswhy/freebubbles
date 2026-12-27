@@ -22,6 +22,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Send | `freebubbles send "Sam Lee" "On my way"` | `send_message` |
 | Reply to a message | `freebubbles send "Sam Lee" "Yes" --reply-to ID` | `send_message` |
 | Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message`, or `attach_file` in a remote app |
+| Send a file of this machine when freebubbles runs on another one | `freebubbles send "Sam Lee" --file ./map.pdf --remote ADDRESS` | None: [use the shell](https://github.com/whyyagswhy/freebubbles/blob/main/docs/remote.md#send-a-file-from-another-machine) |
 | React | `freebubbles react ID love` | `react` |
 | React to one of several photos | `freebubbles react ID love --part 1` | `react` |
 | Mark read | `freebubbles mark-read "Sam Lee"` | `mark_read` |
@@ -60,6 +61,8 @@ Read `state` in the result. `react` returns the same states:
 - `access_denied` as an error: the owner allows reading only.
 
 If an error has a `request_id`, check that request before you consider retrying. If the outcome is uncertain, follow the `unconfirmed` guidance above. A refusal or a confirmed failure is different from an unknown outcome.
+
+If a `send --remote` was killed or timed out before it answered, do not just run it again: the file may have gone out. Look in the chat first, or ask the owner.
 
 **Delivered and read.** To answer "did they get it?" or "have they read it?", use `get_request` with the `request_id`, or `get_message` with the message ID. The times are what the other person's address reported, only in one-to-one iMessage chats. `sent` alone is not delivered. With `delivered` and no `read`, say "Delivered. No read receipt." Do not say that it is unread or that the person has read receipts off, because nobody knows. Never send again because a time is missing.
 

@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { basename, extname, join } from 'node:path'
+import { extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
+import { destination, freeName, kindOf, lacksJpeg, loadFile, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
 import { bubbles, hasContent, isWhole, partNumber, replyRange, textPart } from './parts.js'
@@ -470,13 +470,7 @@ class Reviewed extends Archive {
   }
 
   load(path) {
-    guardPrivate(path)
-    const mebibytes = this.fileLimit / 1024 ** 2
-    const file = statSync(path, { throwIfNoEntry: false })
-    check(file?.isFile() && file.size <= this.fileLimit, 'invalid_file', `Use an existing regular file up to ${mebibytes} MiB.`)
-    const bytes = readFileSync(path)
-    check(bytes.length <= this.fileLimit, 'invalid_file', `Use a file up to ${mebibytes} MiB.`)
-    return { name: basename(path), digest: createHash('sha256').update(bytes).digest('hex'), bytes }
+    return loadFile(path, this.fileLimit)
   }
 
   keep({ name, digest, bytes }) {

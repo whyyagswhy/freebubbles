@@ -12,6 +12,7 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
   mark-read CHAT | typing CHAT [--stop]
   download ID [--out PATH]           Save a file from a message, to a file name or folder
   request ID                         Did a send go out, was it delivered or read
+  send TO --file PATH --remote ADDRESS   Send a file from another machine. See help remote
 
 Owner, in a terminal:
   setup                              Connect to iMessage. Run it again to continue or repair
@@ -71,7 +72,11 @@ remote approve NUMBER  Owner only. Allow an app that freebubbles does not know. 
 remote key [NAME] [--access read|ask|send] [--expires 30d]
                        Owner only. An API key for an app that sends a header
 remote pause NAME | resume NAME | remove NAME     For an app or a key
-remote off             Close it. The address, apps and keys are kept for the next remote on`,
+remote off             Close it. The address, apps and keys are kept for the next remote on
+
+On another machine, without any setup there:
+send TO [TEXT] --file PATH --remote ADDRESS
+                       Send one file of that machine, up to 25 MiB. FREEBUBBLES_KEY holds the key from remote key`,
   archive: `Archives: read a copy of old messages without an account. Add --mode offline after setup.
 import PATH              freebubbles JSON
 import-db PATH           A copy of the Mac chat.db
@@ -91,8 +96,8 @@ export async function usage(tool) {
   const args = tool.args ?? []
   const positional = args.map(name => required.includes(name) ? name.toUpperCase() : `[${name.toUpperCase()}]`)
   const options = Object.entries(properties).filter(([name]) => !args.includes(name))
-  const follow = tool.command === 'wait' ? ['[--follow]'] : []
-  return { line: ['freebubbles', tool.command, ...positional, ...options.map(([name, field]) => option(name, field)), ...follow].join(' '),
+  const extra = { wait: ['[--follow]'], send: ['[--remote ADDRESS]'] }[tool.command] ?? []
+  return { line: ['freebubbles', tool.command, ...positional, ...options.map(([name, field]) => option(name, field)), ...extra].join(' '),
     notes: Object.entries(properties).filter(([, field]) => field.description)
       .map(([name, field]) => `  ${flag(name).padEnd(12)} ${field.description}`) }
 }
@@ -106,5 +111,6 @@ export async function help(name) {
   const { line, notes } = await usage(tool)
   if (name === 'wait') notes.push('  follow       Keep receiving and print each message, instead of waiting once')
   if (name === 'contacts') notes.push('  auto         Owner only, in a terminal, without QUERY. Read your iCloud Contacts now, and then about once a day', '  no-auto      Stop that. The names on this machine stay')
+  if (name === 'send') notes.push('  remote       Address of the freebubbles on another machine, to send one file of this machine from there. FREEBUBBLES_KEY holds the key. See help remote')
   return [line, tool.description, ...(notes.length ? ['', ...notes] : [])].join('\n')
 }

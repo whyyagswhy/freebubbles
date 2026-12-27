@@ -119,6 +119,30 @@ To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo 
 
 The card to send is tested in Chromium, WebKit and Firefox, and the card to save in Chromium and WebKit. Both were tested with invented chats, not with a live account of an app or on a phone.
 
+## Send a file from another machine
+
+An agent with a shell can send a file that it has itself. Its machine needs the freebubbles command, with the same or a newer version than yours, but no setup, Mac or Apple ID. This is not in release 0.6.5.
+
+First, once, on the machine that runs freebubbles:
+
+1. Turn on [remote access](#turn-it-on).
+2. Run `freebubbles remote key laptop` yourself in a terminal. With this key, each file waits for your approval. Add `--access send` only if the agent may send without asking.
+3. Put the key into the environment of the agent as `FREEBUBBLES_KEY`, for example in the settings for its secrets. Do not put it into a chat or a command.
+
+Then the agent runs, on its own machine:
+
+```sh
+freebubbles send "Sam Lee" "Here is the map" --file ./map.pdf --remote https://imessage.example.com
+```
+
+- `--file` is a path on the machine of the agent. Only the file and its name go to your machine, never the path. The file does not go through the model.
+- One file of up to 25 MiB each time. The text is optional. `--reply-to`, `--reply-part`, `--sms` and `--title` work as usual.
+- The states and errors are the same as for [`send`](reference.md#photos-and-files). `needs_approval` waits until you run `freebubbles approve` on the machine that runs freebubbles. An ambiguous name sends nothing and returns `candidates`.
+- If the connection drops, the command tries again for up to 90 seconds and continues where it stopped. `upload_interrupted` and `not_sent` mean that nothing went out.
+- `unconfirmed` means that the file may have gone out. Do not send it again. Check `get_request` over MCP with the `request_id`, or `freebubbles request ID` on the machine that runs freebubbles.
+- If the command was killed or timed out before it answered, do not just run it again. The file may have gone out, and there is no `request_id` to check. First look in the chat with `read_chat` over MCP, or ask the owner to look in Messages. A file that is missing there may still have gone out. freebubbles recognizes the same file and text to the same people for 5 minutes, or 24 hours if the send is `unconfirmed`, and answers `repeated` without sending. After that, the same command sends a second message.
+- Pausing or removing the key stops a file that has not gone out yet.
+
 ## If it does not work
 
 Run `freebubbles remote status`. It says what is wrong and what to run.
