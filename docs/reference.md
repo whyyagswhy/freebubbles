@@ -87,7 +87,7 @@ Setup imports the names from iCloud Contacts once. After that, freebubbles does 
 - `freebubbles contacts --no-auto` stops it. The names on this machine stay. `freebubbles setup --no-contacts` stops it too.
 - Each refresh replaces the local contact list, so a person you renamed or deleted also changes here. If the daily refresh fails or returns no names, the list stays as it is, and the background service tries again after four hours or more. Only `setup --contacts` accepts an empty list, and then removes the names.
 - While it is on, `freebubbles status` has `contact_refresh: daily`, and `last_contact_refresh` is when names last came.
-- During a refresh, a send waits for it. If the refresh takes longer than 20 seconds, the send can stop with `engine_busy`, and nothing goes out.
+- A refresh lets a send that has started finish first. A send that starts during a refresh waits until iCloud has answered. If that takes longer than about 20 seconds, the send stops with `engine_busy` and nothing goes out, so you can send it again. Reading and searching do not wait.
 
 ## Who is still waiting
 
