@@ -12,7 +12,7 @@ Paste this to your agent on Linux:
 Set up github.com/whyyagswhy/freebubbles
 ```
 
-Your agent follows [llms.txt](https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt) and installs freebubbles. Then it sends you two steps:
+Your agent installs freebubbles. Then it sends you two steps:
 
 1. **On a Mac,** paste a command into Terminal. It copies a private code.
 2. **On the Linux machine,** run `freebubbles setup` in a terminal. Choose what the agent may do, paste the code and sign in with your Apple ID.
@@ -20,6 +20,8 @@ Your agent follows [llms.txt](https://raw.githubusercontent.com/whyyagswhy/freeb
 Tell the agent when you are done. It checks the connection, and you can start asking about your chats. Keep the code and your password out of the chat with the agent.
 
 No agent yet? [Install it by hand](docs/install.md).
+
+If you are the agent, follow https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt
 
 ## What you need
 
