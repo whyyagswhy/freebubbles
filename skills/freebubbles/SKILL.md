@@ -21,7 +21,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | See if a send was delivered or read | `freebubbles request ID` | `get_request` |
 | Send | `freebubbles send "Sam Lee" "On my way"` | `send_message` |
 | Reply to a message | `freebubbles send "Sam Lee" "Yes" --reply-to ID` | `send_message` |
-| Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message` |
+| Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message`, or `attach_file` in a remote app |
 | React | `freebubbles react ID love` | `react` |
 | Mark read | `freebubbles mark-read "Sam Lee"` | `mark_read` |
 | Show typing | `freebubbles typing "Sam Lee"` | `set_typing` |

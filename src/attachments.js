@@ -60,6 +60,8 @@ function* names(name) {
 
 export const freeName = (name, root = directory('downloads')) => names(name).find(candidate => !entry(join(root, candidate)))
 
+export const stagedPath = (mode, id) => join(directory(join(mode, 'transfers')), id)
+
 const isFolder = path => {
   try {
     return statSync(path).isDirectory()

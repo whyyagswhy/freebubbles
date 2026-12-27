@@ -432,6 +432,10 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS receipts (message TEXT, sender TEXT, kind TEXT, time TEXT, PRIMARY KEY (message, sender, kind));
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
+    CREATE TABLE IF NOT EXISTS transfers (
+      id TEXT PRIMARY KEY, connection TEXT NOT NULL, first TEXT UNIQUE NOT NULL, request TEXT NOT NULL, target TEXT NOT NULL, shown TEXT NOT NULL,
+      digest TEXT, name TEXT, size INTEGER, received INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, touched INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
     CREATE TABLE IF NOT EXISTS catch_up (id INTEGER PRIMARY KEY CHECK (id=1), last TEXT, failing_since TEXT);
     CREATE TABLE IF NOT EXISTS outages (since TEXT PRIMARY KEY, until TEXT, checked TEXT, recovery TEXT);

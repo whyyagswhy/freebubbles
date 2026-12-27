@@ -134,10 +134,19 @@ function checkRetryRecipient(provider, item, resolve, args) {
     { request_id: item.id })
 }
 
+export const draftSend = drafts.send
+
+export const checkNamed = (named, { members }) => check(!named || members.toSorted().join() === named.join(), 'destination_changed',
+  'Nothing was sent. Someone just joined or left the group with these people. Check who is in it before you send again.')
+
+export const fingerprint = (command, args, loaded) =>
+  createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
+
+// A file from a card is already loaded, and its recipient was resolved when the card was made: `draft` returns both.
 export async function act(context, command, { request_id, ...args }) {
   const { provider, people, signal } = context
-  const loaded = args.files?.map(path => provider.load(path))
-  const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
+  const { loaded = args.files?.map(path => provider.load(path)), draft = drafts[command] } = context
+  const input = fingerprint(command, args, loaded)
   const resolve = !request_id && destinations[command]
   const checkRecipient = resolve ? item => checkRetryRecipient(provider, item, resolve, args) : undefined
   const earlier = () => {
@@ -152,7 +161,7 @@ export async function act(context, command, { request_id, ...args }) {
     let repeat = earlier()
     let item = repeat
     if (!item) {
-      const [kind, params, named] = await drafts[command]({ ...context, loaded }, args)
+      const [kind, params, named] = await draft({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
         if (kind === 'tapback' && !repeat) {
@@ -164,8 +173,7 @@ export async function act(context, command, { request_id, ...args }) {
         if (repeat) return repeat
         const state = provider.mode === 'live' && command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
         const created = provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
-        check(!named || created.action.destination.members.toSorted().join() === named.join(), 'destination_changed',
-          'Nothing was sent. Someone just joined or left the group with these people. Check who is in it before you send again.')
+        checkNamed(named, created.action.destination)
         return created
       })
     }

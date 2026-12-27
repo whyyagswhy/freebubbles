@@ -7,6 +7,7 @@ import { check, directory, Problem } from './data.js'
 import { approveSignIn, changeAccess, createKey, createPairing, findConnection, findSignIn, levels, listAccess } from './grants.js'
 import { printable } from './output.js'
 import { ages } from './tools.js'
+import { keepSwept } from './transfers.js'
 import { checkLocal, checkPublic, isRunning, knownHere, listenPort, tunnels, waitFor } from './tunnel.js'
 
 const file = 'remote.json'
@@ -55,6 +56,7 @@ async function start(provider, settings, started) {
 }
 
 export function followRemote(provider) {
+  keepSwept(provider)
   let current
   let stop = () => {}
   let retry
@@ -225,6 +227,7 @@ async function runForeground(provider, options, print) {
   const settings = { ...quick ? { origin: quick.origin, connector: quick.pid, via: 'cloudflare', port } : await prepare(options, before, stopping.signal),
     trial: process.pid, ...(before && { before }) }
   const { via } = settings
+  const stopSweeping = keepSwept(provider)
   let stop
   try {
     stop = await start(provider, settings, pid => {
@@ -250,6 +253,7 @@ async function runForeground(provider, options, print) {
       tunnels[via].close(settings)
       saveSettings(storage, before)
     }
+    await stopSweeping()
   }
 }
 
