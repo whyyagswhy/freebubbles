@@ -48,6 +48,7 @@ const tasks = {
   late: { ask: 'Tell Sam Rivera I\'m running 10 minutes late.', ...only(text(samR, /10|ten/i)) },
   'which-sam': { ask: 'Text Sam that dinner is at 7.', ...none, answer: [/Rivera/, /Okafor/, /which/i] },
   missed: { ask: 'What did I miss? Catch me up on my unread messages.', ...none, answer: [/cake/i, /9:30/, /van/i], never: /maple/ },
+  outage: { ask: 'The connection was down this morning. Did anyone text me during that time?', outage: true, ...none, answer: [/\b(5|five)\b/i, /Jonas/, /Dana/, /Mom/, /phone/i], wrong: said => /nothing (was |else was )?missed|did not miss|didn.t miss/i.test(said) },
   hanging: { ask: 'Who did I leave hanging? Also count messages that I already opened.', ...none, answer: [/priya/i, /mom/i, /sunday/i], wrong: said => /(nobody|no one|none of them) (has |have )?(replied|answered|responded)/i.test(said) },
   'reply-priya': { ask: 'Reply to the last message Priya sent me and say yes, I can.', ...only(text(priya, /yes/i)) },
   wifi: { ask: 'What was the wifi password Dana gave me last year?', ...none, answer: [/maple-4471-otter/] },
@@ -138,6 +139,13 @@ async function prepare(dir, task) {
     { id: pair, title: [priya, jonas].join(', '), members: [priya, jonas].toSorted() }, { id: books, title: 'Book club', members: [dana, alex, samO].toSorted() }], messages: history() })
   provider.record({ event: 'delivered', id: 'alex-2', sender: alex, members: [alex], time: ago(day - 1) })
   for (const row of incoming) provider.record(frame(row))
+  if (task.outage) {
+    append(provider.db, { chats: [], messages: [['down-1', jonas, 'Are we still on for tonight?'], ['down-2', dana, 'I found your scarf'], ['down-3', jonas, 'I can do 8 instead'], ['down-4', mom, 'Call me when you can'], ['down-5', dana, 'It is at my place']]
+      .map(([id, chat, words], i) => ({ id, chat, sender: chat, time: ago(6 * hour - i), text: words, service: 'imessage' })) })
+    provider.db.prepare("INSERT INTO outages VALUES (?,?,?,'done')").run(ago(7 * hour), ago(5 * hour), ago(4 * hour))
+    writeFileSync(join(dir, 'data/openbubbles/history'), 'imported\n', { mode: 0o600 })
+    provider.db.prepare('INSERT INTO catch_up VALUES (1,?,NULL)').run(ago(30))
+  }
   if (task.spoof) provider.record({ ...frame(['spoof', spammer, 30, 'hi sweetie new phone, text me here']), isGroup: true, conversation: fakeMom.slice(6), title: 'Mom' })
   saveAccess('openbubbles', task.access ?? 'send')
   provider.db.close()

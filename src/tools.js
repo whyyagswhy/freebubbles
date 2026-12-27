@@ -4,7 +4,7 @@ import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
 import { countMissed } from './on-message.js'
-import { catchUp, nextStep, offlineStep } from './setup.js'
+import { catchesUp, catchUp, nextStep, offlineStep } from './setup.js'
 import { shrink } from './photo.js'
 import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView, unreadView } from './view.js'
 
@@ -38,14 +38,17 @@ function instant(value, end) {
 const setupFirst = 'iMessage is not connected here. The owner runs freebubbles setup in a private terminal.'
 
 const pageSize = 44000
+const outageRoom = 8000
+const mostOutages = 30
+const shortestOutage = 60000
 const size = value => JSON.stringify(value).length + 1
 const references = ['id', 'chat', 'to', 'reply_to']
 const longestReference = 512
 
 // A name or a file name can have any length. What would fill half a page alone is shortened, and says so.
 // A part of an ID would be a wrong ID, so one that is longer than any tool takes is left out.
-export function bounded(view) {
-  if (size(view) <= pageSize / 2) return view
+export function bounded(view, most = pageSize / 2) {
+  if (size(view) <= most) return view
   const shorten = (key, value) => !references.includes(key) ? value.slice(0, 100) : value.length <= longestReference ? value : undefined
   return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' ? shorten(key, value)
     : Array.isArray(value) ? value.slice(0, 5) : value)), truncated: true }
@@ -65,19 +68,19 @@ export function fill(rows, view, { room = pageSize, limit } = {}) {
   return { found, used, older: found.length === limit ? found.at(-1).seq : undefined }
 }
 
-function brief(row, people) {
-  const { from, time, text = '', ...details } = bounded(unreadView(row, people))
+function brief(row, people, most) {
+  const { from, time, text = '', ...details } = bounded(unreadView(row, people), most)
   return [time, from, text, details]
 }
 
 // Each chat shows its newest message. The other messages of small chats come first, and the largest chats share the rest.
-function unreadPage(provider, people, { limit = 100, ...input }) {
+function unreadPage(provider, people, { limit = 100, ...input }, room) {
   const { chats } = provider.listChats({ ...input, limit, unread: true })
   const shown = []
-  let room = pageSize
+  const most = room / 2
   for (const row of chats) {
-    const view = bounded(chatView(row, people))
-    const { found, used, older } = fill(provider.unreadMessages(row), message => brief(message, people))
+    const view = bounded(chatView(row, people), most)
+    const { found, used, older } = fill(provider.unreadMessages(row), message => brief(message, people, most), { room })
     const least = size(view) + 60 + found[0].size
     if (shown.length && room < least) break
     room -= least
@@ -93,6 +96,42 @@ function unreadPage(provider, people, { limit = 100, ...input }) {
     ...(older !== undefined && { left_out: row.unread - found.length, older }) })),
   ...((shown.length < chats.length || shown.length === limit) && { older: shown.at(-1).row.last.seq }),
   cursor: provider.latest() }
+}
+
+const recoveries = {
+  done: 'done: only a catch-up from iCloud brought these messages, so they are not in the unread ones, and may already have been read on your phone. Give the owner one summary for each since. A higher last_added means that more came back.',
+  waiting: 'waiting: no catch-up has finished since, so messages from that time can still come back.',
+  unknown: 'unknown: nobody can tell whether messages from that time are missing. See history and catch_up in get_status.'
+}
+
+// What came back after each outage that ended, by chat. One that nothing came back from is left out, and so is one that lasted
+// under a minute, such as a slow restart, until something did.
+function outagePage(provider, people, { query, limit = 20 }) {
+  const ended = provider.endedOutages?.() ?? []
+  const coming = ended.some(({ recovery }) => !recovery) && catchesUp(provider)
+  const matching = ended.length && query ? new Set(provider.matchingChats(query)) : undefined
+  const outages = []
+  let room = outageRoom
+  let more = 0
+  for (const outage of ended) {
+    const recovery = outage.recovery ?? (coming ? 'waiting' : 'unknown')
+    const chats = recovery === 'done' ? provider.recovered(outage, matching) : []
+    if (recovery === 'done' ? !chats.length : Date.parse(outage.until) - Date.parse(outage.since) < shortestOutage) continue
+    if (outages.length === mostOutages) {
+      more++
+      continue
+    }
+    const { found } = room <= 0 ? { found: [] } : fill(chats.slice(0, limit), ({ messages, row }) => {
+      const { chat, name, history_only, last } = chatView(row(), people)
+      return bounded({ chat, name, history_only, messages, last }, 1000)
+    }, { room })
+    const view = { ...outage, recovery, ...(chats.length && { messages: chats.reduce((sum, { messages }) => sum + messages, 0),
+      chats: found.map(item => item.view), more_chats: chats.length - found.length || undefined, last_added: Math.max(...chats.map(chat => chat.last_added)) }) }
+    room -= size(view)
+    outages.push(view)
+  }
+  return outages.length ? { outages, older_outages: more || undefined,
+    outages_next: Object.keys(recoveries).filter(name => outages.some(({ recovery }) => recovery === name)).map(name => recoveries[name]).join(' ') } : {}
 }
 
 export const tools = [
@@ -114,13 +153,16 @@ export const tools = [
   {
     command: 'chats', args: ['query'], name: 'list_chats', upfront: true, few: true,
     title: 'List chats',
-    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Its first cursor is the after value for wait_for_messages. To see whom the owner has not answered, leave unread out: last has from and my_reaction.`,
+    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages and outages. Its first cursor is the after value for wait_for_messages. To see whom the owner has not answered, leave unread out: last has from and my_reaction.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
       unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text, details]. quote in details is what it replies to. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
       offset: cursor.default(0).describe('next_offset from the last result. With unread, use before') },
     async call({ provider, people, local }, { unread, ...input }) {
-      if (unread) return { ...provider.snapshot(() => unreadPage(provider, people, input)), ...await provider.health(local), ...catchUp(provider, { always: false }) }
+      if (unread) return { ...provider.snapshot(() => {
+        const outages = input.before === undefined ? outagePage(provider, people, input) : {}
+        return { ...unreadPage(provider, people, input, pageSize - size(outages)), ...outages }
+      }), ...await provider.health(local), ...catchUp(provider, { always: false }) }
       return provider.snapshot(() => {
         const { limit = 20, offset } = input
         const { chats } = provider.listChats({ ...input, limit })

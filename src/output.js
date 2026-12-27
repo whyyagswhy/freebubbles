@@ -45,6 +45,13 @@ const formatCatchUp = ({ catch_up, last_catch_up, catch_up_failing_since, catch_
   `Catch-up: ${clean(catch_up)}${catch_up_failing_since ? ` since ${clean(catch_up_failing_since)}` : ''}${last_catch_up ? `, last one that worked: ${clean(last_catch_up)}` : ''}`,
   ...(catch_up_next ? [clean(catch_up_next)] : [])] : []
 
+const formatOutages = ({ outages = [], older_outages, outages_next }) => [
+  ...outages.flatMap(({ since, until, recovery, messages, chats = [], more_chats }) => [
+    `Outage ${clean(since)} to ${clean(until)}: ${messages ? `${messages} ${messages === 1 ? 'message' : 'messages'} in ${chats.length + (more_chats ?? 0)} ${chats.length + (more_chats ?? 0) === 1 ? 'chat' : 'chats'} came back` : clean(recovery)}`,
+    ...chats.map(({ chat, name, messages, last }) => `    ${label(name, chat)}  ${messages}, last: ${formatMessage(last)}`),
+    ...(more_chats ? [`    ${more_chats} more chats`] : [])]),
+  ...(older_outages ? [`${older_outages} older outages`] : []), ...(outages_next ? [clean(outages_next)] : [])]
+
 function formatStatus(command, result) {
   const lines = [
     `${result.mode}${result.problem ? ' (not working)' : result.connected ? ' (connected)' : ''}${result.access ? `  Access: ${result.access}` : ''}`,
@@ -140,7 +147,7 @@ export function formatOutput(command, result) {
       return formatSetup(result).join('\n')
     case 'chats':
       return [...(result.chats.length ? result.chats.map(formatChat) : ['No chats.']), ...(result.next_offset ? [`More: --offset ${result.next_offset}`] : result.older ? [`More: --before ${result.older}`] : []),
-        ...formatProblem(result), ...formatCatchUp(result)].join('\n')
+        ...formatOutages(result), ...formatProblem(result), ...formatCatchUp(result)].join('\n')
     case 'doctor':
     case 'status':
       return formatStatus(command, result)
