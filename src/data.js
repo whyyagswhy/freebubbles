@@ -409,8 +409,6 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
     CREATE TABLE IF NOT EXISTS catch_up (id INTEGER PRIMARY KEY CHECK (id=1), last TEXT, failing_since TEXT);
-    CREATE TABLE IF NOT EXISTS contact_refresh (id INTEGER PRIMARY KEY CHECK (id=1), auto INTEGER NOT NULL DEFAULT 0,
-      revision INTEGER NOT NULL DEFAULT 0, last TEXT, tried TEXT);
   `)
   migrateMessages(db)
   db.exec(`${indexes}; ${unreadIndex}`)
