@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { append, openDatabase } from '../src/data.js'
-import { cli, isolate, owner } from './support.js'
+import { cli, isolate, owner, service } from './support.js'
 
 async function start(t, args) {
   const child = spawn('bin/freebubbles', ['--mode', 'demo', '--json', ...args], {
@@ -31,6 +31,17 @@ async function port() {
   listener.close()
   return String(value)
 }
+
+test('the shipped server and the one in these tests keep an idle connection for two minutes', { timeout: 20000 }, async t => {
+  isolate(t)
+  const { listening } = await start(t, ['serve', '--port', await port()])
+  const { origin } = await service(t)
+  for (const server of [listening, origin]) {
+    const answer = await fetch(server + '/mcp')
+    await answer.text()
+    assert.equal(answer.headers.get('keep-alive'), 'timeout=120')
+  }
+})
 
 test('headless CLI starts the server, probes it and follows a local change after an approved send', { timeout: 20000 }, async t => {
   const home = isolate(t)
