@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { createConnection, createServer } from 'node:net'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -87,6 +88,20 @@ function startupFrames() {
   }
   if (FAKE_EVENTS) frames.push(...JSON.parse(readFileSync(FAKE_EVENTS, 'utf8')).map((frame, i) => [`script-${i}`, frame]))
   return frames
+}
+
+// The real engine always holds a connection to port 5223, except while FAKE_LINK_DOWN exists. Every address in 127.0.0.0/8 is local on Linux.
+if (process.platform === 'linux') {
+  const host = ['127', ...crypto.getRandomValues(new Uint8Array(3)).map(n => n % 253 + 1)].join('.')
+  const apple = createServer(socket => socket.unref().on('error', () => {}).resume()).on('error', () => {}).listen(5223, host).unref()
+  let link
+  const follow = () => {
+    const down = process.env.FAKE_LINK_DOWN && existsSync(process.env.FAKE_LINK_DOWN)
+    if (down) link = void link?.destroy()
+    else link ??= createConnection(5223, host).on('error', () => {}).unref()
+  }
+  apple.once('listening', follow)
+  if (process.env.FAKE_LINK_DOWN) setInterval(follow, 50).unref()
 }
 
 const uploads = new Map()

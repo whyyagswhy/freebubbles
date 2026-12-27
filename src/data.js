@@ -395,6 +395,7 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS receipts (message TEXT, sender TEXT, kind TEXT, time TEXT, PRIMARY KEY (message, sender, kind));
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
+    CREATE TABLE IF NOT EXISTS catch_up (id INTEGER PRIMARY KEY CHECK (id=1), last TEXT, failing_since TEXT);
   `)
   migrateMessages(db)
   db.exec(`${indexes}; ${unreadIndex}`)

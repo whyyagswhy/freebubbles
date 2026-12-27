@@ -93,7 +93,7 @@ If `keychain` is `needs_unlock`, old messages are locked, even when `next` says 
 
 ## Wake up on new messages
 
-`freebubbles wait --timeout 45 --json` returns when a message arrives, or with an empty list. Pass the returned `cursor` as `--after` in the next call, so you miss nothing.
+`freebubbles wait --timeout 45 --json` returns when a message arrives, or with an empty list. Pass the returned `cursor` as `--after` in the next call, so you miss nothing. An empty list with `problem` means that messages may not be arriving. Tell the owner once for each `problem_since`.
 
 To be started for new messages instead, find the command that starts you and reads its prompt from stdin. It gets the new messages as JSON. Ask the owner to run this in a terminal:
 
