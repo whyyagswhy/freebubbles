@@ -114,7 +114,7 @@ export class Archive {
 
   matchingChats(query, countUnread) {
     if (!query && !countUnread) return
-    let chats = this.db.prepare(`SELECT * FROM chats ${countUnread ? `WHERE id IN (SELECT chat FROM messages WHERE ${unreadRow})` : ''}`).all()
+    let chats = this.db.prepare(`SELECT * FROM chats c ${countUnread ? `WHERE EXISTS (SELECT 1 FROM messages WHERE chat=c.id AND ${unreadRow})` : ''}`).all()
     if (countUnread) chats = chats.filter(({ id }) => countUnread(id))
     if (query) {
       const matches = containing(query)

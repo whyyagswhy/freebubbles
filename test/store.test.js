@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { append } from '../src/data.js'
+import { append, indexSenders } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { isolate } from './support.js'
 
@@ -100,6 +100,17 @@ test('status uses a fast count for each table and a sequence lookup', t => {
   const { opcodes, result } = explain(t, store, () => store.status())
   assert.deepEqual(result, { live: false, writable: false, chats: 4, contacts: 0, messages: 6, cursor: 6 })
   assert.equal(opcodes.filter(op => op === 'Count').length, 3)
+})
+
+test('chats with unread messages are looked up one by one, also when messages are indexed by sender', t => {
+  const store = archive(t)
+  indexSenders(store.db)
+  const from = (id, chat, extra) => ({ id, chat, sender: 'peer', time: '2026-03-01T00:00:00Z', text: 'x', content: {}, ...extra })
+  append(store.db, { chats: [], messages: [from('new', 'b'), from('older', 'a'), from('answer', 'a', { sender: 'me' }), from('tapback', 'z', { reaction: 'like' })] })
+  const { plan, result } = explain(t, store, () => store.listChats({ unread: true, limit: 4, offset: 0 }))
+  assert.deepEqual(result.chats.map(({ id, unread }) => [id, unread]), [['b', 1]])
+  assert.match(plan, /SEARCH messages (EXISTS )?USING (COVERING )?INDEX unread \(chat=\?\)/)
+  assert.doesNotMatch(plan, /by_sender|SCAN messages/)
 })
 
 test('a second local reader sees committed rows during an exclusive write', t => {
