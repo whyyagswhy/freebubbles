@@ -9,7 +9,7 @@ Give your AI agent iMessage on Linux. It can read your chats, find old messages 
 
 ## Set it up
 
-Paste this to your agent. It names this GitHub project:
+To set up this GitHub project, paste this to your agent:
 
 ```text
 Set up whyyagswhy/freebubbles

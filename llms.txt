@@ -61,16 +61,13 @@ If you are on another computer, continue on the Linux machine over `ssh` if you 
 
 It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to the agent apps on that machine. Do not run it on the Mac. The owner's message has a different command for the Mac.
 
-It ends with `tell_owner`, a message for the owner. Send it word for word. Then add these two points in your own words, and wait until the owner says it is done:
-
-- To move the code to the Linux machine, connect to it with `ssh` from the Mac and paste it there, or use a password manager.
-- Setup may ask for the passcode of one of their Apple devices, to open old messages. They can press Enter to go without.
+It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
 
 ## 4. Check it
 
-Run `~/.local/bin/freebubbles status` on the Linux machine and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that iMessage works. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
+Run `~/.local/bin/freebubbles status` on the Linux machine and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that this machine is signed in to iMessage and no required step is left. It does not prove that texts get delivered. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
 
-Then tell the owner that iMessage works, and give two or three examples of what they can ask you.
+Then tell the owner that setup is done, and give two or three examples of what they can ask you.
 
 If anything stops or fails, run `freebubbles status` again. `next` is always the one thing to do.
 
