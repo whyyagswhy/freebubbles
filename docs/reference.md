@@ -151,6 +151,7 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 ## Photos and files
 
 - `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one. A file gets its name when it is complete. A save that is killed can leave a hidden `.freebubbles-….part` file in that folder. You can delete it when no save is running. On a disk without hard links, such as exFAT, a save that is killed can leave an incomplete file under the final name.
+- A remote app sends one file at a time, [from a card](remote.md#photos-and-files) where you choose it.
 - An iPhone HEIC photo is saved with a JPEG copy next to it (`jpeg` in the result). A Live Photo is saved with its video (`video`), unless it came from the iCloud import.
 - If a save is killed after the HEIC photo and before its JPEG, run the same command again. It downloads the photo again, compares every byte with the file that is there, keeps that file and adds what is missing. If the file is different, it is not changed. Into a folder, the photo is then saved under a new name. With an exact path you get `file_exists`, so choose a new name.
 

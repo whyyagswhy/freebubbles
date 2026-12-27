@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import express from 'express'
@@ -9,7 +9,7 @@ import pkg from '../package.json' with { type: 'json' }
 import { readAccess } from './access.js'
 import { check, directory } from './data.js'
 import { findAccess, keySecret, markUsed } from './grants.js'
-import { createServer, loadSkill, Session } from './mcp.js'
+import { cardType, createServer, loadSkill, Session, uiExtension } from './mcp.js'
 import { challenge, mountOAuth } from './oauth.js'
 import { listenPort } from './tunnel.js'
 
@@ -72,6 +72,20 @@ function rateLimit(limit) {
   }
 }
 
+// Whether the app shows cards. Newer clients say it in each request. Older ones say it once, so the session ID, which has no other
+// meaning here and gives no access, carries it to their later requests.
+const cardSession = 'cards-'
+const showsCards = capabilities => Boolean(capabilities?.extensions?.[uiExtension]?.mimeTypes?.includes?.(cardType))
+
+function cardsFor(req, res) {
+  if (!req.auth.connection) return false
+  const { method, params } = req.body ?? {}
+  if (method !== 'initialize') return showsCards(params?._meta?.['io.modelcontextprotocol/clientCapabilities']) || Boolean(req.headers['mcp-session-id']?.startsWith(cardSession))
+  const cards = showsCards(params?.capabilities)
+  if (cards) res.set('Mcp-Session-Id', cardSession + randomUUID())
+  return cards
+}
+
 function transport(factory) {
   const modern = toNodeHandler(createMcpHandler(async ({ authInfo }) => factory({ authInfo, skill: await loadSkill() }), { maxRequestBodySize: bodyLimit, legacy: 'reject', responseMode: 'json', logger: {} }))
   return [express.json({ limit: bodyLimit }), async (req, res) => {
@@ -85,6 +99,7 @@ function transport(factory) {
     if (req.body?.method === 'subscriptions/listen') {
       return res.status(404).json({ jsonrpc: '2.0', id: req.body.id ?? null, error: { code: -32601, message: 'Subscriptions unavailable.' } })
     }
+    req.auth = { ...req.auth, cards: cardsFor(req, res) }
     if (!await isLegacyRequest(await toWebRequest(req, req.body), req.body)) {
       return modern(req, res, req.body)
     }
@@ -167,6 +182,7 @@ export function remoteApplication(provider, { origin, via }) {
     if (!found) return
     markUsed(db, found)
     return {
+      connection: secret,
       access: () => token?.readOnly ? 'read' : findAccess(db, secret)?.access ?? 'read',
       guard() {
         const now = findAccess(db, secret)
