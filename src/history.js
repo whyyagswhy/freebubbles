@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { check, cloudRecords, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, recordFailed, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, isEvent, noteLoose, oldSenders, placeHistory, readAhead } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -37,7 +37,9 @@ function prepareStore(db) {
     CREATE TABLE IF NOT EXISTS import_items (id TEXT PRIMARY KEY, chat TEXT, direct TEXT, kind TEXT, sender TEXT,
       time TEXT, service TEXT, text TEXT, reply_to TEXT, reaction TEXT, files TEXT, event TEXT, target TEXT, data TEXT);
     CREATE TABLE IF NOT EXISTS import_pages AS SELECT * FROM import_items WHERE false;
-    CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER)`)
+    CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER);
+    INSERT INTO import_records SELECT record, id, coalesce(size, 0) FROM import_files
+      WHERE NOT EXISTS (SELECT 1 FROM import_records) ON CONFLICT DO NOTHING`)
   const missing = (table, ...names) => {
     const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(c => c.name)
     return names.filter(name => !columns.includes(name)).map(name => db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`))
@@ -100,37 +102,47 @@ async function stage(db, method, schema, save, phase = method) {
 
 async function fetchFile(db, record, path) {
   const result = await request('history-download', { files: { [record]: path } })
+  if (result?.error) return { retry: recordFailed(result.error) }
   try {
-    if (result?.error || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return false
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return { retry: true }
     if (!await intact(db, record, path)) {
       rmSync(path)
-      return false
+      return { retry: true }
     }
     chmodSync(path, 0o600)
-    return await savedDigest(path)
+    return { digest: await savedDigest(path) }
   } catch {
-    return false
+    return {}
+  }
+}
+
+async function fetchAny(db, directory, row) {
+  for (const { record, source, size } of cloudRecords(db, row)) {
+    const path = savedFile(directory, record)
+    const { digest, retry } = await fetchFile(db, record, path)
+    if (digest) return { state: 'downloaded', path, digest, source, size }
+    if (!retry) return
   }
 }
 
 async function download(db, directory) {
-  const pending = db.prepare(`SELECT message, part, state, json_extract(source,'$.cloud') record FROM attachments
+  const pending = db.prepare(`SELECT message, part, state, source FROM attachments
     WHERE json_extract(source,'$.cloud') IS NOT NULL AND coalesce(state,'') <> 'downloaded' ORDER BY state IS 'failed', rowid`).all()
-  const mark = db.prepare('UPDATE attachments SET state=?, path=?, digest=? WHERE message=? AND part=?')
-  const markAll = (rows, state, path, digest) => rows.length && retryBusy(db, () => transaction(db, () => {
-    for (const { message, part } of rows) mark.run(state, path, digest, message, part)
-  }), { worker: true })
+  // Meanwhile a part can be unsent or replaced by its live copy. Then this file is no longer the one that the part has.
+  const mark = db.prepare(`UPDATE attachments SET state=?, path=?, digest=?, source=coalesce(?, source), size=coalesce(?, size)
+    WHERE message=? AND part=? AND source=?`)
+  const markAll = (rows, { state, path = null, digest = null, source = null, size = null }) => rows.length && retryBusy(db, () => transaction(db, () =>
+    rows.reduce((marked, row) => marked + mark.run(state, path, digest, source, size, row.message, row.part, row.source).changes, 0)), { worker: true })
   let downloaded = 0
-  for (const [record, rows] of Map.groupBy(pending, row => row.record)) {
+  let failed = 0
+  for (const rows of Map.groupBy(pending, row => row.source).values()) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
-    await markAll(rows.filter(({ state }) => state !== 'failed'), 'failed', null, null)
-    const path = savedFile(directory, record)
-    const digest = await fetchFile(db, record, path)
-    if (!digest) continue
-    await markAll(rows, 'downloaded', path, digest)
-    downloaded += rows.length
+    await markAll(rows.filter(({ state }) => state !== 'failed'), { state: 'failed' })
+    const file = await fetchAny(db, directory, rows[0])
+    if (file) downloaded += await markAll(rows, file)
+    else failed += rows.length
   }
-  return { downloaded_attachments: downloaded, failed_attachments: pending.length - downloaded }
+  return { downloaded_attachments: downloaded, failed_attachments: failed }
 }
 
 function reconcileGroups(db) {
@@ -344,10 +356,14 @@ async function importHistory(db, { since, attachments, changes, account }) {
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
   const checksum = db.prepare('INSERT OR REPLACE INTO import_checksums VALUES (?,?)')
   const noChecksum = db.prepare('DELETE FROM import_checksums WHERE record=?')
+  const known = db.prepare(`INSERT INTO import_records VALUES (?,?,?)
+    ON CONFLICT(record) DO UPDATE SET guid=excluded.guid, size=excluded.size
+    WHERE guid<>excluded.guid OR size<>excluded.size`)
   await stage(db, 'history-attachments', cloudFile, f => {
     file.run(f.id, f.record, f.name ?? null, f.mime ?? null, f.uti ?? null, f.size ?? null)
     if (f.md5) checksum.run(f.record, f.md5)
     else noChecksum.run(f.record)
+    known.run(f.record, f.id, f.size ?? 0)
   })
   readAhead(db)
   const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff, account)), { worker: true })

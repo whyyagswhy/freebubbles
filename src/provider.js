@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, endsUnread, failedSms, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
+import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -1478,7 +1478,7 @@ export class OpenBubbles extends Reviewed {
           lost = Boolean(this.engine.failure)
           if (lost && again) throw error
           if (lost) await this.online()
-          result = { error: error.code }
+          result = { error: { code: error.code, reason: error.reason } }
         }
         worker.postMessage(result)
       }
@@ -1609,13 +1609,40 @@ export class OpenBubbles extends Reviewed {
       const reused = source.cloud && await copySaved(this.db, row, source.cloud, limit, temp)
       let result
       if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size }, undefined, signal)
-      else if (!reused) await this.engine.call('history-download', { files: { [source.cloud]: temp } }, undefined, signal)
+      else if (!reused) await this.fetchCloud(row, temp, signal)
       const info = lstatSync(temp, { throwIfNoEntry: false })
       check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
-      if (source.cloud && !reused && !await intact(this.db, source.cloud, temp)) throw problem('download_failed', 'wrong_checksum')
       return use(temp, { name: row.name, mime: row.mime, size: info.size }, video)
     })
+  }
+
+  async fetchCloud(row, temp, signal) {
+    let failure
+    for (const { record, source, size } of cloudRecords(this.db, row)) {
+      try {
+        await this.engine.call('history-download', { files: { [record]: temp } }, undefined, signal)
+        if (!lstatSync(temp, { throwIfNoEntry: false })?.isFile()) throw problem('download_failed')
+        if (!await intact(this.db, record, temp)) throw problem('download_failed', 'wrong_checksum')
+        if (source) await this.useRecord(row, source, size)
+        return
+      } catch (error) {
+        if (!recordFailed(error)) throw error
+        failure ??= error
+        rmSync(temp, { force: true })
+      }
+    }
+    throw failure
+  }
+
+  // Meanwhile the part can be unsent or replaced by its live copy, and then it stays that way. The file opens even if the disk is full.
+  async useRecord({ message, part, source: previous }, source, size) {
+    try {
+      await this.write(() => this.db.prepare(`UPDATE attachments SET source=?, size=?, state='remote', path=NULL, digest=NULL
+        WHERE message=? AND part=? AND source=?`).run(source, size, message, part, previous))
+    } catch (error) {
+      if (!cannotStore(error)) throw error
+    }
   }
 
   // A client can stop waiting for a large file and ask again. That call takes over the save that nobody waits for any more.
