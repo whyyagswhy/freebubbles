@@ -2,19 +2,23 @@
 
 > You are the agent. freebubbles gives an agent on Linux the owner's iMessage. Find out what is missing, ask for that, then install. The owner does two steps that need a person.
 
-It takes two computers, and no others:
+freebubbles needs two computers:
 
 - A Linux machine that stays on. freebubbles and the agent that uses it run there.
 - A Mac, for one step of the owner. It must be a real Mac, not a virtual machine.
 
-The owner also needs their Apple ID, and an Apple device that shows the sign-in code.
+You may be on either of them, or on a third one. The owner also needs their Apple ID, and an Apple device that shows the sign-in code.
 
 ## 1. Look at this computer
 
-Find out yourself what you can. These commands change nothing:
+Find out yourself what you can. These commands change nothing. On Linux or a Mac:
 
     uname -srm; hostname; cat /etc/os-release
     ~/.local/bin/freebubbles status
+
+On Windows, in PowerShell:
+
+    [Environment]::OSVersion.VersionString; hostname; wsl --list --verbose
 
 If `status` works, freebubbles is already installed here. Go to step 4. Otherwise find your case:
 
@@ -33,8 +37,11 @@ If `status` works, freebubbles is already installed here. Go to step 4. Otherwis
 Ask everything in one short message, and leave out what the owner already told you. Name the computer you are on. For example:
 
 - On Linux: "I can set this up here, on HOSTNAME. Does this machine stay on? And do you have a Mac ready that you can use?"
-- On a Mac: "Can we use this Mac for the one step that needs a Mac? And which Linux machine that stays on should run it?"
-- On Windows or anything else: "freebubbles needs a Linux machine that stays on. Do you have one? And do you have a Mac ready that you can use?"
+- On a Mac: "I am on your Mac, HOSTNAME. Can we use it for the one step that needs a Mac? And which Linux machine that stays on should run freebubbles? How do I reach it?"
+- On Windows, with or without WSL2: "I am on your Windows PC, HOSTNAME. freebubbles does not run on Windows itself. Do you have a Linux machine that stays on, and how do I reach it? Ubuntu on WSL2 on this PC is possible, but it is experimental, and WSL2 has to keep running. And do you have a Mac ready that you can use?"
+- On anything else: "freebubbles needs a Linux machine that stays on. Do you have one, and how do I reach it? And do you have a Mac ready that you can use?"
+
+Say in the same message that you will be able to read all their iMessage chats, and that what you read goes to the AI model you run on.
 
 Wait for the answers. If the owner has no Mac, tell them:
 
@@ -46,13 +53,18 @@ Without a Linux machine or a Mac, setup cannot finish. Say which one is missing 
 
 ## 3. Install on the Linux machine
 
+On WSL2, check that `ps -p 1 -o comm=` prints `systemd`. Without it, there is no background service. Ask the owner before you install WSL2, change its settings or restart it.
+
 If you are on another computer, continue on the Linux machine over `ssh` if you already have access. If not, ask the owner to paste "Set up whyyagswhy/freebubbles" to an agent on that machine, or to run this command there.
 
     curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
 
 It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to the agent apps on that machine. Do not run it on the Mac. The owner's message has a different command for the Mac.
 
-It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
+It ends with `tell_owner`, a message for the owner. Send it word for word. Then add these two points in your own words, and wait until the owner says it is done:
+
+- To move the code to the Linux machine, connect to it with `ssh` from the Mac and paste it there, or use a password manager.
+- Setup may ask for the passcode of one of their Apple devices, to open old messages. They can press Enter to go without.
 
 ## 4. Check it
 

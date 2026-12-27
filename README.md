@@ -18,7 +18,7 @@ Set up whyyagswhy/freebubbles
 Your agent checks which computer it is on and asks for what is missing. Then it installs freebubbles and sends you two steps:
 
 1. **On a Mac,** paste a command into Terminal. It copies a code.
-2. **On the Linux machine,** run `freebubbles setup`. Choose what the agent may do, paste the code and sign in with your Apple ID.
+2. **On the Linux machine,** run `freebubbles setup`. Choose what the agent may do, paste the code and sign in with your Apple ID. To open old messages, it may ask for the passcode of your iPhone or another Apple device.
 
 Keep the code private, and never put it or your password in a chat. If someone uses the code for spam, Apple can block that Mac.
 
@@ -51,7 +51,7 @@ Setup asks you to pick one:
 | `ask` | Read, and send after you approve each text in a terminal |
 | `read` | Only read |
 
-With each choice, the agent can read all your iMessage chats, and what it reads goes to the AI model it uses. Your messages stay on the Linux machine in plain text, next to the Apple sign-in. Anyone who copies those files can read your messages and send as you. [More about your data](docs/reference.md#where-data-lives)
+With each choice, the agent can read all your iMessage chats, and what it reads goes to the AI model it uses. Your messages stay on the Linux machine in plain text, next to the Apple sign-in. Anyone who copies those files can read your messages and send as you. Setup also joins iCloud Keychain, which holds the key to old messages. freebubbles does not read your saved passwords. [More about your data](docs/reference.md#where-data-lives)
 
 ## More
 
@@ -64,4 +64,4 @@ With each choice, the agent can read all your iMessage chats, and what it reads 
 
 The messaging engine comes from [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app) (Apache-2.0) and its iMessage library, [rustpush](https://github.com/OpenBubbles/rustpush) (SSPL v1). Setup downloads it separately. The code in this repository is [MIT](LICENSE).
 
-freebubbles is unofficial. Apple does not support it, and it is not affiliated with or endorsed by Apple or OpenBubbles. iMessage is a trademark of Apple Inc.
+freebubbles is unofficial. Apple does not support it. OpenBubbles says that, in extremely rare cases, [an account may be blocked](https://openbubbles.app/docs/faq.html#is-openbubbles-safe-to-use-x20). freebubbles is not affiliated with or endorsed by Apple or OpenBubbles. iMessage is a trademark of Apple Inc.
