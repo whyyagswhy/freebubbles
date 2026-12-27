@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
+import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -1780,7 +1780,8 @@ export class OpenBubbles extends Reviewed {
   async downloadTo({ out, ...ref }, placed) {
     const row = this.attachment(ref, { size: saveLimit })
     const chosen = out && destination(out, undefined, path => lacksJpeg(row, path))
-    return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
+    return this.withAttachment(ref, { size: saveLimit }, async (temp, found, video) => {
+      const file = chosen ? found : { ...found, name: nameOf(row) }
       // Made first, so that the photo and its JPEG get their names right after each other.
       const made = await makeJpeg(file, temp, `${temp}.jpg`)
       const target = chosen ?? destination(out ?? freeName(file.name), file.name)
@@ -1795,7 +1796,7 @@ export class OpenBubbles extends Reviewed {
       const extra = video && await this.saveVideo(video, path, `${temp}.mov`, resumed)
       if (extra?.video) placed(extra.video)
       const problem = [resumed && !jpeg && 'The photo was already saved, but its JPEG could not be made.', extra?.problem].filter(Boolean).join(' ')
-      return { ...file, path, jpeg, ...extra, ...(problem && { problem }) }
+      return { ...found, path, jpeg, ...extra, ...(problem && { problem }) }
     })
   }
 
