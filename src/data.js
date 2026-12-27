@@ -370,6 +370,7 @@ export function openDatabase(mode) {
       id INTEGER PRIMARY KEY CHECK (id=1), command TEXT, cwd TEXT, path TEXT, cursor INTEGER,
       last_run TEXT, last_error TEXT
     );
+    CREATE TABLE IF NOT EXISTS on_message_tries (seq INTEGER PRIMARY KEY, tries INTEGER, error TEXT, time TEXT);
     CREATE TABLE IF NOT EXISTS sms_forwarding (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER, time TEXT);
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);

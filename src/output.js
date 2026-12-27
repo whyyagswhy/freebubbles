@@ -41,6 +41,7 @@ function formatStatus(command, result) {
   ]
   if (result.remote) lines.push(`Remote: ${result.remote.url}${result.remote.reachable ? '' : `  ${clean(result.remote.problem)}`}`)
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
+  if (result.missed) lines.push(`Missed: ${result.missed}. ${clean(result.missed_next)}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
   lines.push(...formatHistory(result), ...formatSms(result))
   if (command === 'doctor') {

@@ -42,8 +42,11 @@ history unlock         Owner only. Open old messages with one device passcode. s
 freebubbles demo                  Show that chat`,
   'on-message': `on-message -- COMMAND ARGS     Owner only. The background service runs COMMAND with new messages as JSON on stdin
                        After a restart it can get the same messages again
-on-message             Show the command and its last error
-on-message --off       Remove it`,
+                       A message gets three tries. After that it counts as missed
+on-message             Show the command, its last error and how many messages it missed
+on-message --missed    Show the missed messages
+on-message --done N    Take them off the list, up to the cursor that --missed returned
+on-message --off       Remove the command`,
   update: `update [--auto | --no-auto]     Update now, or turn the daily update on or off`,
   setup: `setup                  Owner, in a terminal. Signs in, starts the background service and adds your agent
 Run it again at any time. It continues or repairs.

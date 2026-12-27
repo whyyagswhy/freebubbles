@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { runOnMessage, setOnMessage, showOnMessage } from '../src/on-message.js'
+import { clearOnMessage, forgetMissed, runOnMessage, setOnMessage, showMissed, showOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { cli, liveFixture } from './support.js'
 
@@ -142,6 +142,78 @@ test('on-message survives a command that cannot start and gives a new command it
   await until(() => readFileSync(log, 'utf8').split('B').length === 4)
   receive('c')
   await until(() => readFileSync(log, 'utf8').split('B').length === 5)
+})
+
+test('every message gets three tries, and a missed one stays listed until the agent takes it off', { timeout: 30000 }, async t => {
+  const { home, owner, reader, receive } = await pair(t)
+  const log = join(home, 'log')
+  const down = join(home, 'down')
+  writeFileSync(down, '')
+  setOnMessage(reader.db, ['sh', '-c', 'cat >> "$0"; test ! -f "$1"', log, down])
+  runOnMessage(owner, { retryDelay: 400 }).catch(() => {})
+  const runs = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
+  const tries = id => runs().filter(run => ids(run).includes(id)).length
+  receive('early')
+  await until(() => tries('early') === 2)
+  receive('late')
+  await until(() => showOnMessage(reader.db).missed === 2)
+  assert.deepEqual([tries('early'), tries('late')], [3, 3])
+  rmSync(down)
+  receive('next')
+  await until(() => tries('next') === 1 && showOnMessage(reader.db).last_error === null)
+  assert.equal(runs().at(-1).missed, 2)
+  assert.deepEqual(ids(runs().at(-1)), ['next'])
+  const list = showMissed(reader, rows => rows)
+  assert.deepEqual(list.messages.map(m => [m.id, m.tries, m.error]), [['early', 3, 'exit 1'], ['late', 3, 'exit 1']])
+  assert.match(list.next, new RegExp(`on-message --done ${list.cursor}\\b`))
+  assert.throws(() => forgetMissed(reader.db, NaN), { code: 'usage' })
+  assert.equal(forgetMissed(reader.db, 0).missed, 2)
+  assert.equal(forgetMissed(reader.db, list.cursor).missed, undefined)
+  assert.deepEqual(showMissed(reader, rows => rows).messages, [])
+})
+
+test('a page of long missed messages stays short, and its cursor clears only what it showed', { timeout: 30000 }, async t => {
+  const { owner, reader, receive } = await pair(t)
+  setOnMessage(reader.db, ['sh', '-c', 'exit 1'])
+  runOnMessage(owner, { retryDelay: 10 }).catch(() => {})
+  const sent = Array.from({ length: 12 }, (_, i) => `long-${i}`)
+  for (const id of sent) receive(id, { parts: [{ type: 'text', idx: 0, text: '"'.repeat(3000) }] })
+  await until(() => showOnMessage(reader.db).missed === sent.length)
+  const seen = []
+  for (let left = sent.length; left;) {
+    const page = showMissed(reader, rows => rows)
+    assert.ok(JSON.stringify(page).length < 30000)
+    seen.push(...ids(page))
+    left = forgetMissed(reader.db, page.cursor).missed ?? 0
+    assert.equal(left, page.left ?? 0)
+  }
+  assert.deepEqual(seen, sent)
+})
+
+test('changing or removing the command keeps what it left undone, and only that', { timeout: 30000 }, async t => {
+  const { home, owner, reader, receive } = await pair(t)
+  const log = join(home, 'log')
+  const slow = ['sh', '-c', 'cat > /dev/null; echo run >> "$0"; sleep 2; echo end >> "$0"', log]
+  const waiting = after => reader.arrivals({ after, limit: -1 }).messages
+  const lines = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []
+  setOnMessage(reader.db, slow)
+  runOnMessage(owner, { retryDelay: 10 }).catch(() => {})
+  receive('running')
+  await until(() => lines().length === 1)
+  receive('waiting')
+  await until(() => waiting(0).some(m => m.id === 'waiting'))
+  forgetMissed(reader.db, 999999)
+  setOnMessage(reader.db, ['sh', '-c', 'cat > /dev/null; echo new >> "$0"', log], waiting)
+  await until(() => lines().includes('end') && showOnMessage(reader.db).missed === 1)
+  const list = showMissed(reader, rows => rows)
+  assert.deepEqual(list.messages.map(m => [m.id, m.tries, m.error]), [['waiting', 0, 'not_started']])
+  receive('fresh')
+  await until(() => lines().includes('new') && showOnMessage(reader.db).last_run)
+  assert.deepEqual(lines(), ['run', 'end', 'new'], 'the new command never gets the old messages')
+  assert.equal(clearOnMessage(reader.db, waiting).missed, 1)
+  receive('after-off')
+  await until(() => waiting(0).some(m => m.id === 'after-off'))
+  assert.equal(showOnMessage(reader.db).missed, 1)
 })
 
 test('only an interactive terminal can set the on-message command, and anyone local can show or remove it', { timeout: 20000 }, t => {

@@ -3,6 +3,7 @@ import { check, id, Problem } from './data.js'
 import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
+import { countMissed } from './on-message.js'
 import { nextStep } from './setup.js'
 import { shrink } from './photo.js'
 import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
@@ -41,14 +42,14 @@ const size = value => JSON.stringify(value).length + 1
 const references = ['id', 'chat', 'to', 'reply_to']
 
 // A name or a file name can have any length. What would fill half a page alone is shortened, and says so.
-function bounded(view) {
+export function bounded(view) {
   if (size(view) <= pageSize / 2) return view
   return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' && !references.includes(key) ? value.slice(0, 100)
     : Array.isArray(value) ? value.slice(0, 5) : value)), truncated: true }
 }
 
 // Takes rows, newest first, until the page is full. The first one is always taken.
-function fill(rows, view, { room = pageSize, limit } = {}) {
+export function fill(rows, view, { room = pageSize, limit } = {}) {
   const found = []
   let used = 0
   for (const row of rows) {
@@ -97,7 +98,7 @@ export const tools = [
     title: 'Check iMessage status',
     description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
-      const left = state => local ? nextStep(state) : { next: state.connected ? undefined : setupFirst }
+      const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : setupFirst }
       if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
       const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
       const fault = provider.engine?.problem
