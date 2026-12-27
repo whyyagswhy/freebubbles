@@ -782,6 +782,26 @@ test('an imported text that is edited or unsent stays out of the unread ones unt
   assert.deepEqual(unreadIn(provider), ['waiting', 'edited'])
 })
 
+test('wait returns an edited import once, when the original arrives live', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const wait = after => invoke(provider, tools.find(tool => tool.name === 'wait_for_messages'), { chat: ann, after, timeout: 0 })
+  inDirect(fromCloud('older', 90), fromCloud('original', 50))
+  await provider.syncHistory()
+  const history = await wait(0)
+  assert.deepEqual(history.messages, [])
+  for (const n of [1, 2]) provider.record(direct(`revision ${n}`, 50 - n, { event: 'edit', target: 'original', part: 0 }))
+  assert.deepEqual(unreadIn(provider), [])
+  assert.deepEqual((await wait(0)).messages, [])
+  const original = direct('original', 50)
+  provider.record(original)
+  assert.deepEqual(unreadIn(provider), ['original'])
+  const arrival = await wait(history.cursor)
+  assert.deepEqual(arrival.messages.map(({ id, text, edited }) => [id, text, edited]), [['original', 'text revision 2', true]])
+  provider.record(original)
+  assert.deepEqual((await wait(arrival.cursor)).messages, [])
+  assert.deepEqual(cli('search', 'revision 2').messages.map(m => m.id), ['original'])
+})
+
 test('a leave that came before the chat record does not let an old record bring back who left', { timeout: 40000 }, async t => {
   const provider = await open(t)
   const dan = 'tel:+15550100004'
