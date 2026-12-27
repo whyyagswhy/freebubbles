@@ -96,7 +96,7 @@ export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
     title: 'Check iMessage status',
-    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. last_received is the time of the newest message from someone else that arrived live, missing if none has yet. connected alone does not show that messages arrive. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
+    description: `Check the connection, access (read, ask or send), sms (on, off, no_phone or unknown) and what is left to set up. last_received is when the newest live message from someone else was sent, missing if none came yet. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : setupFirst }
       const seen = () => provider.lastReceived && { last_received: isoSeconds(provider.lastReceived()) }
