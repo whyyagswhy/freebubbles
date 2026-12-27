@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { openDatabase, savedFile } from '../src/data.js'
@@ -212,3 +215,187 @@ for (const [change, event] of [['is unsent', unsend], ['arrives live', live]]) {
     })
   }
 }
+
+// Ends the import after the engine wrote the file and before the store says so.
+async function killImport(home, record, size) {
+  const child = spawn('bin/freebubbles', ['--json', 'history', 'import', '--attachments'], { stdio: 'ignore' })
+  const ended = once(child, 'exit')
+  const path = savedFile(join(home, 'openbubbles/attachments'), record)
+  const deadline = Date.now() + 30000
+  while (statSync(path, { throwIfNoEntry: false })?.size !== size) {
+    assert.ok(Date.now() < deadline && child.exitCode === null, 'the file did not arrive')
+    await sleep(20)
+  }
+  child.kill('SIGKILL')
+  assert.equal((await ended)[1], 'SIGKILL')
+  return path
+}
+const attachments = () => {
+  const db = openDatabase('openbubbles')
+  try {
+    return db.prepare('SELECT state, digest FROM attachments').all().map(row => ({ ...row }))
+  } finally {
+    db.close()
+  }
+}
+const interrupted = [{ state: 'failed', digest: null }]
+const silent = bytes => ({ ...has(bytes), silent: true })
+const short = md5(heic).slice(0, 16)
+
+test('a file that was complete when the import was killed opens after iCloud lost it', { timeout: 60000 }, async t => {
+  const { home, cloud, imports, save, asked, offline } = box(t)
+  cloud({ messages: [photo], files: [listed('old', { md5: short, size: 1 })], downloads: { old: silent(heic) } })
+  await killImport(home, 'old', heic.length)
+  assert.deepEqual(attachments(), interrupted)
+  offline()
+  const before = asked().length
+  assert.deepEqual(save(), heic)
+  const call = await agent(t)
+  assert.equal((await call('view_photo', { message: 'photo' })).content[1]?.type, 'image')
+  assert.deepEqual(readFileSync(JSON.parse((await call('save_attachment', { message: 'photo' })).content[0].text).path), heic)
+
+  const counted = () => {
+    const { downloaded_attachments, failed_attachments } = imports({}, '--attachments')
+    return [downloaded_attachments, failed_attachments]
+  }
+  assert.deepEqual([counted(), counted()], [[1, 0], [0, 0]])
+  assert.deepEqual(attachments(), [{ state: 'downloaded', digest: createHash('sha256').update(heic).digest('hex') }])
+  assert.equal(statSync(savedFile(join(home, 'openbubbles/attachments'), 'old')).mode & 0o777, 0o600)
+  assert.deepEqual(save(), heic)
+  assert.equal(asked().length, before)
+  assert.deepEqual(bubbles(), oneBubble)
+})
+
+test('a better record that was complete when the import was killed opens too', { timeout: 60000 }, async t => {
+  const { home, cloud, imports, save, offline } = box(t)
+  imports({ messages: [photo], files: [old] })
+  cloud({ files: [good], downloads: { good: silent(heic) } })
+  await killImport(home, 'good', heic.length)
+  assert.deepEqual(attachments(), interrupted)
+  offline()
+  assert.deepEqual(save(), heic)
+  const again = imports({ files: [old] }, '--attachments')
+  assert.deepEqual([again.downloaded_attachments, again.failed_attachments], [1, 0])
+  assert.deepEqual(save(), heic)
+  assert.deepEqual(bubbles(), oneBubble)
+})
+
+for (const [name, file, bytes] of [
+  ['part of the file', { md5: short }, heic.subarray(0, -1)],
+  ['another file', { md5: short }, Buffer.alloc(heic.length, 1)],
+  ['a file without a checksum', {}, heic],
+  ['a file with a shorter checksum than iCloud makes', { md5: short.slice(0, 8) }, heic]
+]) {
+  test(`${name} that a killed import left is still refused`, { timeout: 60000 }, async t => {
+    const { home, cloud, imports, save, offline } = box(t)
+    cloud({ messages: [photo], files: [listed('old', file)], downloads: { old: silent(bytes) } })
+    await killImport(home, 'old', bytes.length)
+    offline()
+    assert.equal(save().reason, 'no_asset')
+    const again = imports({}, '--attachments')
+    assert.deepEqual([again.downloaded_attachments, again.failed_attachments], [0, 1])
+    assert.deepEqual(attachments(), interrupted)
+    cloud({ downloads: { old: has(heic) } })
+    assert.deepEqual(save(), heic)
+  })
+}
+
+test('a file that a killed import left opens only for the file and checksum that iCloud lists now, and never through a link', { timeout: 60000 }, async t => {
+  const { home, cloud, imports, save, offline } = box(t)
+  const whole = listed('old', { md5: short })
+  cloud({ messages: [photo], files: [whole], downloads: { old: silent(heic) } })
+  const path = await killImport(home, 'old', heic.length)
+  offline()
+  for (const files of [[listed('old', { md5: md5(other) })], [listed('old')], [{ ...whole, id: 'guid-2' }]]) {
+    imports({ files })
+    assert.equal(save().reason, 'no_asset')
+  }
+  imports({ files: [whole] })
+  const outside = join(home, 'outside')
+  renameSync(path, outside)
+  for (const link of [symlinkSync, linkSync]) {
+    link(outside, path)
+    assert.equal(save().reason, 'no_asset')
+    assert.equal(imports({}, '--attachments').downloaded_attachments, 0)
+    rmSync(path)
+  }
+  renameSync(outside, path)
+  assert.deepEqual(save(), heic)
+
+  const provider = await receiver(t)
+  await provider.receive(unsend)
+  assert.equal(cli('download', 'photo').error.code, 'unknown_attachment')
+  assert.equal(imports({}, '--attachments').downloaded_attachments, 0)
+})
+
+// Made with Python and openssl from test/photo.heic, so that it does not repeat the code under test.
+const key = Buffer.from([...Array(32).keys()]).toString('base64')
+const signature = Buffer.from('81db514fd29904a564fdf1410f21d3657a670444e7', 'hex').toString('base64')
+const variant = { signature, object: 'gone', url: 'https://files.example.invalid/gone', key, size: heic.length }
+const expired = (...mmcs) => ({ ...live, parts: [{ ...live.parts[0], size: heic.length, source: { mmcs } }] })
+
+async function thenLive(t, event) {
+  const provider = await receiver(t)
+  await provider.receive(event)
+  provider.engine.close()
+  process.env.FAKE_MISSING = 'gone'
+}
+
+test('a saved photo still opens after a live copy of the same file that cannot be downloaded', { timeout: 60000 }, async t => {
+  const { imports, save, asked, offline } = box(t)
+  imports({ messages: [photo], files: [old], downloads: { old: has(heic) } }, '--attachments')
+  offline()
+  await thenLive(t, expired({ ...variant, size: 9, signature: 'c2ln' }, variant))
+  const before = asked().length
+  assert.deepEqual(save(), heic)
+  const call = await agent(t)
+  assert.equal((await call('view_photo', { message: 'photo' })).content[1]?.type, 'image')
+  assert.deepEqual(readFileSync(JSON.parse((await call('save_attachment', { message: 'photo' })).content[0].text).path), heic)
+
+  const again = imports({}, '--attachments')
+  assert.deepEqual([again.downloaded_attachments, again.failed_attachments], [0, 0])
+  assert.deepEqual(save(), heic)
+  assert.equal(asked().length, before)
+  assert.deepEqual(bubbles(), oneBubble)
+})
+
+test('a live copy that cannot be downloaded also gets the file that a killed import left', { timeout: 60000 }, async t => {
+  const { home, cloud, save, offline } = box(t)
+  cloud({ messages: [photo], files: [old], downloads: { old: silent(heic) } })
+  await killImport(home, 'old', heic.length)
+  offline()
+  await thenLive(t, expired(variant))
+  assert.deepEqual(save(), heic)
+})
+
+for (const [name, mmcs] of [
+  ['with another signature', [{ ...variant, signature: Buffer.alloc(21, 0x81).toString('base64') }]],
+  ['with another key', [{ ...variant, key: Buffer.alloc(32, 1).toString('base64') }]],
+  ['with a key of another length', [{ ...variant, key: 'a2V5' }]],
+  ['of another size', [{ ...variant, size: heic.length - 1 }]],
+  ['that also has a larger version', [variant, { ...variant, signature: 'c2ln', size: heic.length + 1 }]]
+]) {
+  test(`a saved photo is not used for a live copy ${name}`, { timeout: 60000 }, async t => {
+    const { imports, save } = box(t)
+    imports({ messages: [photo], files: [old], downloads: { old: has(heic) } }, '--attachments')
+    await thenLive(t, expired(...mmcs))
+    assert.equal(save().code, 'download_failed')
+  })
+}
+
+test('a saved photo that was changed, unsent or edited does not open for a live copy', { timeout: 60000 }, async t => {
+  const { home, imports, save } = box(t)
+  imports({ messages: [photo], files: [old], downloads: { old: has(heic) } }, '--attachments')
+  await thenLive(t, expired(variant))
+  const path = savedFile(join(home, 'openbubbles/attachments'), 'old')
+  for (const bytes of [heic.subarray(0, -1), Buffer.alloc(heic.length, 1)]) {
+    writeFileSync(path, bytes)
+    assert.equal(save().code, 'download_failed')
+  }
+  writeFileSync(path, heic)
+  assert.deepEqual(save(), heic)
+  await thenLive(t, { ...from, event: 'edit', id: 'edited', target: 'photo', part: 0, parts: expired({ ...variant, signature: 'c2ln' }).parts })
+  assert.equal(save().code, 'download_failed')
+  await thenLive(t, unsend)
+  assert.equal(cli('download', 'photo').error.code, 'unknown_attachment')
+})

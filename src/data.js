@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createCipheriv, createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { closeSync, constants, createReadStream, createWriteStream, lstatSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -29,6 +29,25 @@ export async function intact(db, record, path) {
   return hash.digest('hex').startsWith(listed.md5)
 }
 
+// An import can end after a file is complete and before the store says so. A part of a file looks the same on disk, so only a checksum
+// that iCloud lists for this record of this file shows that it is whole. iCloud has the first 8 bytes of the MD5.
+export async function provenWhole(db, { record, guid }, path) {
+  const listed = db.prepare(`SELECT 1 FROM import_checksums c JOIN import_records r ON r.record=c.record
+    WHERE c.record=? AND r.guid=? AND length(c.md5)>=16`).get(record, guid)
+  return Boolean(listed) && intact(db, record, path)
+}
+
+// Apple encrypts a live file with a key of its own, and the signature in the message is made from the encrypted bytes. So a copy that
+// gives the same signature with that key is the same file. A signature of another kind never matches. The engine takes the largest version.
+export async function provenLive(versions, path) {
+  const { signature, key, size } = versions.reduce((largest, version) => version.size > largest.size ? version : largest)
+  if (statSync(path).size !== size) return false
+  const cipher = createCipheriv('aes-256-ctr', Buffer.from(key, 'base64'), Buffer.alloc(16))
+  const hash = createHash('sha1').update('com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0')
+  for await (const chunk of createReadStream(path)) hash.update(cipher.update(chunk))
+  return Buffer.concat([Buffer.of(0x81), hash.digest()]).equals(Buffer.from(signature, 'base64'))
+}
+
 export async function savedDigest(path, copy, limit) {
   const folder = dirname(path)
   const parent = lstatSync(folder)
@@ -52,10 +71,9 @@ export async function savedDigest(path, copy, limit) {
 
 // iCloud can list a file again under another record, and only a download shows which record still has the file. So all of them stay
 // known, and the one that worked last comes first. The ID of the file has to be the same, so this never leads to another file.
-export function cloudRecords(db, { source }) {
-  const { cloud, guid = null } = JSON.parse(source)
+export function cloudRecords(db, { cloud, guid = null }) {
   const others = db.prepare('SELECT record, size FROM import_records WHERE guid=? AND record<>? ORDER BY rowid DESC').all(guid, cloud)
-  return [{ record: cloud }, ...others.map(({ record, size }) => ({ record, size, source: JSON.stringify({ cloud: record, guid }) }))]
+  return [{ record: cloud, guid }, ...others.map(({ record, size }) => ({ record, guid, size, source: JSON.stringify({ cloud: record, guid }) }))]
 }
 
 // Another record does not help against a lost connection or a limit.

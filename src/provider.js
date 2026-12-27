@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
+import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
@@ -553,14 +553,19 @@ function checkAttachment(row, { size, photo }) {
   check(row.size <= size, 'too_large', `The attachment is larger than ${size / 1024 ** 2} MiB.`)
 }
 
-async function copySaved(db, { state, digest, size }, record, limit, temp) {
-  if (state !== 'downloaded' || !digest || !record) return false
-  try {
-    const path = savedFile(dataPath('openbubbles/attachments'), record)
-    if (await savedDigest(path, temp, limit.size) === digest && (!size || statSync(temp).size === size) &&
-        await intact(db, record, temp)) return true
-  } catch {}
-  rmSync(temp, { force: true })
+// Whoever asks gets the copy, so each check reads that one and not the file it was made from.
+async function copySaved(db, { state, digest, size }, { cloud, guid, mmcs, imported = { cloud, guid } }, limit, temp) {
+  if (!imported.cloud) return false
+  const stored = async (record, copied) => record === cloud && state === 'downloaded' && copied === digest &&
+    (!size || statSync(temp).size === size) && intact(db, record, temp)
+  for (const listed of cloudRecords(db, imported)) {
+    try {
+      const copied = await savedDigest(savedFile(dataPath('openbubbles/attachments'), listed.record), temp, limit.size)
+      if (copied && (mmcs ? await provenLive(mmcs, temp)
+        : await stored(listed.record, copied) || await provenWhole(db, listed, temp))) return true
+    } catch {}
+    rmSync(temp, { force: true })
+  }
   return false
 }
 
@@ -677,8 +682,11 @@ function storeAttachments(db, message, parts) {
   const attachments = parts.filter(part => part.type === 'attachment')
   if (!attachments.length) return
   const put = db.prepare('INSERT OR REPLACE INTO attachments (message,part,name,mime,uti,size,source) VALUES (?,?,?,?,?,?,?)')
+  const known = db.prepare('SELECT source FROM attachments WHERE message=? AND part=?')
   for (const { idx, name, mime, uti, size, source } of attachments) {
-    put.run(message, idx, name, mime, uti, size, JSON.stringify(source))
+    // The file from iCloud that this part had. It only counts if it proves to be the same as the live one.
+    const { cloud, guid } = JSON.parse(known.get(message, idx)?.source ?? '{}')
+    put.run(message, idx, name, mime, uti, size, JSON.stringify({ ...source, ...(source.mmcs && cloud && { imported: { cloud, guid } }) }))
   }
 }
 
@@ -1679,13 +1687,13 @@ export class OpenBubbles extends Reviewed {
   async withAttachment(ref, limit, use, signal) {
     const row = this.attachment(ref, limit)
     return inWorkFolder(async temp => {
-      const { video, ...source } = JSON.parse(row.source)
-      const reused = source.cloud && await copySaved(this.db, row, source.cloud, limit, temp)
+      const { video, imported, ...source } = JSON.parse(row.source)
+      const reused = await copySaved(this.db, row, { ...source, imported }, limit, temp)
       let result
-      if (!source.cloud) result = await this.engine.call('download', { source, path: temp, limit: limit.size }, undefined, signal)
-      else if (!reused) await this.fetchCloud(row, temp, signal)
+      if (!reused && source.cloud) await this.fetchCloud(row, temp, signal)
+      else if (!reused) result = await this.engine.call('download', { source, path: temp, limit: limit.size }, undefined, signal)
       const info = lstatSync(temp, { throwIfNoEntry: false })
-      check(info?.isFile() && (source.cloud || info.size === result?.size) && info.size <= limit.size,
+      check(info?.isFile() && (reused || source.cloud || info.size === result?.size) && info.size <= limit.size,
         'download_failed', 'The attachment could not be downloaded. It may have expired. Try again later.')
       return use(temp, { name: row.name, mime: row.mime, size: info.size }, video)
     })
@@ -1693,7 +1701,7 @@ export class OpenBubbles extends Reviewed {
 
   async fetchCloud(row, temp, signal) {
     let failure
-    for (const { record, source, size } of cloudRecords(this.db, row)) {
+    for (const { record, source, size } of cloudRecords(this.db, JSON.parse(row.source))) {
       try {
         await this.engine.call('history-download', { files: { [record]: temp } }, undefined, signal)
         if (!lstatSync(temp, { throwIfNoEntry: false })?.isFile()) throw problem('download_failed')
