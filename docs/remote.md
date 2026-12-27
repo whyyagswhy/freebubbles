@@ -114,7 +114,7 @@ To look at a photo or keep the original, ask "show me the photo Sam sent" or "sa
 To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
 
 - The app must be able to show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and may not be limited to reading. Without cards, a remote app cannot send files.
-- The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity.
+- The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity. A finished one is deleted once the send went out, was denied or is `unconfirmed`. After a failed or expired try it stays for up to 30 minutes, so that you can try again.
 - **Sent** means that it went out. The card says **Delivered** or **Read** only if [the other person's address reported it](reference.md#delivered-and-read) before the card checked. Ask the app to check again later.
 
 The card to send is tested in Chromium, WebKit and Firefox, and the card to save in Chromium and WebKit. Both were tested with invented chats, not with a live account of an app or on a phone.
