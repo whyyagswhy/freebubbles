@@ -1,4 +1,4 @@
-# Remote access for Claude and ChatGPT
+# Remote access for Claude, ChatGPT and Capy
 
 An agent on the same machine does not need this. Use `freebubbles connect` there.
 
@@ -37,6 +37,14 @@ Claude Duet uses the same connector. The Free plan allows one custom connector a
 5. In a new chat, type `@` and pick it.
 
 [OpenAI's help page](https://help.openai.com/en/articles/12584461) lists Business, Enterprise and Edu. On Business, only admins and owners can add it. The page is not clear about Plus and Pro.
+
+## Add it to Capy
+
+Release 0.6.4 does not accept Capy and shows "Not connected" before it asks for a code. With the script install, run `freebubbles update`. With npm, Homebrew or the archive, wait for the next release and [update](install.md#other-install-methods).
+
+1. In [Settings, MCP & plugins](https://capy.ai/settings/mcp), add an MCP server and paste the address. Choose **Only you** as the owner, so that nobody else in your organization can use it.
+2. Keep **Streamable HTTP** and **Sign in**, then choose **Connect**.
+3. Type the pairing code and choose what Capy may do: read, ask or send.
 
 ## The pairing code
 

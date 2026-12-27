@@ -8,12 +8,14 @@ import { readScope, writeScope } from './mcp.js'
 const scopes = [readScope, writeScope]
 const apps = [
   { name: 'Claude', callback: /^https:\/\/claude\.ai\/api\/mcp\/auth_callback$/ },
-  { name: 'ChatGPT', callback: /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[\w-]{1,128})$/ }
+  { name: 'ChatGPT', callback: /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[\w-]{1,128})$/ },
+  { name: 'Capy', callback: /^https:\/\/capy\.ai\/web\/callbacks\/mcp$/ }
 ]
 const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/[\w./~-]*)?$/
 const documents = [
   'https://claude.ai/oauth/mcp-oauth-client-metadata',
-  'https://claude.ai/oauth/claude-code-client-metadata'
+  'https://claude.ai/oauth/claude-code-client-metadata',
+  'https://capy.ai/web/mcp/client-metadata.json'
 ]
 const chatgptDocument = /^https:\/\/chatgpt\.com\/oauth\/(?:[\w-]{1,128}\/)?client\.json$/
 
