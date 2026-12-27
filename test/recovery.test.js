@@ -481,6 +481,57 @@ test('an import still waits for each step of an SMS with a photo', { timeout: 30
   assert.equal(pushes().length, 1)
 })
 
+test('a text and a file go out before photos that still wait, and every photo arrives', { timeout: 30000 }, async t => {
+  const home = box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { engine } = owner
+  const order = []
+  const started = Promise.withResolvers()
+  const { write } = engine.output
+  engine.output.write = (line, ...rest) => {
+    const { method } = JSON.parse(line)
+    order.push(method)
+    if (method !== 'download') return write.call(engine.output, line, ...rest)
+    started.resolve()
+    return setTimeout(() => write.call(engine.output, line, ...rest), 400)
+  }
+  const photos = Array.from({ length: 4 }, (_, i) =>
+    engine.call('download', { source: { inline: 'eA==' }, path: join(home, `photo-${i}`), limit: 10 }))
+  await started.promise
+  const path = join(home, 'a.png')
+  writeFileSync(path, 'x')
+  const context = { provider: owner, people: new People(owner.db, owner.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: friend, files: [path] })).state, 'sent')
+  assert.equal((await act(context, 'send', { to: friend, text: 'also' })).state, 'sent')
+  assert.deepEqual((await Promise.all(photos)).map(({ size }) => size), [1, 1, 1, 1])
+  const calls = order.filter(method => ['upload', 'push', 'download'].includes(method))
+  assert.equal(calls[calls.indexOf('upload') + 1], 'push')
+  assert.equal(calls.filter(method => method === 'upload').length, 1)
+  assert.ok(calls.lastIndexOf('push') < calls.lastIndexOf('download'))
+  assert.equal(pushes().length, 2)
+})
+
+test('photos keep arriving while several agents ask for the status without a pause', { timeout: 20000 }, async t => {
+  const home = box(t)
+  const owner = open(t)
+  await owner.connect()
+  const { engine } = owner
+  const { write } = engine.output
+  engine.output.write = (line, ...rest) => setTimeout(() => write.call(engine.output, line, ...rest), 50)
+  let asking = true
+  t.after(() => { asking = false })
+  const agents = Array.from({ length: 3 }, async () => {
+    while (asking) await owner.sms()
+  })
+  await sleep(200)
+  const photos = Array.from({ length: 3 }, (_, i) =>
+    engine.call('download', { source: { inline: 'eA==' }, path: join(home, `photo-${i}`), limit: 10 }))
+  assert.equal(await Promise.race([Promise.all(photos).then(done => done.length), sleep(10000)]), 3)
+  asking = false
+  await Promise.all(agents)
+})
+
 test('a send that gave up cannot be approved later, and the same text can be sent again', { timeout: 40000 }, async t => {
   box(t)
   const provider = open(t)
