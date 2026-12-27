@@ -50,6 +50,17 @@ export async function savedDigest(path, copy, limit) {
   }
 }
 
+// iCloud can list a file again under another record, and only a download shows which record still has the file. So all of them stay
+// known, and the one that worked last comes first. The ID of the file has to be the same, so this never leads to another file.
+export function cloudRecords(db, { source }) {
+  const { cloud, guid = null } = JSON.parse(source)
+  const others = db.prepare('SELECT record, size FROM import_records WHERE guid=? AND record<>? ORDER BY rowid DESC').all(guid, cloud)
+  return [{ record: cloud }, ...others.map(({ record, size }) => ({ record, size, source: JSON.stringify({ cloud: record, guid }) }))]
+}
+
+// Another record does not help against a lost connection or a limit.
+export const recordFailed = ({ code, reason }) => code === 'download_failed' && !/^(http:|too_many_requests$)/.test(reason)
+
 export const savedFile = (folder, record) => join(folder, createHash('sha256').update(record).digest('hex'))
 
 export function dataPath(mode) {
@@ -377,6 +388,8 @@ export function openDatabase(mode) {
       PRIMARY KEY (message, part)
     );
     CREATE TABLE IF NOT EXISTS import_checksums (record TEXT PRIMARY KEY, md5 TEXT);
+    CREATE TABLE IF NOT EXISTS import_records (record TEXT PRIMARY KEY, guid TEXT, size INTEGER);
+    CREATE INDEX IF NOT EXISTS import_records_guid ON import_records(guid);
     CREATE TABLE IF NOT EXISTS import_ranges (first INTEGER PRIMARY KEY, last INTEGER);
     CREATE TABLE IF NOT EXISTS import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER);
     CREATE TABLE IF NOT EXISTS import_links (key TEXT, chat TEXT, PRIMARY KEY (key, chat));

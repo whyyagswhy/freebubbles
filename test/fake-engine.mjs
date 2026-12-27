@@ -197,9 +197,11 @@ for await (const line of requestLines()) {
       if (process.env.FAKE_HELPER) endWithHelper()
       process.exit(134)
     }
+    const { downloads } = process.env.FAKE_ICLOUD ? icloud() : {}
     if (record === process.env.FAKE_MISSING) emit({ id, error: 'download_failed', reason: process.env.FAKE_REASON ?? 'no_record' })
+    else if (downloads && !downloads[record]?.bytes) emit({ id, error: 'download_failed', reason: downloads[record]?.reason ?? 'no_asset' })
     else {
-      writeFileSync(path, process.env.FAKE_HISTORY_BYTES ?? 'bytes', { mode: 0o644 })
+      writeFileSync(path, downloads ? Buffer.from(downloads[record].bytes, 'base64') : process.env.FAKE_HISTORY_BYTES ?? 'bytes', { mode: 0o644 })
       emit({ id, result: { downloaded: 1 } })
     }
   } else if (method === 'keychain-status') {
