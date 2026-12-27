@@ -277,6 +277,58 @@ test('an interrupted import resumes from its token and restarts after a stalled 
   assert.ok(resumed.includes('history-messages page2'))
 })
 
+for (const version of ['this version', '0.6.3']) {
+  test(`an item that iCloud lists twice is imported once, as it came first, when an import that ${version} began goes on`, t => {
+    const home = fixture(t)
+    process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+    process.env.FAKE_LOG = join(home, 'requests')
+    const chat = 'mailto:history@example.invalid'
+    const row = (id, text) => ({ id, chat: 'history', sender: chat, time: '2025-01-01T00:00:00Z', text })
+    const cloud = messages => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+      chats: [{ id: chat, keys: ['history'], members: [chat] }], messages, page_size: 2
+    }))
+    const rows = [row('twice', 'first copy'), row('a', 'a'), row('b', 'b'), row('twice', 'second copy'), row('a', 'late copy')]
+    cloud(rows)
+    assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+    process.env.FAKE_FAILURE = 'history_failed'
+    assert.equal(cli('history', 'import').error.code, 'history_failed')
+    delete process.env.FAKE_FAILURE
+    if (version === '0.6.3') {
+      const db = openDatabase('openbubbles')
+      db.exec(`INSERT INTO import_items SELECT * FROM import_pages; DROP TABLE import_pages;
+        UPDATE import_state SET phase='history-messages' WHERE phase='history-pages'`)
+      db.close()
+    }
+    assert.equal(catchUp().imported_messages, 3)
+    assert.equal(requests(home).filter(line => line.trim() === 'history-messages').length, 1)
+    const texts = () => ['twice', 'a', 'b'].map(id => stored(id).text)
+    assert.deepEqual(texts(), ['first copy', 'a', 'b'])
+    cloud([...rows, row('b', 'later copy'), row('new', 'new'), row('new', 'newer copy')])
+    assert.equal(catchUp().imported_messages, 1)
+    assert.deepEqual([...texts(), stored('new').text], ['first copy', 'a', 'b', 'new'])
+    assert.equal(cli('history', 'import').imported_messages, 0)
+  })
+}
+
+test('a first import does not write its store many times over', { skip: process.platform !== 'linux', timeout: 60000 }, async t => {
+  const home = fixture(t)
+  process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+  const chat = 'mailto:history@example.invalid'
+  const messages = Array.from({ length: 12000 }, (_, i) => ({ id: createHash('sha256').update(String(i)).digest('hex').slice(0, 36),
+    chat: 'history', sender: chat, time: new Date(1.7e12 - i * 60000).toISOString(), text: `message ${i}` }))
+  writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({ chats: [{ id: chat, keys: ['history'], members: [chat] }], messages, page_size: 100 }))
+  assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const bytes = () => Number(/^wchar: (\d+)/m.exec(readFileSync('/proc/self/io', 'utf8'))[1])
+  const before = bytes()
+  assert.equal((await provider.syncHistory()).imported_messages, messages.length)
+  const written = bytes() - before
+  const { size } = provider.db.prepare('SELECT page_count * page_size size FROM pragma_page_count, pragma_page_size').get()
+  assert.ok(written < size * 5, `${written} bytes written for a store of ${size}`)
+})
+
 function catchUp() {
   const child = spawnSync(process.execPath, ['-e', `
     import { openProvider } from './src/provider.js'

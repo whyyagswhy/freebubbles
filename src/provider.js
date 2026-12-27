@@ -1265,7 +1265,7 @@ export class OpenBubbles extends Reviewed {
           continue
         }
         if (!request.method) return request
-        const { method, ...params } = request
+        const { method, phase, ...params } = request
         let result, dispatched = false
         try {
           result = await this.historyPage(method, params, patience, () => { dispatched = true })
@@ -1275,7 +1275,7 @@ export class OpenBubbles extends Reviewed {
             this.db.exec('PRAGMA busy_timeout=0')
             try {
               this.db.prepare('UPDATE import_state SET stalled=stalled-1 WHERE phase=? AND token=? AND done=0 AND stalled>0')
-                .run(method, params.token)
+                .run(phase, params.token)
             } catch {} finally {
               this.db.exec('PRAGMA busy_timeout=5000')
             }
