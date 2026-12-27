@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
-import { cli, isolate, liveFixture } from './support.js'
+import { cli, isolate, liveFixture, withoutAccount } from './support.js'
 
 const linux = { skip: process.platform !== 'linux' }
 const code = 'T0FCc3ludGhldGlj'
@@ -22,6 +22,11 @@ function fresh(t, steps) {
   writeFileSync(join(home, 'steps'), JSON.stringify(steps))
   process.env.FAKE_KEYCHAIN = 'joined'
   return home
+}
+
+function loseAccount(t) {
+  process.env.NODE_OPTIONS = withoutAccount
+  t.after(() => { delete process.env.NODE_OPTIONS })
 }
 
 function drive(home, answers, ...args) {
@@ -259,6 +264,24 @@ test('Ctrl+C at a hidden question of a new sign-in leaves the background service
     assert.equal(existsSync(join(home, 'started')), true, steps[0])
   }
   assert.equal(readFileSync(join(home, 'openbubbles/history'), 'utf8'), 'wanted\n', 'Ctrl+C is not a choice to go without old messages')
+})
+
+test('without an account name, status tells the owner the user ID and makes up no name', t => {
+  fresh(t, [])
+  assert.match(cli('status').tell_owner, /^2\. On \S+, as the user \S+, run:$/m)
+  loseAccount(t)
+  assert.match(cli('status').tell_owner, new RegExp(`^2\\. On \\S+, as the user with ID ${process.getuid()}, which has no account name there, run:$`, 'm'))
+})
+
+test('without an account name, setup finishes and does not ask for a sudo password that cannot help', linux, t => {
+  const home = fresh(t, ['done'])
+  serviceManager(t, home, 'no')
+  loseAccount(t)
+  const child = drive(home, [ask(''), paste, ...login], 'setup')
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout.trim().split('\n').at(-1), /^Next: Tell your agent that setup is done\./)
+  assert.equal(existsSync(join(home, 'sudo.calls')), false)
+  assert.equal(cli('status').connected, true)
 })
 
 test('setup starts the background service, restarts it on a second run, stops it for a new sign-in and turns on linger', linux, t => {

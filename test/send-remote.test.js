@@ -12,7 +12,7 @@ import { changeAccess, createKey, findConnection } from '../src/grants.js'
 import { openProvider } from '../src/provider.js'
 import { remoteApplication } from '../src/server.js'
 import { sweep } from '../src/transfers.js'
-import { cli, liveFixture } from './support.js'
+import { cli, liveFixture, withoutAccount } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
 const slow = { timeout: 120000 }
@@ -71,9 +71,9 @@ async function machines(t, { access = 'send', group, frames } = {}) {
     writeFileSync(join(there, 'work', name), bytes)
     return name
   }
-  box.run = (args, { FREEBUBBLES_KEY = key, ...options } = {}) => {
+  box.run = (args, { FREEBUBBLES_KEY = key, NODE_OPTIONS = '', ...options } = {}) => {
     const child = spawn(process.execPath, [join(process.cwd(), 'bin/freebubbles'), 'send', ...args],
-      { cwd: join(there, 'work'), env: { PATH: '/usr/bin:/bin', HOME: there, TMPDIR: tmpdir(), FREEBUBBLES_KEY }, stdio: ['ignore', 'pipe', 'pipe'], ...options })
+      { cwd: join(there, 'work'), env: { PATH: '/usr/bin:/bin', HOME: there, TMPDIR: tmpdir(), FREEBUBBLES_KEY, NODE_OPTIONS }, stdio: ['ignore', 'pipe', 'pipe'], ...options })
     let output = ''
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk })
     const done = once(child, 'close').then(([code]) => {
@@ -114,6 +114,16 @@ test('another machine sends its own file with one command, byte for byte, and ke
   const before = box.calls.length
   assert.equal((await box.send(['A Friend', '--file', box.file('big.bin', Buffer.alloc(25 * 1024 ** 2 + 1))])).error.code, 'invalid_file')
   assert.equal(box.calls.length, before)
+})
+
+test('a machine whose user ID has no account name sends its file too', slow, async t => {
+  const box = await machines(t)
+  const bytes = randomBytes(2000)
+  const name = box.file('map.pdf', bytes)
+  const help = await box.run(['--help'], { NODE_OPTIONS: withoutAccount }).done
+  assert.deepEqual([help.code, /--remote ADDRESS/.test(help.output)], [0, true], help.output)
+  assert.equal((await box.send(['A Friend', '--file', name], { NODE_OPTIONS: withoutAccount })).state, 'sent')
+  assert.deepEqual([uploaded(), pushes().length, readdirSync(box.there)], [[sha256(bytes)], 1, ['work']])
 })
 
 test('the access of the key decides: ask waits for the owner, and read sends and stores nothing', slow, async t => {

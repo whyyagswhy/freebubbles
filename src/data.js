@@ -2,7 +2,7 @@ import { createCipheriv, createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { closeSync, constants, createReadStream, createWriteStream, lstatSync, mkdirSync, openSync, readSync, statfsSync, statSync, readFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -80,6 +80,15 @@ export function cloudRecords(db, { cloud, guid = null }) {
 export const recordFailed = ({ code, reason }) => code === 'download_failed' && !/^(http:|too_many_requests$)/.test(reason)
 
 export const savedFile = (folder, record) => join(folder, createHash('sha256').update(record).digest('hex'))
+
+// A container can run with a user ID that has no entry in the user database. Then there is no name, and nothing may guess one.
+export function accountName() {
+  try {
+    return userInfo().username
+  } catch (error) {
+    if (error.info?.code !== 'ENOENT') throw error
+  }
+}
 
 export function dataPath(mode) {
   const root = process.env.FREEBUBBLES_HOME || join(homedir(), '.local', 'share', 'freebubbles')

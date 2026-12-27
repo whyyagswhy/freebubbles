@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
-import { homedir, hostname, userInfo } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { accessChoices, accessChosen, readAccess, saveAccess } from './access.js'
 import { connect, installedClients } from './connect.js'
-import { check, dataPath, directory, Problem } from './data.js'
+import { accountName, check, dataPath, directory, Problem } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
 import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
@@ -15,7 +15,6 @@ import { importRunning, OpenBubbles, receiverRunning, waitForInterval } from './
 const macCommand = 'curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code'
 const live = 'openbubbles'
 const codePath = state => join(state, 'activation-code')
-const { username } = userInfo()
 const signedIn = state => existsSync(join(state, 'account.plist'))
 
 export function self() {
@@ -96,7 +95,7 @@ export function catchUp(provider, { always = true } = {}) {
 // Whether a catch-up can still bring what was sent during an outage. If they fail, or old messages are locked or skipped, nobody can tell.
 export const catchesUp = provider => ['waiting', 'running', 'done'].includes(catchUp(provider).catch_up)
 
-const place = () => `On ${hostname()}, as the user ${username}, run:`
+const place = () => `On ${hostname()}, as the user ${accountName() ?? `with ID ${process.getuid()}, which has no account name there`}, run:`
 
 function signInMessage(run, state) {
   const code = existsSync(codePath(state))
@@ -162,7 +161,7 @@ export function nextStep({ connected, keychain, history, provider, error, owner 
     return { ...old, history_next: undefined, ...send(`Old messages are still locked, and messages from while this machine is offline can be missing. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
   }
   if (service.linger === false) {
-    return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, someone who may use sudo runs there:\n   sudo loginctl enable-linger ${username}`) }
+    return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, someone who may use sudo runs there:\n   sudo loginctl enable-linger ${accountName()}`) }
   }
   return { ...old, next: owner ? start || 'Tell your agent that setup is done.' : `Ready. Try ${run} chats.` }
 }

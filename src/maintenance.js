@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, release, userInfo } from 'node:os'
+import { homedir, release } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { check, dataPath } from './data.js'
+import { accountName, check, dataPath } from './data.js'
 import { configured } from './engine.js'
 
 const kernel = release()
@@ -187,8 +187,11 @@ WantedBy=timers.target
   return { unit: name, enabled: enable }
 }
 
+// Linux keeps this setting for accounts only. Without one, loginctl can neither show it nor turn it on.
 export function lingers() {
-  const { status, stdout, stderr } = spawnSync('loginctl', ['show-user', userInfo().username, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
+  const name = accountName()
+  if (!name) return
+  const { status, stdout, stderr } = spawnSync('loginctl', ['show-user', name, '--property=Linger', '--value'], { encoding: 'utf8', timeout: 10000 })
   if (status === 0) return stdout.trim() === 'yes'
   return /not logged in or lingering/.test(stderr) ? false : undefined
 }
@@ -197,7 +200,7 @@ export function keepRunning(owner = false) {
   if (lingers() === false) spawnSync('loginctl', ['--no-ask-password', 'enable-linger'], { stdio: 'ignore', timeout: 10000 })
   if (!owner || lingers() !== false) return
   console.log('To keep messages coming after you log out, Linux may ask for the password of this machine.')
-  spawnSync('sudo', ['loginctl', 'enable-linger', userInfo().username], { stdio: 'inherit' })
+  spawnSync('sudo', ['loginctl', 'enable-linger', accountName()], { stdio: 'inherit' })
 }
 
 export function stopService() {

@@ -47,6 +47,17 @@ export function liveFixture(t) {
   return home
 }
 
+// For NODE_OPTIONS: a user ID without an entry in the user database, as in a container that runs with an arbitrary one.
+export const withoutAccount = `--import data:text/javascript,${encodeURIComponent(`
+  import os from 'node:os'
+  import { syncBuiltinESMExports } from 'node:module'
+  os.userInfo = () => {
+    throw Object.assign(new Error('A system error occurred: uv_os_get_passwd returned ENOENT (no such file or directory)'),
+      { code: 'ERR_SYSTEM_ERROR', info: { errno: -2, code: 'ENOENT', message: 'no such file or directory', syscall: 'uv_os_get_passwd' } })
+  }
+  syncBuiltinESMExports()
+`)}`
+
 export function cli(...args) {
   const child = spawnSync('bin/freebubbles', ['--json', ...args], { encoding: 'utf8', timeout: 10000 })
   const result = JSON.parse(child.stdout)

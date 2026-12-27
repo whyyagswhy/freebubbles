@@ -3,10 +3,9 @@ import { lookup } from 'node:dns/promises'
 import { readFileSync } from 'node:fs'
 import { get } from 'node:https'
 import { get as getLocal } from 'node:http'
-import { userInfo } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { prepareTunnel } from './cloudflare.js'
-import { check, Problem } from './data.js'
+import { accountName, check, Problem } from './data.js'
 
 export function listenPort(value) {
   const port = Number(value)
@@ -65,7 +64,11 @@ function funnelState(origin, port) {
   return { used, ours, alone, open: ours && config.AllowFunnel?.[name] === true }
 }
 
-const operator = () => `This user may not change Tailscale. Run once: sudo tailscale set --operator=${userInfo().username}.`
+function operator() {
+  const name = accountName()
+  if (name) return `This user may not change Tailscale. Run once: sudo tailscale set --operator=${name}.`
+  return `This user may not change Tailscale. Tailscale allows users by account name, and user ID ${process.getuid()} has none on this machine. Whoever manages the machine adds an account with this ID, then runs once with its name: sudo tailscale set --operator=NAME.`
+}
 
 function openFunnel({ origin, port }) {
   const before = funnelState(origin, port)
