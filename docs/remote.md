@@ -46,6 +46,21 @@ Release 0.6.4 does not accept Capy and shows "Not connected" before it asks for 
 2. Keep **Streamable HTTP** and **Sign in**, then choose **Connect**.
 3. Type the pairing code and choose what Capy may do: read, ask or send.
 
+## Add it to another app
+
+Release 0.6.4 accepts only the last row of this table. For the others, update as for Capy above. Then add the address as a remote MCP server in the app, choose OAuth or sign in, and type the pairing code.
+
+| App | freebubbles accepts it when the sign-in returns to |
+| --- | --- |
+| Antigravity | `antigravity.google` or `antigravity.google.com` |
+| Grok Bot, Grok Build (was Cursor) | `www.cursor.com`, or this computer |
+| Grok | `grok.com` or `console.x.ai` |
+| VS Code | This computer. Sign-in through `vscode.dev` is refused |
+| Copilot CLI, OpenCode, Zed, goose | This computer |
+| Claude Code, Codex, and apps that register themselves and sign in on this computer, such as Gemini CLI | This computer |
+
+These follow what each app publishes. They are tested with invented chats, not with a live account of each app. The sign-in page shows where you return to. Grok Bot and Grok Build share one identity, so freebubbles cannot tell them apart.
+
 ## The pairing code
 
 A code connects one app and lasts 10 minutes. For another app, or if the code ran out, run `freebubbles remote on` again. An agent may run it for you, but its code allows at most what agents on that machine may do.

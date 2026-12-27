@@ -9,18 +9,32 @@ const scopes = [readScope, writeScope]
 const apps = [
   { name: 'Claude', callback: /^https:\/\/claude\.ai\/api\/mcp\/auth_callback$/ },
   { name: 'ChatGPT', callback: /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[\w-]{1,128})$/ },
-  { name: 'Capy', callback: /^https:\/\/capy\.ai\/web\/callbacks\/mcp$/ }
+  { name: 'Capy', callback: /^https:\/\/capy\.ai\/web\/callbacks\/mcp$/ },
+  { name: 'Antigravity', callback: /^https:\/\/antigravity\.google(?:\/oauth-callback|\.com\/oauth\/callback)$/ },
+  { name: 'cursor.com', callback: /^https:\/\/www\.cursor\.com\/(?:agents|bot)\/mcp\/oauth\/callback$/ },
+  { name: 'Grok', callback: /^https:\/\/(?:grok\.com|console\.x\.ai)\/connectors-oauth-exchange-code\/$/ }
 ]
 const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/[\w./~-]*)?$/
 const documents = [
   'https://claude.ai/oauth/mcp-oauth-client-metadata',
   'https://claude.ai/oauth/claude-code-client-metadata',
-  'https://capy.ai/web/mcp/client-metadata.json'
+  'https://capy.ai/web/mcp/client-metadata.json',
+  'https://antigravity.google/oauth/client-metadata.json',
+  'https://cursor.com/oauth/mcp-client.json',
+  'https://grok.com/oauth/mcp-client.json',
+  'https://vscode.dev/oauth/client-metadata.json',
+  'https://github.com/copilot/cli/client-metadata.json',
+  'https://opencode.ai/oauth/opencode/client.json',
+  'https://zed.dev/oauth/client-metadata.json',
+  'https://goose-docs.ai/oauth/client-metadata.json'
 ]
 const chatgptDocument = /^https:\/\/chatgpt\.com\/oauth\/(?:[\w-]{1,128}\/)?client\.json$/
 
 const webApp = uri => apps.find(app => app.callback.test(uri))
 const isLocal = uri => loopback.test(uri) && URL.canParse(uri)
+const known = uri => Boolean(isLocal(uri) || webApp(uri))
+const withKind = document => Array.isArray(document?.redirect_uris) && document.redirect_uris.every(isLocal) ?
+  { application_type: 'native', ...document } : document
 const sameKind = uris => uris.length > 0 && (uris.every(isLocal) || uris.every(webApp))
 
 function registerClient(ctx) {
@@ -56,8 +70,9 @@ export function mountOAuth(app, provider, origin) {
       try {
         const res = await fetch(url, options)
         if (res.status !== 200) throw new Error(`http ${res.status}`)
-        await lastGood.upsert(String(url), { document: await res.clone().json() }, idleLife)
-        return res
+        const document = withKind(await res.json())
+        await lastGood.upsert(String(url), { document }, idleLife)
+        return Response.json(document, { headers: { 'cache-control': res.headers.get('cache-control') ?? '' } })
       } catch (error) {
         const saved = await lastGood.find(String(url))
         if (!saved) throw error
@@ -80,7 +95,7 @@ export function mountOAuth(app, provider, origin) {
       clientIdMetadataDocument: {
         enabled: true, ack: 'draft-03',
         allowFetch: (ctx, id) => documents.includes(id) || chatgptDocument.test(id),
-        allowClient: (ctx, client) => sameKind(client.redirectUris) && client.clientAuthMethod === 'none'
+        allowClient: (ctx, client) => client.redirectUris.some(known) && client.clientAuthMethod === 'none'
       },
       revocation: {
         enabled: true,
@@ -107,6 +122,9 @@ export function mountOAuth(app, provider, origin) {
       { accountId: sub, claims: async () => ({ sub }) } : undefined
   })
   oidc.proxy = true
+  oidc.on('authorization.error', ({ oidc: { params }, query }, error) => {
+    if (!known(params?.redirect_uri ?? query.redirect_uri)) error.allow_redirect = false
+  })
   app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'],
     (req, res) => res.json({ resource, authorization_servers: [origin], scopes_supported: scopes,
       bearer_methods_supported: ['header'], resource_name: 'freebubbles' }))
@@ -122,7 +140,7 @@ export function mountOAuth(app, provider, origin) {
     const { uid, params } = interaction
     const client = await oidc.Client.find(params.client_id)
     const asked = String(params.scope).split(' ')
-    if (req.params.uid !== uid || !client?.redirectUriAllowed(params.redirect_uri) || params.resource !== resource ||
+    if (req.params.uid !== uid || !client?.redirectUriAllowed(params.redirect_uri) || !known(params.redirect_uri) || params.resource !== resource ||
         !asked.includes(readScope) || asked.some(s => ![...scopes, 'openid', 'offline_access'].includes(s))) {
       return consentPage(res.status(403), { ended: 'The app sent a request that freebubbles does not accept. Go back and connect again.' })
     }

@@ -20,7 +20,20 @@ const documents = [
     token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
     grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
     token_endpoint_auth_signing_alg: 'RS256', jwks_uri: 'https://chatgpt.com/oauth/jwks.json' }),
-  document('https://capy.ai/web/mcp/client-metadata.json', ['https://capy.ai/web/callbacks/mcp'], { client_name: 'Capy' })
+  document('https://capy.ai/web/mcp/client-metadata.json', ['https://capy.ai/web/callbacks/mcp'], { client_name: 'Capy' }),
+  document('https://cursor.com/oauth/mcp-client.json', ['https://www.cursor.com/agents/mcp/oauth/callback', 'https://www.cursor.com/bot/mcp/oauth/callback',
+    'https://grok.com/connectors-oauth-exchange-code/', 'http://localhost:8787/callback', 'http://127.0.0.1:8787/callback'], { client_name: 'Cursor' }),
+  document('https://grok.com/oauth/mcp-client.json', ['https://grok.com/connectors-oauth-exchange-code/', 'https://console.x.ai/connectors-oauth-exchange-code/',
+    'http://localhost:8787/callback', 'http://127.0.0.1:8787/callback'], { client_name: 'Grok' }),
+  document('https://vscode.dev/oauth/client-metadata.json', ['http://127.0.0.1:33418/', 'https://vscode.dev/redirect'], { client_name: 'Visual Studio Code',
+    application_type: 'native', grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'] }),
+  document('https://antigravity.google/oauth/client-metadata.json', ['https://antigravity.google/oauth-callback'], { client_name: 'Google Antigravity' }),
+  document('https://chatgpt.com/oauth/codex/client.json', ['http://127.0.0.1/callback', 'http://localhost/callback'], { client_name: 'Codex', application_type: 'native' }),
+  document('https://github.com/copilot/cli/client-metadata.json', ['http://127.0.0.1/', 'http://127.0.0.1/callback'], { client_name: 'GitHub Copilot CLI',
+    application_type: 'native', grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'] }),
+  document('https://opencode.ai/oauth/opencode/client.json', ['http://127.0.0.1/callback', 'http://localhost/callback', 'http://127.0.0.1/mcp/oauth/callback'], { client_name: 'opencode', application_type: 'native' }),
+  document('https://zed.dev/oauth/client-metadata.json', ['http://127.0.0.1/callback'], { client_name: 'Zed' }),
+  document('https://goose-docs.ai/oauth/client-metadata.json', ['http://127.0.0.1/oauth_callback', 'http://[::1]/oauth_callback'], { client_name: 'goose' })
 ]
 const claude = { client_id: documents[0].client_id, redirect_uri: documents[0].redirect_uris[0] }
 const chatgpt = { client_id: documents[2].client_id, redirect_uri: documents[2].redirect_uris[0] }
@@ -179,10 +192,52 @@ test('Capy signs in, lists tools and refreshes, and only its exact addresses are
     assert.equal((await box.register([uri])).status, 400, uri)
   }
 
-  globalThis.fetch = async (url, init) => String(url) === capy.client_id ?
-    Response.json(document(capy.client_id, [capy.redirect_uri, 'https://capy.ai/other'])) : online(url, init)
-  box.restart()
-  assert.equal((await visitConsent(box, capy)).refused?.status, 400)
+  const other = { ...capy, redirect_uri: 'https://capy.ai/other' }
+  const publish = redirect_uris => {
+    globalThis.fetch = async (url, init) => String(url) === capy.client_id ? Response.json(document(capy.client_id, redirect_uris)) : online(url, init)
+    box.restart()
+  }
+  publish([capy.redirect_uri, other.redirect_uri])
+  assert.equal((await visitConsent(box, capy)).page.status, 200)
+  assert.equal((await visitConsent(box, other)).page.status, 403)
+  const failed = (await visitConsent(box, other, { code_challenge_method: 'plain' })).refused
+  assert.deepEqual([failed.status, failed.headers.get('location')], [400, null], 'an error does not send the owner to an unknown address')
+  publish([other.redirect_uri])
+  assert.equal((await visitConsent(box, other)).refused?.status, 400)
+})
+
+test('each listed app signs in with every callback freebubbles knows, and an app on this computer with any port', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const names = { 'antigravity.google': 'Antigravity', 'www.cursor.com': 'cursor.com', 'grok.com': 'Grok', 'console.x.ai': 'Grok' }
+  for (const { client_id, client_name, redirect_uris } of documents.slice(4)) {
+    box.restart()
+    for (const listed of redirect_uris.filter(uri => uri !== 'https://vscode.dev/redirect')) {
+      const redirect_uri = listed.replace(/^(http:\/\/(?:[\w.]+|\[::1\]))\//, '$1:58421/')
+      const client = { client_id, redirect_uri }
+      const { host } = new URL(redirect_uri)
+      const { html, submit } = await visitConsent(box, client)
+      assert.ok(html.includes(`<h1>Connect ${names[host] ?? `${client_name} on this computer`} to `) && html.includes(`<b>${host}</b>`), html)
+      const { exchange } = await submit({ code: await box.code(), access: 'ask' })
+      assert.equal((await box.token({ ...exchange, redirect_uri: redirect_uri + 'x' })).status, 400)
+      const { access_token, refresh_token } = await signIn(box, client)
+      const { client: app } = await connect(t, box.resource, access_token)
+      assert.ok((await app.listTools()).tools.length)
+      const renewed = await (await refresh(box, client, refresh_token)).json()
+      assert.equal(await opens(box, renewed.access_token), true)
+      const { refused } = await visitConsent(box, client, { redirect_uri: redirect_uri + 'x' })
+      assert.deepEqual([refused?.status, refused?.headers.get('location')], [400, null], redirect_uri)
+    }
+  }
+  assert.equal((await visitConsent(box, { client_id: documents[6].client_id, redirect_uri: 'https://vscode.dev/redirect' })).page.status, 403)
+
+  const redirect_uri = 'https://antigravity.google.com/oauth/callback'
+  const remote = await (await box.register([redirect_uri], { client_name: 'Google Antigravity Remote' })).json()
+  const { access_token } = await signIn(box, { client_id: remote.client_id, redirect_uri })
+  assert.equal(await opens(box, access_token), true)
+  for (const uri of ['https://antigravity.google/oauth/callback', 'https://antigravity.google.com/oauth-callback', 'https://www.cursor.com/other/mcp/oauth/callback',
+    'https://cursor.com/agents/mcp/oauth/callback', 'https://grok.com/connectors-oauth-exchange-code', 'https://vscode.dev/redirect']) {
+    assert.equal((await box.register([uri])).status, 400, uri)
+  }
 })
 
 test('the owner picks read, ask or send for each connection', { timeout: 30000 }, async t => {
