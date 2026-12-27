@@ -681,6 +681,72 @@ test('a chat whose only message moves to its group stays when the same import br
   assert.throws(() => provider.chat(bo), /exact chat ID/, 'an empty chat goes')
 })
 
+// The iPhone's answer to an SMS and "Notify Anyway" come with the ID of the message they are about. The engine also has a type for
+// a cancelled scheduled message that would.
+const about = (id, minutes) => ({
+  sms_confirm_sent: { event: 'sms_confirm_sent', id, ok: true, sender: 'me', members: [me], isGroup: false, time: minutesAgo(minutes), ack: `answer-${id}` },
+  notify_anyways: { event: 'notify_anyways', id, sender: ann, members: [ann], isGroup: false, time: minutesAgo(minutes), ack: `answer-${id}` },
+  unschedule: live(id, 5, minutes, { event: 'unschedule', parts: undefined, sender: 'me' })
+})
+const rows = (provider, table) => provider.db.prepare(`SELECT id, chat FROM ${table} WHERE id<>'first' ORDER BY id`).all().map(({ id, chat }) => [id, chat])
+
+test('a message whose ID a live event also has is imported and placed like its neighbours, whichever comes first', { timeout: 60000 }, async t => {
+  for (const [kind, frame] of Object.entries(about('original', 19))) for (const early of [true, false]) {
+    const label = `${kind} ${early ? 'first' : 'last'}`
+    const provider = await open(t)
+    const messages = [item('original', 'former', 20), item('beside it', 'former', 25),
+      item('loved', 'former', 18, { kind: 'reaction', reaction: 'love', reply_to: 'original', sender: bo })]
+    icloud([], messages.slice(0, 1))
+    if (early) assert.equal(provider.record(frame), true, label)
+    await provider.syncHistory()
+    if (!early) assert.equal(provider.record(frame), true, label)
+    const [[, eventChat]] = rows(provider, 'events')
+    const check = (chat, reaction, ...ids) => {
+      assert.deepEqual(rows(provider, 'messages'), ids.map(id => [id, chat]), label)
+      assert.deepEqual(rows(provider, 'events'), [['original', eventChat]], label)
+      assert.equal(provider.message(provider.locate('original')).reactions[0]?.reaction, reaction, label)
+    }
+    check('history:former', undefined, 'original')
+    assert.equal(provider.record(frame), false, label)
+    icloud([], messages)
+    await update(provider)
+    check('history:former', 'love', 'beside it', 'loved', 'original')
+    provider.record(live('laughed', 1, 10, { event: 'react', target: 'original', part: 0, reaction: 'laugh', enable: true, parts: undefined, sender: bo }))
+    await update(provider)
+    check(group(1), 'laugh', 'beside it', 'laughed', 'loved', 'original')
+  }
+})
+
+test('when iCloud names the chat later, only the message goes there and not the event whose ID it shares', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  icloud([], [item('original', 'former', 20)])
+  provider.record(about('original', 19).sms_confirm_sent)
+  await provider.syncHistory()
+  icloud([record(1, { keys: ['former', guid(1)] })], [item('original', 'former', 20)])
+  await update(provider)
+  assert.deepEqual([rows(provider, 'messages'), rows(provider, 'events')], [[['original', group(1)]], [['original', me]]])
+})
+
+test('an old message does not make the live event whose ID it shares count as newer history, which would stop sends', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(live('live', 1, 60))
+  provider.record({ ...about('original', 19).unschedule, conversation: guid(1) })
+  icloud([record(1, { members: [ann, bo, cy] })], [item('original', 'chat1', 90)])
+  await provider.syncHistory()
+  assert.deepEqual(rows(provider, 'messages'), [['live', group(1)], ['original', group(1)]])
+  assert.equal((await act(context(provider), 'send', { to: group(1), text: 'hello' })).state, 'sent')
+})
+
+test('a chat that loses its live message stays for an older one whose ID a live event also has', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record({ ...live('moved', 1, 20), members: [ann], isGroup: false, conversation: undefined })
+  provider.record(about('older', 59).notify_anyways)
+  icloud([record(1)], [item('moved', 'chat1', 20), item('older', ann.slice(4), 60, { direct: ann })])
+  await provider.syncHistory()
+  assert.deepEqual(rows(provider, 'messages'), [['moved', group(1)], ['older', ann]])
+  assert.deepEqual(rows(provider, 'events'), [['older', ann]])
+})
+
 test('a store that an earlier build of this version opened still imports', { timeout: 40000 }, async t => {
   const provider = await open(t)
   provider.db.exec('DROP TABLE import_loose; CREATE TABLE import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER, exact TEXT)')
