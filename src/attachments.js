@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import {
-  chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
+  chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, statSync,
+  writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
-import { check, dataPath, directory } from './data.js'
+import { check, dataPath, directory, Problem } from './data.js'
 import { sessionPath } from './engine.js'
 import { heicToJpeg } from './photo.js'
 
@@ -105,19 +106,31 @@ export async function jpegBeside(file, path, temp) {
   return isHeic(file) && await heicToJpeg(path, temp) ? placeBeside(temp, path, '.jpg') : undefined
 }
 
-function publish(ready, target) {
+function linked(ready, target) {
   try {
-    return linkSync(ready, target)
+    linkSync(ready, target)
+    return true
   } catch (error) {
-    if (error.code === 'EEXIST') throw error
-  }
-  // Some disks, such as exFAT, have no hard links. An empty file takes the name first, because a rename replaces what is there.
-  writeFileSync(target, '', { flag: 'wx', mode: 0o600 })
-  try {
-    renameSync(ready, target)
-  } catch (error) {
-    rmSync(target, { force: true })
+    if (['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'].includes(error.code)) return false
     throw error
+  }
+}
+
+// For disks without hard links, such as exFAT. A rename could replace a file that another program just put there, and a removal
+// after a failure could delete it. Writing to the file opened here does neither, but a save that ends halfway leaves an incomplete file.
+function writeInPlace(temp, target) {
+  const to = openSync(target, 'wx', 0o600)
+  try {
+    const from = openSync(temp)
+    try {
+      const bytes = Buffer.alloc(2 ** 20)
+      for (let size; (size = readSync(from, bytes));) writeFileSync(to, bytes.subarray(0, size))
+    } finally {
+      closeSync(from)
+      closeSync(to)
+    }
+  } catch {
+    throw new Problem('save_incomplete', 'The disk stopped the save, so the new file can be incomplete. Check the folder before you save again.')
   }
 }
 
@@ -127,7 +140,9 @@ export function place(temp, target) {
   chmodSync(temp, 0o600)
   try {
     copyFileSync(temp, ready, constants.COPYFILE_EXCL)
-    publish(ready, target)
+    if (linked(ready, target)) return
+    rmSync(ready)
+    writeInPlace(temp, target)
   } catch (error) {
     check(error.code !== 'EEXIST', 'file_exists', 'That file already exists. Choose a new name.')
     throw error

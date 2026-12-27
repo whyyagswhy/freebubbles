@@ -153,6 +153,67 @@ test('a save never replaces a file that appears during the download, also on a d
   assert.deepEqual(readdirSync(folder).sort(), ['plain-taken.png', 'plain.png', 'usual-taken.png', 'usual.png'])
 })
 
+// A disk without hard links. Once a save makes the file, appeared runs. A broken disk then fails every later step.
+function plainDisk(t, { path, appeared = () => {}, broken = false, refusal = 'EPERM' }) {
+  const fail = code => { throw Object.assign(new Error('Fake disk.'), { code }) }
+  const names = ['openSync', 'writeSync', 'writeFileSync', 'copyFileSync', 'renameSync', 'linkSync']
+  const steps = names.map(name => [name, fs[name]])
+  let made = false
+  for (const [name, step] of steps) {
+    fs[name] = (...args) => {
+      if (name === 'linkSync') fail(refusal)
+      if (made && broken) fail('EIO')
+      const result = step(...args)
+      if (!made && existsSync(path)) {
+        made = true
+        appeared()
+      }
+      return result
+    }
+  }
+  syncBuiltinESMExports()
+  const restore = () => {
+    for (const [name, step] of steps) fs[name] = step
+    syncBuiltinESMExports()
+    return made
+  }
+  t.after(restore)
+  return restore
+}
+
+test('on a disk without hard links a save keeps a file that another program just put there, and reports an incomplete one', { timeout: 15000 }, async t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  provider.db.prepare("UPDATE attachments SET source=? WHERE message='files' AND part=4")
+    .run(JSON.stringify({ ...note.source, video: { name: 'note.mov', size: 5, source: note.source } }))
+  const tool = tools.find(tool => tool.name === 'save_attachment')
+  const save = (out, part = 2) => invoke(provider, tool, { message: 'files', part, out }, { local: true }).catch(error => error)
+  const { renameSync } = fs
+  for (const broken of [false, true]) {
+    const path = join(folder, `${broken}.png`)
+    const theirs = join(home, 'theirs')
+    writeFileSync(theirs, 'theirs')
+    const restore = plainDisk(t, { path, broken, appeared: () => renameSync(theirs, path) })
+    const saved = await save(path)
+    assert.ok(restore(), 'the other program had its turn')
+    assert.equal(existsSync(path) && readFileSync(path, 'utf8'), 'theirs')
+    assert.equal(saved.code, broken ? 'save_incomplete' : undefined)
+  }
+  const stopped = plainDisk(t, { path: join(folder, 'note.mov'), broken: true })
+  const half = await save(join(folder, 'note.txt'), 4)
+  assert.ok(stopped())
+  assert.equal(half.code, 'save_incomplete', 'a video that is only partly saved is not reported as a failed download')
+  assert.equal(readFileSync(join(folder, 'note.txt'), 'utf8'), 'pears')
+  const failing = plainDisk(t, { path: join(folder, 'failed.png'), refusal: 'EIO' })
+  assert.equal((await save(join(folder, 'failed.png'))).code, 'EIO', 'another error is not taken for a disk without hard links')
+  assert.equal(failing(), false)
+  assert.deepEqual(readdirSync(folder).sort(), ['false.png', 'note.mov', 'note.txt', 'true.png'])
+})
+
 test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {
   const home = fixture(t)
   const provider = openProvider('live')
