@@ -775,8 +775,14 @@ const givenTitle = row => row && row.title !== JSON.parse(row.members).join(', '
 // Earlier versions could open a copy of a group under its ID in lower case. The original, which sorts first, wins.
 function saveChat(db, { group_id, own, ...chat }, { time, echo }) {
   const at = new Date(Math.min(Date.parse(time), Date.now())).toISOString()
-  const known = db.prepare('SELECT seen FROM chats LEFT JOIN routes ON chat=id WHERE id=?').get(chat.id)
+  const known = db.prepare('SELECT seen, title FROM chats LEFT JOIN routes ON chat=id WHERE id=?').get(chat.id)
   if (known && (echo || known.seen > at)) return
+  if (known && chat.id.startsWith('group:') && chat.title !== known.title) {
+    const renamed = db.prepare(`SELECT 1 FROM events WHERE chat=? AND kind='rename_message'
+      AND id NOT IN (SELECT id FROM import_loose) AND json_extract(data,'$.name')=?
+      AND julianday(time)>=julianday(?)`).get(chat.id, known.title, at)
+    if (renamed) chat.title = known.title
+  }
   append(db, { chats: [chat], messages: [] })
   db.prepare(`INSERT INTO routes VALUES (?,?,?,?) ON CONFLICT(chat) DO UPDATE SET
     group_id=coalesce(min(excluded.group_id, group_id), excluded.group_id, group_id),
