@@ -9,6 +9,21 @@ const matches = (name, parts, prefix = false) => {
   const have = words(name)
   return parts.every(part => have.some(word => prefix ? word.startsWith(part) : word === part))
 }
+
+// How well a name fits a search, best first, or undefined. Case and accents count as little as in sending.
+// 0: the same name. 1: its whole words, in any order, which sending also accepts. 2: the start of a word. 3: any part.
+export function nameRank(text) {
+  const wanted = fold(text)
+  const parts = words(text)
+  return name => {
+    const folded = fold(name ?? '')
+    if (!parts.every(part => folded.includes(part))) return
+    if (folded === wanted) return 0
+    if (parts.length && matches(folded, parts)) return 1
+    if (folded.includes(wanted)) return ` ${folded}`.includes(` ${wanted}`) ? 2 : 3
+  }
+}
+
 const countryCode = /^(1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3})/
 const digits = text => text.replace(/\D/g, '')
 export const bare = handle => handle.replace(/^(tel:|mailto:)/, '')

@@ -10,7 +10,7 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 | `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
 | `read CHAT` | `read_chat` | Messages in one chat |
 | `search QUERY` | `search_messages` | Full-text search |
-| `contacts QUERY` | `find_contact` | Phone numbers and emails for a name |
+| `contacts QUERY` | `find_contact` | Phone numbers and emails for a name. Letter case and accents do not matter, as in `send` |
 | `message ID` | `get_message` | One message in full |
 | `wait` | `wait_for_messages` | Returns when a message arrives |
 | `send TO TEXT` | `send_message` | Text, reply, files, SMS or group |

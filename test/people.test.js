@@ -101,6 +101,68 @@ test('reading a chat looks up only its people and shows one state of the contact
   })
 })
 
+test('a lookup never finds someone by one name and shows another while the contacts change', async t => {
+  const calls = [['find_contact', {}], ['list_chats', {}], ['list_chats', { unread: true }]]
+  for (const journal of ['wal', 'delete']) for (const [tool, input] of calls) await t.test(`${tool} ${JSON.stringify(input)} ${journal}`, async t => {
+    isolate(t)
+    const provider = openProvider('demo')
+    const { db } = provider
+    assert.equal(db.prepare(`PRAGMA journal_mode=${journal}`).get().journal_mode, journal)
+    const other = new DatabaseSync(db.location(), { timeout: 0 })
+    t.after(() => { db.close(); other.close() })
+    const put = db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
+    for (let i = 0; i < 200; i++) put.run(`tel:+1555020${1000 + i}`, `Person ${i}`)
+    append(db, { chats: [{ id: ann, title: ann, members: [ann] }],
+      messages: [{ id: 'hers', chat: ann, sender: ann, time: '2026-01-01T00:00:00Z', text: 'hi', content: {} }] })
+    const commit = () => {
+      try { if (other.isTransaction) other.exec('COMMIT') } catch (error) { if (error.errcode !== 5) throw error }
+    }
+    let read
+    provider.db = new Proxy(db, { get: (_, key) => key !== 'prepare' ? db[key].bind?.(db) ?? db[key] : sql => {
+      const query = db.prepare(sql)
+      if (!/ FROM contacts/.test(sql)) return query
+      const seen = result => {
+        read += [result].flat().length
+        commit()
+        return result
+      }
+      return { all: (...args) => seen(query.all(...args)), get: (...args) => seen(query.get(...args)) }
+    } })
+    const names = async query => {
+      read = 0
+      const found = await invoke(provider, tools.find(({ name }) => name === tool), { query, ...input }, { local: true })
+      assert.ok(read < 300, `${read} contacts read`)
+      return (found.contacts ?? found.chats).map(({ name }) => name)
+    }
+    for (const [query, during, after] of [['Before', ['Ann Before'], []], ['After', [], ['Ann After']]]) {
+      put.run(ann, 'Ann Before')
+      other.exec('BEGIN IMMEDIATE')
+      other.prepare("UPDATE contacts SET name='Ann After' WHERE handle=?").run(ann)
+      assert.deepEqual(await names(query), during)
+      commit()
+      assert.equal(other.isTransaction, false, 'the lookup has let go of the store')
+      assert.deepEqual(await names(query), after)
+    }
+  })
+})
+
+test('the person whom sending finds comes first in a long list of similar names', async t => {
+  isolate(t)
+  const provider = openProvider('demo')
+  t.after(() => provider.db.close())
+  const put = provider.db.prepare('INSERT INTO contacts VALUES (?,?)')
+  for (let i = 0; i < 200; i++) put.run(`tel:+1555020${1000 + i}`, `Zoe ${i}`)
+  for (const row of [[ann, 'Zoë'], [bo, 'Ito Bø'], ['nameless', null]]) put.run(...row)
+  append(provider.db, { chats: [{ id: team, title: 'Café crew', members: [bo] }], messages: [] })
+  const call = (tool, input) => invoke(provider, tools.find(({ name }) => name === tool), input, { local: true })
+  assert.equal(new People(provider.db).find('ZOE', true).handle, ann)
+  const { contacts } = await call('find_contact', { query: 'ZOE' })
+  assert.deepEqual([contacts.length, contacts[0].name, contacts[1].name], [20, 'Zoë', 'Zoe 0'])
+  assert.deepEqual((await call('find_contact', { query: 'bø, ito' })).contacts.map(({ name }) => name), ['Ito Bø'])
+  assert.deepEqual((await call('find_contact', { query: 'nameless' })).contacts.map(({ name }) => name), ['nameless'])
+  for (const query of ['CAFE', 'café', 'ito']) assert.deepEqual((await call('list_chats', { query })).chats.map(({ name }) => name), ['Café crew'], query)
+})
+
 test('addresses are read as people write them', () => {
   assert.equal(handleOf('+1 (555) 010-0001'), annPhone)
   assert.equal(handleOf('tel:+15550100001'), annPhone)

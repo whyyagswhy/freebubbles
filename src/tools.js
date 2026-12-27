@@ -112,7 +112,7 @@ export const tools = [
     }
   },
   {
-    command: 'chats', args: ['query'], name: 'list_chats', upfront: true,
+    command: 'chats', args: ['query'], name: 'list_chats', upfront: true, few: true,
     title: 'List chats',
     description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Its first cursor is the after value for wait_for_messages. To see whom the owner has not answered, leave unread out: last has from and my_reaction.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
@@ -120,12 +120,14 @@ export const tools = [
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
       offset: cursor.default(0).describe('next_offset from the last result. With unread, use before') },
     call({ provider, people }, { unread, ...input }) {
-      if (unread) return provider.snapshot(() => unreadPage(provider, people, input))
-      const { limit = 20, offset } = input
-      const { chats } = provider.listChats({ ...input, limit })
-      const { found } = fill(chats, row => bounded(chatView(row, people)))
-      return { chats: found.map(item => item.view),
-        ...((found.length < chats.length || chats.length === limit) && { next_offset: offset + found.length }) }
+      return provider.snapshot(() => {
+        if (unread) return unreadPage(provider, people, input)
+        const { limit = 20, offset } = input
+        const { chats } = provider.listChats({ ...input, limit })
+        const { found } = fill(chats, row => bounded(chatView(row, people)))
+        return { chats: found.map(item => item.view),
+          ...((found.length < chats.length || chats.length === limit) && { next_offset: offset + found.length }) }
+      })
     }
   },
   {
@@ -162,13 +164,15 @@ export const tools = [
     }
   },
   {
-    command: 'contacts', args: ['query'], name: 'find_contact',
+    command: 'contacts', args: ['query'], name: 'find_contact', few: true,
     title: 'Find a contact',
     description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
     schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
-      const { contacts } = provider.listContacts({ query, limit, offset: 0 })
-      return { contacts: contacts.map(row => contactView(row, people)) }
+      return provider.snapshot(() => {
+        const { contacts } = provider.listContacts({ query, limit, offset: 0 })
+        return { contacts: contacts.map(row => contactView(row, people)) }
+      })
     }
   },
   {

@@ -223,6 +223,29 @@ test('a first name is enough to read, search and wait, and each result names the
   assert.deepEqual([contacts.length, contacts[0].name, contacts[1].name], [20, 'Bo Lee', 'Boris Park'])
 })
 
+test('finding a name in any letter case or without its accents agrees with sending to it', { timeout: 20000 }, async t => {
+  await box(t, [[friend, 'Élodie Núñez'], [neighbor, 'Zoë Ito'], [guest, 'Zoe Ito'], ['tel:+15550100003', 'ハハ']])
+  saveAccess('openbubbles', 'send')
+  const { call } = await stdio(t)
+  const found = async query => (await call('find_contact', { query })).contacts.map(({ handle }) => handle)
+  for (const name of ['Élodie Núñez', 'élodie núñez', 'ELODIE NUNEZ', 'E\u0301lodie Nu\u0301n\u0303ez', 'Nunez, Elodie']) {
+    assert.deepEqual(await found(name), ['friend@example.invalid'], name)
+    assert.deepEqual((await call('list_chats', { query: name })).chats.map(({ chat }) => chat), [friend], name)
+    assert.deepEqual((({ state, chat }) => [state, chat])(await call('send_message', { to: name, text: 'Hi ' + name })), ['sent', friend], name)
+  }
+  const sent = pushes().length
+  for (const name of ['zoe ito', 'ZOË ITO']) {
+    assert.deepEqual((await found(name)).sort(), ['+15550100001', '+15550100002'], name)
+    const { error } = await call('send_message', { to: name, text: 'x' })
+    assert.deepEqual([error.code, error.candidates.map(({ handle }) => handle).sort()], ['ambiguous', ['+15550100001', '+15550100002']], name)
+  }
+  for (const name of ['パパ', 'Nobody']) {
+    assert.deepEqual(await found(name), [], name)
+    assert.equal((await call('send_message', { to: name, text: 'x' })).error.code, 'not_found', name)
+  }
+  assert.equal(pushes().length, sent)
+})
+
 test('an ambiguous or unknown name never sends and returns people to choose from', { timeout: 20000 }, async t => {
   await box(t, [[friend, 'Ann Lee'], [neighbor, 'Ann Park'], [guest, 'Zoë Ito']])
   saveAccess('openbubbles', 'send')

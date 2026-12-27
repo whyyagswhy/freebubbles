@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { append, cannotStore, check, dataPath, directory, effects, endsUnread, failedSms, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
+import { nameRank } from './people.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
 
@@ -151,10 +152,11 @@ export class Archive {
     if (countUnread) chats = chats.filter(({ id }) => countUnread(id))
     if (query) {
       const matches = containing(query)
+      const rank = nameRank(query)
       const people = new Set(this.db.prepare('SELECT handle, name FROM contacts').all()
-        .filter(({ handle, name }) => matches(name) || matches(handle)).map(({ handle }) => handle))
+        .filter(({ handle, name }) => rank(name) !== undefined || matches(handle)).map(({ handle }) => handle))
       const inside = ({ id, members }) => isUnplaced(id) ? writersOf(this.db, id) : JSON.parse(members)
-      chats = chats.filter(chat => matches(chat.title) || inside(chat).some(member => people.has(member) || matches(member)))
+      chats = chats.filter(chat => rank(chat.title) !== undefined || inside(chat).some(member => people.has(member) || matches(member)))
     }
     return chats.map(({ id }) => id)
   }
@@ -208,10 +210,14 @@ export class Archive {
   }
 
   listContacts({ query, limit, offset }) {
-    return { contacts: this.db.prepare(`SELECT * FROM contacts
-      WHERE instr(lower(name), lower(?)) OR instr(lower(handle), lower(?))
-      ORDER BY instr(' ' || lower(name) || ' ', ' ' || lower(?) || ' ')=0, instr(' ' || lower(name), ' ' || lower(?))=0, name, handle
-      LIMIT ? OFFSET ?`).all(query, query, query.trim(), query.trim(), limit, offset) }
+    const matches = containing(query)
+    const rank = nameRank(query)
+    const order = (a, b) => (a > b) - (a < b)
+    return { contacts: this.db.prepare('SELECT handle, name FROM contacts').all()
+      .map(contact => ({ contact, rank: rank(contact.name) ?? (matches(contact.handle) ? 3 : undefined) }))
+      .filter(({ rank }) => rank !== undefined)
+      .sort((a, b) => a.rank - b.rank || order(a.contact.name, b.contact.name) || order(a.contact.handle, b.contact.handle))
+      .slice(offset, offset + limit).map(({ contact }) => contact) }
   }
 
   chat(id) {
