@@ -61,6 +61,7 @@ Run `freebubbles status` first. It names the next step.
 | --- | --- |
 | `freebubbles: command not found` | Open a new terminal. |
 | The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
+| An update stopped halfway and `freebubbles` no longer runs | Run the install command in [step 1](#install) again. Your messages and sign-in stay. |
 | Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
 | Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
 | A send stopped before it went out | Run `freebubbles request ID` before you send it again. |

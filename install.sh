@@ -353,8 +353,8 @@ main() {
 
   local previous='' name=${stage##*/}
   [[ ! -L $cli/current ]] || previous=$(basename -- "$(readlink -- "$cli/current")")
-  swap_link "releases/$name" "$cli/current"
   stage=''
+  swap_link "releases/$name" "$cli/current"
   prune "$name" "$previous"
 
   if [[ $mode == install ]]; then

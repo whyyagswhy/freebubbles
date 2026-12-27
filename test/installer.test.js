@@ -173,6 +173,87 @@ test('failed engine refresh or npm ci keeps the installed release', t => {
   }
 })
 
+function interruptPublication(f, signal, before) {
+  const real = join(f.env.FAKE_ROOT, 'fake/node')
+  const wrapped = join(f.env.FAKE_ROOT, 'interrupt')
+  const sent = join(wrapped, 'sent')
+  mkdirSync(wrapped)
+  writeFileSync(join(wrapped, 'node'), `#!/bin/sh
+for last; do :; done
+[ "$1 $last" = "-e $HOME/.freebubbles/cli/current" ] || exec "${real}" "$@"
+interrupt() {
+  [ "$(readlink "$HOME/.freebubbles/cli/.lock")" = "$PPID" ] || exit 1
+  kill -${signal} "$PPID" && : > "${sent}"
+}
+if ${before}; then interrupt; sleep 1; exec "${real}" "$@"; fi
+"${real}" "$@" || exit
+interrupt
+`, { mode: 0o755 })
+  return { env: { PATH: `${wrapped}:${f.env.PATH}` }, sent: () => existsSync(sent) }
+}
+
+for (const signal of ['HUP', 'INT', 'TERM']) {
+  for (const before of [true, false]) {
+    const when = `${signal} to the installer just ${before ? 'before' : 'after'} it publishes a release`
+    test(`${when} leaves a working command that the next update replaces`, t => {
+      const f = fixture(t)
+      f.publish(commit('a'))
+      f.install()
+      const first = f.current()
+      const command = () => spawnSync(join(f.home, '.local/bin/freebubbles'), { encoding: 'utf8' }).stdout
+      f.publish(commit('b'))
+      const cut = interruptPublication(f, signal, before)
+      const interrupted = f.update(['--update'], cut.env)
+      assert.ok(cut.sent())
+      assert.equal(command(), `freebubbles ${commit('b')}\n`)
+      assert.notEqual(interrupted.status, 0)
+      const second = f.current()
+      assert.deepEqual(f.releases(), [first, second].map(path => path.split('/').pop()))
+      assert.deepEqual(readdirSync(f.cli).sort(), ['current', 'releases'])
+
+      assert.equal(f.update(['--check-update']).status, 10)
+      f.publish(commit('c'))
+      const updated = f.update(['--check-update'])
+      assert.equal(updated.status, 0, updated.stderr)
+      assert.equal(command(), `freebubbles ${commit('c')}\n`)
+      assert.deepEqual(f.releases(), [second, f.current()].map(path => path.split('/').pop()))
+    })
+  }
+}
+
+test('a first install interrupted after it publishes a release finishes on the next run', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  const cut = interruptPublication(f, 'TERM', false)
+  assert.equal(f.run([], cut.env).status, 143)
+  assert.ok(cut.sent())
+  assert.equal(spawnSync(join(f.cli, 'current/bin/freebubbles'), { encoding: 'utf8' }).stdout, `freebubbles ${commit('a')}\n`)
+  f.install()
+  assert.equal(spawnSync(join(f.home, '.local/bin/freebubbles'), { encoding: 'utf8' }).stdout, `freebubbles ${commit('a')}\n`)
+})
+
+test('an update that cannot publish keeps the installed release and the next update clears its files', t => {
+  const f = fixture(t)
+  f.publish(commit('a'))
+  f.install()
+  const first = f.current()
+  f.publish(commit('b'))
+  const bin = join(f.env.FAKE_ROOT, 'broken')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'node'), `#!/bin/sh
+case "$2" in *renameSync*) exit 1 ;; esac
+exec "$FAKE_ROOT/fake/node" "$@"
+`, { mode: 0o755 })
+  const failed = f.update(['--update'], { PATH: `${bin}:${f.env.PATH}` })
+  assert.equal(failed.status, 1)
+  assert.match(failed.stderr, /Cannot publish/)
+  assert.equal(f.current(), first)
+  assert.equal(spawnSync(join(f.home, '.local/bin/freebubbles'), { encoding: 'utf8' }).stdout, `freebubbles ${commit('a')}\n`)
+
+  assert.equal(f.update(['--check-update']).status, 0)
+  assert.deepEqual(f.releases(), [first, f.current()].map(path => path.split('/').pop()))
+})
+
 test('macOS update refreshes the CLI without building the engine', t => {
   const f = fixture(t)
   f.publish(commit('a'))
