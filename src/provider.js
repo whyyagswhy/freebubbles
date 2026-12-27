@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
+import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
@@ -18,6 +18,10 @@ function decode(row) {
 const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
   m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
+// The echo of a send has the message ID that its request stored before it went out. The same words count only in the chat of the request,
+// and only if it has no ID, as before 0.6.0, or is an SMS: nobody has seen which ID the iPhone gives one that it reports back.
+const mayBeEcho = `(json_extract(result,'$.message') IS NULL OR json_extract(action,'$.service')='sms')
+  AND m.chat=coalesce(json_extract(result,'$.chat'), json_extract(action,'$.chat'), json_extract(action,'$.destination.members[0]'), m.chat)`
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
 const recentRows = 3000
@@ -323,7 +327,7 @@ export class Archive {
       WHERE m.seq>? AND m.seq<=? ${chat ? 'AND m.chat=?' : ''} AND ${this.arrived}
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=+m.id)
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
-          AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
+          AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text AND ${mayBeEcho})
       ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(row => this.decode(row))
     return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : last }
   }
@@ -1605,25 +1609,33 @@ export class OpenBubbles extends Reviewed {
   }
 
   async downloadTo({ out, ...ref }, placed) {
-    const chosen = out && destination(out)
+    const row = this.attachment(ref, { size: saveLimit })
+    const chosen = out && destination(out, undefined, path => lacksJpeg(row, path))
     return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
-      const path = chosen ?? destination(out ?? freeName(file.name), file.name)
-      place(temp, path)
+      // Made first, so that the photo and its JPEG get their names right after each other.
+      const made = await makeJpeg(file, temp, `${temp}.jpg`)
+      const target = chosen ?? destination(out ?? freeName(file.name), file.name)
+      const resumed = unfinishedPhoto(file, temp, target, chosen ? undefined : file.name)
+      check(resumed || !lstatSync(target, { throwIfNoEntry: false }), 'file_exists',
+        'That file already exists and could not be matched to this photo. It was not changed. Choose a new name.')
+      const path = resumed ?? target
+      if (!resumed) place(temp, path)
       placed(path)
-      const jpeg = await jpegBeside(file, path, `${temp}.jpg`)
+      const jpeg = made ? placeBeside(`${temp}.jpg`, path, '.jpg') : undefined
       if (jpeg) placed(jpeg)
-      const extra = video && await this.saveVideo(video, path, `${temp}.mov`)
+      const extra = video && await this.saveVideo(video, path, `${temp}.mov`, resumed)
       if (extra?.video) placed(extra.video)
-      return { ...file, path, jpeg, ...extra }
+      const problem = [resumed && !jpeg && 'The photo was already saved, but its JPEG could not be made.', extra?.problem].filter(Boolean).join(' ')
+      return { ...file, path, jpeg, ...extra, ...(problem && { problem }) }
     })
   }
 
-  async saveVideo({ name, source }, path, temp) {
+  async saveVideo({ name, source }, path, temp, resumed) {
     try {
       await this.engine.call('download', { source, path: temp, limit: saveLimit })
-      return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov') }
+      return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov', resumed) }
     } catch (error) {
-      if (this.engine.failure || !(error instanceof Problem)) throw error
+      if (this.engine.failure || !(error instanceof Problem) || error.code === 'save_incomplete') throw error
       return { problem: 'The photo is saved, but its video could not be downloaded.' }
     }
   }

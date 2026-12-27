@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { check } from '../src/data.js'
@@ -97,6 +98,120 @@ test('download into an existing folder keeps the name of the file and never repl
   assert.equal(save(2, join(home, '.hidden')).error.code, 'unsafe_path')
   assert.equal(save(2, join(home, 'openbubbles')).error.code, 'private_file')
   assert.deepEqual(readdirSync(folder), ['map-2.png', 'map.png'])
+})
+
+test('a save that is killed halfway leaves nothing under the name of the file, and the same command then saves it', t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const killer = `import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    fs.copyFileSync = (from, to) => {
+      const bytes = fs.readFileSync(from)
+      fs.writeFileSync(to, bytes.subarray(0, bytes.length >> 1), { flag: 'wx' })
+      process.kill(process.pid, 'SIGKILL')
+    }
+    syncBuiltinESMExports()`
+  const out = join(folder, 'map.png')
+  const killed = spawnSync('bin/freebubbles', ['--json', 'download', 'files', '--part', '2', '--out', out], {
+    timeout: 10000, env: { ...process.env, NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(killer)}` } })
+  assert.equal(killed.signal, 'SIGKILL')
+  assert.deepEqual(readdirSync(folder).filter(name => !name.startsWith('.')), [])
+  assert.equal(save(2, out).path, out)
+  assert.equal(readFileSync(out, 'utf8'), 'largelarg')
+})
+
+test('a save never replaces a file that appears during the download, also on a disk without hard links', { timeout: 15000 }, async t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const save = out => invoke(provider, tools.find(tool => tool.name === 'save_attachment'), { message: 'files', part: 2, out }, { local: true })
+  const call = provider.engine.call.bind(provider.engine)
+  t.after(syncBuiltinESMExports)
+  for (const disk of ['usual', 'plain']) {
+    if (disk === 'plain') {
+      t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('No hard links.'), { code: 'ENOTSUP' }) })
+      syncBuiltinESMExports()
+    }
+    const free = join(folder, `${disk}.png`)
+    assert.equal((await save(free)).path, free)
+    assert.equal(readFileSync(free, 'utf8'), 'largelarg')
+    assert.equal(lstatSync(free).mode & 0o777, 0o600)
+    const taken = join(folder, `${disk}-taken.png`)
+    provider.engine.call = async (...args) => {
+      const result = await call(...args)
+      writeFileSync(taken, 'keep')
+      return result
+    }
+    await assert.rejects(save(taken), { code: 'file_exists' })
+    provider.engine.call = call
+    assert.equal(readFileSync(taken, 'utf8'), 'keep')
+  }
+  assert.deepEqual(readdirSync(folder).sort(), ['plain-taken.png', 'plain.png', 'usual-taken.png', 'usual.png'])
+})
+
+// A disk without hard links. Once a save makes the file, appeared runs. A broken disk then fails every later step.
+function plainDisk(t, { path, appeared = () => {}, broken = false, refusal = 'EPERM' }) {
+  const fail = code => { throw Object.assign(new Error('Fake disk.'), { code }) }
+  const names = ['openSync', 'writeSync', 'writeFileSync', 'copyFileSync', 'renameSync', 'linkSync']
+  const steps = names.map(name => [name, fs[name]])
+  let made = false
+  for (const [name, step] of steps) {
+    fs[name] = (...args) => {
+      if (name === 'linkSync') fail(refusal)
+      if (made && broken) fail('EIO')
+      const result = step(...args)
+      if (!made && existsSync(path)) {
+        made = true
+        appeared()
+      }
+      return result
+    }
+  }
+  syncBuiltinESMExports()
+  const restore = () => {
+    for (const [name, step] of steps) fs[name] = step
+    syncBuiltinESMExports()
+    return made
+  }
+  t.after(restore)
+  return restore
+}
+
+test('on a disk without hard links a save keeps a file that another program just put there, and reports an incomplete one', { timeout: 15000 }, async t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  provider.db.prepare("UPDATE attachments SET source=? WHERE message='files' AND part=4")
+    .run(JSON.stringify({ ...note.source, video: { name: 'note.mov', size: 5, source: note.source } }))
+  const tool = tools.find(tool => tool.name === 'save_attachment')
+  const save = (out, part = 2) => invoke(provider, tool, { message: 'files', part, out }, { local: true }).catch(error => error)
+  const { renameSync } = fs
+  for (const broken of [false, true]) {
+    const path = join(folder, `${broken}.png`)
+    const theirs = join(home, 'theirs')
+    writeFileSync(theirs, 'theirs')
+    const restore = plainDisk(t, { path, broken, appeared: () => renameSync(theirs, path) })
+    const saved = await save(path)
+    assert.ok(restore(), 'the other program had its turn')
+    assert.equal(existsSync(path) && readFileSync(path, 'utf8'), 'theirs')
+    assert.equal(saved.code, broken ? 'save_incomplete' : undefined)
+  }
+  const stopped = plainDisk(t, { path: join(folder, 'note.mov'), broken: true })
+  const half = await save(join(folder, 'note.txt'), 4)
+  assert.ok(stopped())
+  assert.equal(half.code, 'save_incomplete', 'a video that is only partly saved is not reported as a failed download')
+  assert.equal(readFileSync(join(folder, 'note.txt'), 'utf8'), 'pears')
+  const failing = plainDisk(t, { path: join(folder, 'failed.png'), refusal: 'EIO' })
+  assert.equal((await save(join(folder, 'failed.png'))).code, 'EIO', 'another error is not taken for a disk without hard links')
+  assert.equal(failing(), false)
+  assert.deepEqual(readdirSync(folder).sort(), ['false.png', 'note.mov', 'note.txt', 'true.png'])
 })
 
 test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {
@@ -279,6 +394,182 @@ test('a Live Photo is one file that saves its photo, a JPEG and its video side b
   assert.match(half.problem, /video could not be downloaded/)
   assert.equal(half.jpeg, undefined)
   assert.deepEqual(cli('message', 'mms').files, [{ part: 1, name: 'cat.jpg', mime: 'image/jpeg', size: 3 }])
+})
+
+const heic = readFileSync('test/photo.heic')
+const heicPart = (bytes, video) => [bytes, ...video ? [video] : []].map((body, i) => ({
+  type: 'attachment', idx: 0, name: i ? 'IMG_1.MOV' : 'IMG_1.HEIC', mime: i ? 'video/quicktime' : 'image/heic', uti: 'public.data', size: body.length,
+  ...(i && { iris: true }), source: { inline: Buffer.from(body).toString('base64') } }))
+
+function photoFixture(t) {
+  const home = liveFixture(t)
+  process.env.FAKE_EVENTS = join(home, 'events.json')
+  const event = (id, n, parts) => ({ event: 'message', id, sender: friend, members: [friend], isGroup: false, service: 'imessage', time: when(n), parts })
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([
+    event('photo', 1, heicPart(heic)), event('live', 2, heicPart(heic, 'movie')), event('unreadable', 3, heicPart('photo'))]))
+  assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  return { home, folder }
+}
+
+async function saver(t) {
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const tool = tools.find(tool => tool.name === 'save_attachment')
+  return (out, message = 'photo') => invoke(provider, tool, { message, out }, { local: true })
+}
+
+const visible = folder => readdirSync(folder).filter(name => !name.startsWith('.')).sort()
+const identity = path => {
+  const { ino, mtimeMs, mode } = lstatSync(path)
+  return { ino, mtimeMs, mode, bytes: readFileSync(path, 'latin1') }
+}
+
+// Ends the real command once the photo has its name, before or after the hidden copy beside it is removed.
+function killAfterPhoto(moment, ...args) {
+  const killer = `import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const { linkSync, copyFileSync } = fs
+    const end = () => process.kill(process.pid, 'SIGKILL')
+    let named = false
+    fs.linkSync = (from, to) => {
+      linkSync(from, to)
+      named = true
+      if (${moment === 'at once'}) end()
+    }
+    fs.copyFileSync = (...args) => named ? end() : copyFileSync(...args)
+    syncBuiltinESMExports()`
+  const killed = spawnSync('bin/freebubbles', ['--json', 'download', ...args], {
+    timeout: 10000, env: { ...process.env, NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(killer)}` } })
+  assert.equal(killed.signal, 'SIGKILL')
+}
+
+test('the same request finishes a HEIC photo whose save was killed before its JPEG, and keeps the photo that is there', { timeout: 60000 }, t => {
+  const { home, folder } = photoFixture(t)
+  const downloads = join(realpathSync(home), 'downloads')
+  const cases = [
+    ['at once', folder, ['--out', join(folder, 'trip.heic')], 'trip.heic', 'trip.jpg', 'file_exists'],
+    ['before the JPEG', folder, ['--out', folder], 'IMG_1.HEIC', 'IMG_1.jpg', 'IMG_1-2.HEIC'],
+    ['at once', downloads, [], 'IMG_1.HEIC', 'IMG_1.jpg', 'IMG_1-2.HEIC']
+  ]
+  for (const [moment, where, out, photo, jpeg, later] of cases) {
+    const before = existsSync(where) ? visible(where) : []
+    killAfterPhoto(moment, 'photo', ...out)
+    const path = join(where, photo)
+    const added = () => visible(where).filter(name => !before.includes(name))
+    assert.deepEqual(added(), [photo])
+    const original = identity(path)
+    assert.deepEqual(cli('download', 'photo', ...out), { mode: 'live', name: 'IMG_1.HEIC', mime: 'image/heic', size: heic.length, path, jpeg: join(where, jpeg) })
+    assert.deepEqual(identity(path), original)
+    assert.deepEqual(added(), [photo, jpeg].sort())
+    assert.equal(readFileSync(join(where, jpeg)).readUInt16BE(0), 0xffd8)
+    const again = cli('download', 'photo', ...out)
+    assert.equal(again.error?.code ?? again.path.split('/').at(-1), later, 'a finished photo is handled as before')
+  }
+})
+
+test('a retry never takes another file for the photo and never replaces one', { timeout: 30000 }, async t => {
+  const { home, folder } = photoFixture(t)
+  const save = await saver(t)
+  const changed = Buffer.from(heic)
+  changed[changed.length >> 1] ^= 1
+  const taken = join(folder, 'IMG_1.HEIC')
+  const elsewhere = join(home, 'elsewhere.heic')
+  writeFileSync(elsewhere, heic)
+  const refused = out => assert.rejects(save(out), { code: 'file_exists' })
+  for (const bytes of [changed, 'someone else', '']) {
+    writeFileSync(taken, bytes)
+    const before = identity(taken)
+    await refused(taken)
+    assert.deepEqual(identity(taken), before)
+    assert.deepEqual(visible(folder), ['IMG_1.HEIC'])
+  }
+  rmSync(taken)
+  symlinkSync(elsewhere, taken)
+  await refused(taken)
+  assert.deepEqual(visible(folder), ['IMG_1.HEIC'])
+  rmSync(taken)
+  execFileSync('mkfifo', [taken])
+  await refused(taken)
+  rmSync(taken)
+
+  writeFileSync(taken, heic)
+  writeFileSync(join(folder, 'IMG_1.jpg'), 'my own picture')
+  await refused(taken)
+  assert.deepEqual(visible(folder), ['IMG_1.HEIC', 'IMG_1.jpg'])
+
+  writeFileSync(taken, changed)
+  writeFileSync(join(folder, 'IMG_1-2.HEIC'), heic)
+  const { path, jpeg } = await save(folder)
+  assert.deepEqual([path, jpeg], [join(folder, 'IMG_1-2.HEIC'), join(folder, 'IMG_1-2.jpg')])
+  assert.deepEqual(visible(folder), ['IMG_1-2.HEIC', 'IMG_1-2.jpg', 'IMG_1.HEIC', 'IMG_1.jpg'])
+  assert.deepEqual(readFileSync(taken), changed)
+  assert.equal(readFileSync(join(folder, 'IMG_1.jpg'), 'utf8'), 'my own picture')
+
+  const named = join(folder, 'named.jpg')
+  writeFileSync(named, heic)
+  assert.equal((await save(named)).jpeg, join(folder, 'named-2.jpg'), 'a photo that was given the name of a JPEG is finished too')
+  assert.deepEqual(readFileSync(named), heic)
+  await refused(named)
+})
+
+test('a retry keeps the rules for folders, also when the same photo is there', { timeout: 30000 }, async t => {
+  const { home } = photoFixture(t)
+  const save = await saver(t)
+  const trip = join(realpathSync(home), 'downloads/trip')
+  mkdirSync(join(home, 'downloads'), { mode: 0o700 })
+  mkdirSync(trip)
+  writeFileSync(join(trip, 'IMG_1.HEIC'), heic)
+  assert.equal((await save('trip/IMG_1.HEIC')).jpeg, join(trip, 'IMG_1.jpg'))
+  for (const [name, code] of [['.hidden', 'unsafe_path'], ['openbubbles', 'private_file'], ['outside', 'unsafe_path', 'link']]) {
+    const folder = join(home, name)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'IMG_1.HEIC'), heic)
+    if (name === 'outside') symlinkSync(folder, join(home, 'downloads/link'))
+    const out = name === 'outside' ? 'link' : folder
+    for (const path of [out, `${out}/IMG_1.HEIC`]) await assert.rejects(save(path), { code })
+    assert.deepEqual(readdirSync(folder).filter(file => /IMG_1/.test(file)), ['IMG_1.HEIC'])
+  }
+})
+
+test('a retry of a Live Photo adds what is missing and keeps a video that is already there', { timeout: 30000 }, async t => {
+  const { folder } = photoFixture(t)
+  const save = await saver(t)
+  writeFileSync(join(folder, 'IMG_1.HEIC'), heic)
+  const done = { path: join(folder, 'IMG_1.HEIC'), jpeg: join(folder, 'IMG_1.jpg'), video: join(folder, 'IMG_1.MOV') }
+  const places = ({ path, jpeg, video }) => ({ path, jpeg, video })
+  assert.deepEqual(places(await save(folder, 'live')), done)
+  assert.equal(readFileSync(done.video, 'utf8'), 'movie')
+  rmSync(done.jpeg)
+  assert.deepEqual(places(await save(folder, 'live')), done)
+  assert.deepEqual(visible(folder), ['IMG_1.HEIC', 'IMG_1.MOV', 'IMG_1.jpg'])
+  rmSync(done.jpeg)
+  writeFileSync(done.video, 'other')
+  assert.deepEqual(places(await save(folder, 'live')), { ...done, video: join(folder, 'IMG_1-2.MOV') })
+  assert.equal(readFileSync(done.video, 'utf8'), 'other')
+})
+
+test('when the JPEG cannot be made, a retry says so and makes no second photo', { timeout: 30000 }, async t => {
+  const { folder } = photoFixture(t)
+  const save = await saver(t)
+  const path = join(folder, 'IMG_1.HEIC')
+  assert.deepEqual(await save(folder, 'unreadable'), { name: 'IMG_1.HEIC', mime: 'image/heic', size: 5, path })
+  for (const out of [folder, path]) {
+    const { problem, ...saved } = await save(out, 'unreadable')
+    assert.deepEqual(saved, { name: 'IMG_1.HEIC', mime: 'image/heic', size: 5, path })
+    assert.match(problem, /JPEG/)
+  }
+  assert.deepEqual(visible(folder), ['IMG_1.HEIC'])
+})
+
+test('two clients that save the same HEIC photo at the same time each get their own', { timeout: 30000 }, async t => {
+  const { folder } = photoFixture(t)
+  const save = await saver(t)
+  const both = await Promise.all([save(folder), save(folder)])
+  assert.deepEqual(both.map(({ path, jpeg }) => [path, jpeg]).sort(), [
+    [join(folder, 'IMG_1-2.HEIC'), join(folder, 'IMG_1-2.jpg')], [join(folder, 'IMG_1.HEIC'), join(folder, 'IMG_1.jpg')]])
 })
 
 test('asking again for a file after a client stopped waiting takes over the first save', { timeout: 30000 }, async t => {

@@ -72,6 +72,8 @@ freebubbles sends no warning by itself, and does not start the `on-message` comm
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
+`wait` and this command leave out what freebubbles sent. They include what the owner sends from another device, with `from: "me"`, even if the words are the same. One case is not certain: while an SMS from freebubbles is `unconfirmed`, the same words that the owner sends in that chat can be left out. `read CHAT` shows them.
+
 A message that got three tries without success is skipped, so that later ones can go on. It is then on the list of missed messages, together with messages that were still waiting when the command was changed or removed. `missed` in `freebubbles status`, in `freebubbles on-message` and in the input of the next run counts them. freebubbles never runs a command for them again, because a command that failed may have answered already.
 
 1. `freebubbles on-message --missed` returns up to 20 of them, oldest first, with `tries` and `error`. `left` counts the ones that did not fit, and `cursor` never goes past the last one shown. `unfinished` means that the service stopped during the run. `not_started` means that no command got the message.
@@ -100,8 +102,9 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 
 ## Photos and files
 
-- `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one.
+- `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one. A file gets its name when it is complete. A save that is killed can leave a hidden `.freebubbles-….part` file in that folder. You can delete it when no save is running. On a disk without hard links, such as exFAT, a save that is killed can leave an incomplete file under the final name.
 - An iPhone HEIC photo is saved with a JPEG copy next to it (`jpeg` in the result). A Live Photo is saved with its video (`video`), unless it came from the iCloud import.
+- If a save is killed after the HEIC photo and before its JPEG, run the same command again. It downloads the photo again, compares every byte with the file that is there, keeps that file and adds what is missing. If the file is different, it is not changed. Into a folder, the photo is then saved under a new name. With an exact path you get `file_exists`, so choose a new name.
 
 ## Groups
 

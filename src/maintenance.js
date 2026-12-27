@@ -23,7 +23,7 @@ const unavailable = 'A running Linux systemd user manager is required. On Window
 const marker = '[Unit]\nX-Freebubbles-Managed=yes\n'
 
 function systemctl(...args) {
-  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 120000 })
+  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 120000, env: { ...process.env, TZ: 'UTC' } })
   check(!result.error && result.status === 0, 'systemd_unavailable', unavailable)
   return result.stdout.trim()
 }
@@ -107,6 +107,14 @@ function receiverActive() {
 
 function receiverInvocation() {
   return systemctl('show', service, '--property=InvocationID', '--value')
+}
+
+// An update that stopped halfway leaves the receiver on the release from before it.
+function receiverOutdated() {
+  if (!receiverActive()) return false
+  const started = Date.parse(systemctl('show', service, '--property=ExecMainStartTimestamp', '--value').replace(/^\S+ /, ''))
+  const published = lstatSync(current).mtimeMs
+  return started + 1000 <= published && published <= Date.now()
 }
 
 const environmentOf = (unit, name) => {
@@ -233,16 +241,15 @@ export function update(options) {
     : [join(root, 'engine/build.sh'), dest]
   if (managed || engine) {
     const child = spawnSync('bash', args, { stdio: ['ignore', 2, 2], env: { ...process.env, FREEBUBBLES_ENGINE: dest } })
-    if (scheduled && child.status === 10) return { updated: false }
-    check(child.status === 0, 'update_failed', 'Update failed. Check network access and the installation directory.')
+    const unchanged = scheduled && child.status === 10
+    if (unchanged && !(restart && receiverOutdated())) return { updated: false }
+    check(unchanged || child.status === 0, 'update_failed', 'Update failed. Check network access and the installation directory.')
   }
   if (restart && owned(service)) {
     const previous = readFileSync(join(units, service), 'utf8')
     const body = receiver(previous)
-    if (previous !== marker + body) {
-      writeUnit(service, body)
-      systemctl('daemon-reload')
-    }
+    if (previous !== marker + body) writeUnit(service, body)
+    systemctl('daemon-reload')
     systemctl('try-restart', service)
   }
   return {
