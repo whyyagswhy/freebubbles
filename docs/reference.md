@@ -30,10 +30,21 @@ freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
 
+## Connection
+
+`status`, an empty `wait` and `chats --unread` tell a quiet time from an outage:
+
+- `problem` says what keeps new messages from arriving: no connection to Apple, an ended sign-in, a full disk, or nothing that receives. Without it, freebubbles knows of nothing wrong, so an empty result most likely means that nobody wrote.
+- `problem_since` is when that began. It stays the same through retries, restarts and a changed reason until messages can arrive again, so an agent can tell its owner once. It is left out if nobody recorded the start.
+- On Linux, freebubbles looks every 15 seconds for the connection of the engine to Apple's push service (port 5223). It counts as lost once it is missing for a minute. A connection that hangs can take the engine over a minute more to notice. An open connection does not prove that a message was delivered.
+
+freebubbles sends no warning by itself, and does not start the `on-message` command for an outage.
+
 ## History
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.
 - Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
+- `catch_up` in `freebubbles status` says how that goes: `done`, `running`, `waiting` for the first one, `failed`, or `stale` if none worked for three hours. `last_catch_up` is when the last one that worked began, and `catch_up_failing_since` when they began to fail. `history` stays `imported` meanwhile, because it only says that old messages came once. While `catch_up` is `failed` or `stale`, `chats --unread` has it too.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
 - `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again. If iCloud lists a checksum, the file must match it. Older imports get their checksums with the next `freebubbles history import`. A saved file opens from disk later, unless it was changed.

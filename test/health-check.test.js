@@ -43,7 +43,7 @@ for (const owner of [true, false]) {
     const share = t.mock.method(engine, 'share', async () => {})
     const call = t.mock.method(engine, 'call', async method => assert.equal(method, 'status'))
     if (owner) engine.child = { exitCode: 0, kill() {} }
-    const watching = OpenBubbles.prototype.watch.call({ reportUnread() {} }, engine)
+    const watching = OpenBubbles.prototype.watch.call({ observe() {}, reportUnread() {} }, engine)
     await sleep.sleeping
     await turn()
     const callbacks = close.mock.callCount() + sleep.listeners()

@@ -91,6 +91,9 @@ export class Archive {
       (SELECT coalesce(max(seq),0) FROM messages) cursor`).get(), ...countUnplaced(this.db) }
   }
 
+  // What keeps new messages from arriving. In an archive none are expected.
+  async health() { return {} }
+
   status() {
     return { live: false, writable: this.writable, ...this.counts() }
   }
@@ -1077,7 +1080,15 @@ export class OpenBubbles extends Reviewed {
       this.handles = handles.parse(status.handles)
       this.account = await this.write(() => bindAccount(this.db, this.handles))
       if (engine.child) await this.write(() => transaction(this.db, () => repairSmsSenders(this.db, this.handles)))
-      if (this.stays) await engine.share(this.handles)
+      if (engine.child) {
+        engine.recordedStart = () => this.outage()?.since
+        engine.outageStart = engine.recordedStart()
+        engine.look()
+      }
+      if (this.stays) {
+        await this.observe(engine)
+        await engine.share(this.handles)
+      }
     } catch (error) {
       ready.resolve(false)
       throw error
@@ -1112,19 +1123,43 @@ export class OpenBubbles extends Reviewed {
     }
     try {
       await this.connect()
-      await this.report()
+      await this.observe(this.engine)
     } catch (cause) {
       const error = cause instanceof Problem ? cause : problem('engine_error')
       this.engine.close(error)
-      await this.report(error)
+      if (!this.ended) await this.report(error)
       throw error
     }
   }
 
-  async report(error) {
-    if (!this.lock) return
-    const problem = error ? JSON.stringify({ code: error.code, message: error.message }) : null
-    await retryBusy(this.db, () => this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(problem)).catch(() => {})
+  outage() {
+    const row = this.db.prepare('SELECT problem FROM receiver').get()
+    return row?.problem ? JSON.parse(row.problem) : undefined
+  }
+
+  async observe(engine) {
+    if (!engine.child) return
+    engine.look()
+    const { problem: code } = engine
+    await this.report(code && problem(code), engine)
+  }
+
+  // One outage keeps its start through every retry and restart, also when its reason changes. So whoever tells the owner can do it once.
+  // Of several processes, the first to see it records it. Only the receiver, if one runs, changes or ends it.
+  async report(error, engine = this.engine) {
+    const now = error && (engine.problemSince ?? new Date().toISOString())
+    const start = known => error && (known?.since ?? now)
+    const same = known => known?.code === error?.code && known?.since === start(known)
+    let known = this.outage()
+    if (!same(known)) {
+      await retryBusy(this.db, () => transaction(this.db, () => {
+        known = this.outage()
+        if (same(known) || (!this.lock && receiverRunning() && (known || !error))) return
+        const row = error ? JSON.stringify({ code: error.code, message: error.message, since: start(known) }) : null
+        this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(row)
+      })).catch(() => {})
+    }
+    engine.outageStart = start(known)
   }
 
   // Reconnects until the process ends. Of several processes, the one with the lock runs the engine and the others use it.
@@ -1156,6 +1191,7 @@ export class OpenBubbles extends Reviewed {
       if (engine.failure || !engine.child) continue
       await engine.share(this.handles)
       await engine.call('status').catch(() => {})
+      if (!engine.failure) await this.observe(engine)
       this.reportUnread(engine)
     }
   }
@@ -1207,6 +1243,7 @@ export class OpenBubbles extends Reviewed {
       } catch (error) {
         if (!cannotStore(error)) throw error
         engine.blocked = true
+        engine.look()
         await sleep(2000, undefined, { ref: false })
       }
     }
@@ -1284,14 +1321,29 @@ export class OpenBubbles extends Reviewed {
   }
 
   async checked() {
-    if (!this.engine.child) await this.engine.call('status')
+    if (this.engine.child) this.engine.look()
+    else await this.engine.call('status')
     return this.status()
+  }
+
+  // An empty result can mean that nobody wrote, or that nothing could arrive. Whoever returns one adds this.
+  // It asks over a connection of its own, because a send refuses to start during another request.
+  async health(local) {
+    const { engine } = this
+    const own = engine.child && engine.ready && !engine.failure
+    if (own) engine.look()
+    const answer = own ? { problem: engine.problem, problem_since: engine.problemSince } : await Engine.ask()
+    if (answer) return answer.problem ? { problem: problem(answer.problem).message, problem_since: answer.problem_since } : {}
+    const known = this.outage()
+    if (known) return { problem: known.message, problem_since: known.since }
+    return !local || answer === null || this.stays || receiverRunning() ? {} : { problem: problem('not_running').message }
   }
 
   status() {
     if (this.engine.failure) throw this.engine.failure
-    return { ...super.status(), live: true, connected: true, engine: 'openbubbles', handles: this.handles,
-      ...(this.engine.problem && { problem: problem(this.engine.problem).message }),
+    const { problem: code, problemSince } = this.engine
+    return { ...super.status(), live: true, connected: code !== 'offline', engine: 'openbubbles', handles: this.handles,
+      ...(code && { problem: problem(code).message, problem_since: problemSince }),
       ...(this.engine.skipped && { skipped_events: this.engine.skipped }) }
   }
 
@@ -1369,7 +1421,27 @@ export class OpenBubbles extends Reviewed {
     }
   }
 
-  async syncHistory({ since, attachments = false, changes = false, patience = 1000 } = {}) {
+  async syncHistory(options) {
+    const started = new Date().toISOString()
+    let published
+    try {
+      return await this.importHistory(options, () => {
+        published = true
+        this.noteCatchUp('INSERT OR REPLACE INTO catch_up VALUES (1,?,NULL)', started)
+      })
+    } catch (error) {
+      if (!published && !this.ended && error.code !== 'import_busy') {
+        this.noteCatchUp('INSERT INTO catch_up VALUES (1,NULL,?) ON CONFLICT(id) DO UPDATE SET failing_since=coalesce(failing_since,excluded.failing_since)', started)
+      }
+      throw error
+    }
+  }
+
+  noteCatchUp(change, time) {
+    retryBusy(this.db, () => this.db.prepare(change).run(time)).catch(() => {})
+  }
+
+  async importHistory({ since, attachments = false, changes = false, patience = 1000 } = {}, onPublished) {
     if (changes && !hasImportScope(this.db)) since = this.db.prepare('SELECT time FROM messages ORDER BY julianday(time) LIMIT 1').get()?.time
     const workerData = { path: this.db.location(), since, changes, account: this.account,
       attachments: attachments && directory('openbubbles/attachments') }
@@ -1380,6 +1452,7 @@ export class OpenBubbles extends Reviewed {
     try {
       for await (const [request] of on(worker, 'message', { close: ['exit'] })) {
         if (request.published !== undefined) {
+          onPublished()
           if (request.published) this.engine.notifyChange()
           continue
         }
