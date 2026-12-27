@@ -1,24 +1,24 @@
 # Set up freebubbles
 
-> iMessage for an agent that lives on Linux. You do the setup. The owner does two steps that only a person can do.
+> You are the agent. This gives you the owner's iMessage on a Linux machine. You install it. The owner does two steps that need a person.
 
 ## What you need
 
-- A Mac, for one step. A borrowed Mac is fine if its owner agrees, because Apple will see this Linux machine as that Mac. It can stay off afterwards.
-- The Linux machine that will run it. It stays on. Ubuntu, Debian or Arch, x64 or ARM64.
-- The owner's Apple ID, with a trusted Apple device nearby for the sign-in code.
-
-The order: you install, the owner gets a code on the Mac, the owner runs setup here, you check.
+- The Linux machine that will run it and stay on: Ubuntu, Debian or Arch, on x64 or ARM64. If you run somewhere else, ask the owner which machine to use.
+- A Mac, for one of the owner's steps. A borrowed Mac is fine if its owner agrees, because Apple will see the Linux machine as that Mac. It can stay off afterwards.
+- The owner's Apple ID, and an Apple device that shows the sign-in code.
 
 ## Steps
 
-1. Run this on the Linux machine that will stay on. It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to your agent app.
+1. Run this on the Linux machine. It asks nothing. It installs freebubbles, downloads the messaging engine (about 230 MB) and adds itself to your agent app.
 
        curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
 
 2. It ends with `tell_owner`, a message for the owner. Send it word for word. Then wait until the owner says it is done.
 
 3. Run `~/.local/bin/freebubbles status` and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that iMessage works. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
+
+4. Tell the owner that iMessage works, and give two or three examples of what they can ask you.
 
 If anything stops or fails, run `freebubbles status` again. `next` is always the one thing to do.
 
