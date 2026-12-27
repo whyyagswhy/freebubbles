@@ -22,6 +22,8 @@ Your agent checks which computer it is on and asks for what is missing. Then it 
 
 Keep the code private, and never put it or your password in a chat. If someone uses the code for spam, Apple can block that Mac.
 
+Setup may ask for your Linux password to keep messages coming after you log out. If `freebubbles status` shows a `sudo loginctl enable-linger` command, ask an administrator to run it.
+
 Agents: follow [`llms.txt`](https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt) in this repository. No agent? [Install it by hand](docs/install.md).
 
 ## What you need
