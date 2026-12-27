@@ -19,10 +19,12 @@ const documents = [
   document('https://chatgpt.com/oauth/client.json', ['https://chatgpt.com/connector_platform_oauth_redirect'], {
     token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
     grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
-    token_endpoint_auth_signing_alg: 'RS256', jwks_uri: 'https://chatgpt.com/oauth/jwks.json' })
+    token_endpoint_auth_signing_alg: 'RS256', jwks_uri: 'https://chatgpt.com/oauth/jwks.json' }),
+  document('https://capy.ai/web/mcp/client-metadata.json', ['https://capy.ai/web/callbacks/mcp'], { client_name: 'Capy' })
 ]
 const claude = { client_id: documents[0].client_id, redirect_uri: documents[0].redirect_uris[0] }
 const chatgpt = { client_id: documents[2].client_id, redirect_uri: documents[2].redirect_uris[0] }
+const capy = { client_id: documents[3].client_id, redirect_uri: documents[3].redirect_uris[0] }
 const everything = 'messages:read messages:write'
 function clock(t) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
@@ -138,6 +140,49 @@ test('one address signs in Claude, Claude Code and ChatGPT, with a listed or a r
     assert.ok(listAccess(box.provider.db).some(item => item.name === name), name)
   }
   assert.equal(listAccess(box.provider.db).length, clients.length)
+})
+
+test('Capy signs in, lists tools and refreshes, and only its exact addresses are accepted', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const online = globalThis.fetch
+  const visited = new Set()
+  globalThis.fetch = (url, init) => {
+    if (new URL(url).hostname !== '127.0.0.1' && !publicDns.test(url)) visited.add(String(url))
+    return online(url, init)
+  }
+  const { html, submit } = await visitConsent(box, capy)
+  assert.match(html, /Connect Capy to .*<b>capy\.ai<\/b>/s)
+  assert.match(html, /value="ask" checked/)
+  assert.equal((await submit({ code: 'AAAA-AAAA', access: 'ask' })).status, 403)
+  const { exchange } = await submit({ code: await box.code(), access: 'ask' })
+  const signedIn = await box.token(exchange)
+  assert.equal(signedIn.status, 200)
+  const first = await signedIn.json()
+  const second = await (await refresh(box, capy, first.refresh_token)).json()
+  assert.notEqual(second.refresh_token, first.refresh_token)
+  for (const { access_token } of [first, second]) {
+    const { client, call } = await connect(t, box.resource, access_token, 'auto')
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === 'send_message'))
+    assert.equal((await call('get_status')).result.access, 'ask')
+  }
+  assert.deepEqual(listAccess(box.provider.db).map(item => item.name), ['capy'])
+
+  for (const overrides of [{ client_id: capy.client_id + '?a=1' }, { client_id: 'https://capy.ai/web/mcp/other.json' },
+    { client_id: 'https://capy.ai.other.invalid/web/mcp/client-metadata.json' }, { redirect_uri: capy.redirect_uri + '/' },
+    { redirect_uri: capy.redirect_uri + '?a=1' }, { redirect_uri: claude.redirect_uri }, { client_id: claude.client_id }]) {
+    const { refused } = await visitConsent(box, capy, overrides)
+    assert.deepEqual([refused?.status, refused?.headers.get('location')], [400, null], JSON.stringify(overrides))
+  }
+  assert.deepEqual([...visited], [capy.client_id, claude.client_id])
+  assert.equal((await box.register([capy.redirect_uri])).status, 201)
+  for (const uri of ['https://capy.ai/other', 'https://capy.ai.other.invalid/web/callbacks/mcp', 'http://capy.ai/web/callbacks/mcp']) {
+    assert.equal((await box.register([uri])).status, 400, uri)
+  }
+
+  globalThis.fetch = async (url, init) => String(url) === capy.client_id ?
+    Response.json(document(capy.client_id, [capy.redirect_uri, 'https://capy.ai/other'])) : online(url, init)
+  box.restart()
+  assert.equal((await visitConsent(box, capy)).refused?.status, 400)
 })
 
 test('the owner picks read, ask or send for each connection', { timeout: 30000 }, async t => {
