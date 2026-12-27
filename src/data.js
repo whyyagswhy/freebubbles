@@ -395,6 +395,8 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS import_links (key TEXT, chat TEXT, PRIMARY KEY (key, chat));
     CREATE TABLE IF NOT EXISTS routes (chat TEXT PRIMARY KEY, group_id TEXT, own TEXT, seen TEXT);
     CREATE TABLE IF NOT EXISTS contacts (handle TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE IF NOT EXISTS contact_refresh (id INTEGER PRIMARY KEY CHECK (id=1), auto INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT 0, last TEXT, tried TEXT);
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY, action TEXT, expires INTEGER, state TEXT, result TEXT
     );
