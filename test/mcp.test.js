@@ -229,6 +229,29 @@ test('an ambiguous or unknown name never sends and returns people to choose from
   assert.deepEqual(pushes().map(push => push.participants), [[guest], [neighbor]])
 })
 
+test('an unknown name points to the contact refresh only where the owner can run it', { timeout: 20000 }, async t => {
+  await box(t, [[friend, 'Ann Lee']])
+  const refresh = /freebubbles setup --contacts on this machine\. It replaces the local contact list\./
+  const { call } = await stdio(t)
+  const errors = [cli('read', 'Bo New').error, cli('search', 'x', '--from', 'Bo New').error,
+    (await call('send_message', { to: 'Bo New', text: 'x' })).error, (await call('send_message', { to: 'Annabel', text: 'x' })).error]
+  for (const { code, message } of errors) {
+    assert.equal(code, 'not_found')
+    assert.match(message, refresh)
+  }
+  assert.equal(errors.at(-1).candidates[0].name, 'Ann Lee')
+  const live = openProvider('live')
+  t.after(() => live.db.close())
+  const { call: remote } = await (await remoteMcp(t, live))()
+  const others = [cli('read', '555-010-9999').error, cli('--mode', 'demo', 'read', 'Bo New').error, cli('--mode', 'offline', 'read', 'Bo New').error,
+    (await remote('read_chat', { chat: 'Bo New' })).result.error, (await remote('send_message', { to: 'Bo New', text: 'x' })).result.error]
+  for (const { code, message } of others) {
+    assert.equal(code, 'not_found')
+    assert.doesNotMatch(message, /setup --contacts/)
+  }
+  assert.equal(pushes().length, 0)
+})
+
 test('ask mode waits for the owner, send mode does not, and read mode refuses', { timeout: 30000 }, async t => {
   await box(t)
   const { call } = await stdio(t)

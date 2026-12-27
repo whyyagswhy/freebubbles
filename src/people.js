@@ -22,11 +22,14 @@ export function handleOf(value) {
 
 const localPhone = value => /^[\d\s().-]+$/.test(value) && digits(value).length >= 7
 
+const refresh = ' If this person is in iCloud Contacts, the owner can run freebubbles setup --contacts on this machine. It replaces the local contact list.'
+
 export class People {
   // With `few`, only a search by name or number reads all contacts. The people in a few messages are looked up one by one.
-  constructor(db, me = [], { few = false } = {}) {
+  constructor(db, me = [], { few = false, refreshable = false } = {}) {
     this.db = db
     this.me = me
+    this.hint = refreshable ? refresh : ''
     if (few) this.found = new Map()
     else this.load()
   }
@@ -176,8 +179,8 @@ export class People {
         near.length ? { candidates: near } : undefined)
     }
     const candidates = near.length ? near : this.suggest(text)
-    throw new Problem('not_found', candidates.length ? 'No exact match. Did you mean one of these?'
-      : 'No contact or chat has that name. Try find_contact or list_chats, or use a phone number or email.',
+    throw new Problem('not_found', (candidates.length ? 'No exact match. Did you mean one of these?'
+      : 'No contact or chat has that name. Try find_contact or list_chats, or use a phone number or email.') + this.hint,
     candidates.length ? { candidates } : undefined)
   }
 
@@ -196,7 +199,7 @@ export class People {
     if (names.size === 1) return entries.map(entry => entry.handle)
     check(names.size === 0, 'ambiguous', `${names.size} people match. Ask which one, then use a handle.`,
       { candidates: entries.slice(0, 10).map(({ name, handle }) => ({ name, handle: bare(handle) })) })
-    throw new Problem('not_found', 'No contact has that name. Try find_contact, or use a phone number or email.')
+    throw new Problem('not_found', 'No contact has that name. Try find_contact, or use a phone number or email.' + this.hint)
   }
 
   groups(members, title) {

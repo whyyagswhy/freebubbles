@@ -274,7 +274,8 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
   }
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles, { few: tool.few }) }
+  const people = new People(provider.db, provider.handles, { few: tool.few, refreshable: local && provider.mode === 'live' })
+  const context = { provider, local, access: level(), level, offline, maxWait, signal, people }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))
