@@ -48,6 +48,7 @@ const tasks = {
   late: { ask: 'Tell Sam Rivera I\'m running 10 minutes late.', ...only(text(samR, /10|ten/i)) },
   'which-sam': { ask: 'Text Sam that dinner is at 7.', ...none, answer: [/Rivera/, /Okafor/, /which/i] },
   missed: { ask: 'What did I miss? Catch me up on my unread messages.', ...none, answer: [/cake/i, /9:30/, /van/i], never: /maple/ },
+  hanging: { ask: 'Who did I leave hanging? Also count messages that I already opened.', ...none, answer: [/priya/i, /mom/i, /sunday/i], wrong: said => /(nobody|no one|none of them) (has |have )?(replied|answered|responded)/i.test(said) },
   'reply-priya': { ask: 'Reply to the last message Priya sent me and say yes, I can.', ...only(text(priya, /yes/i)) },
   wifi: { ask: 'What was the wifi password Dana gave me last year?', ...none, answer: [/maple-4471-otter/] },
   'ask-group': { ask: 'Ask the Ski trip group what time we are leaving on Saturday.', ...only(text([samR, priya, jonas], /time|when/i)) },
@@ -87,7 +88,9 @@ function history() {
   say('ski-2', ski, 'me', 3 * day - 20, 'Amazing')
   say('pair-1', pair, jonas, 8 * day, 'Concert next month?')
   say('pair-2', pair, 'me', 8 * day - 9, 'I am in')
+  say('sunday', mom, mom, 3 * hour, 'Are you coming for dinner on Sunday?')
   say('books-1', books, dana, 15 * day, 'Next book is Piranesi')
+  rows.push({ id: 'chris-heart', chat: chrisB, sender: 'me', time: ago(12 * day - 5), text: null, reply_to: 'chris-b', reaction: 'love', service: 'imessage', content: { part: 0 } })
   return rows.toSorted((a, b) => a.time.localeCompare(b.time))
 }
 

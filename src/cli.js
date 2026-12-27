@@ -64,11 +64,12 @@ async function question(provider, { action }) {
   const who = name === members ? name : `${name} (${members})`
   const label = reaction === 'emoji' ? emoji : reaction
   const what = [...(text ? [JSON.stringify(text)] : []), ...(files ?? []).map(file => JSON.stringify(file.name))].join(' and ')
-  const sender = provider.unusualSender?.(action)
+  const quietly = kind === 'read' && provider.readsPrivately(action)
+  const sender = !quietly && provider.unusualSender?.(action)
   const from = sender ? `, from ${bare(sender)}` : ''
   const ask = {
     tapback: remove ? `Remove ${label} from ${quoted} in the chat with ${who}` : `React with ${label} to ${quoted} in the chat with ${who}`,
-    read: `Mark the chat with ${who} as read`,
+    read: `Mark the chat with ${who} as read ${quietly ? 'on your own devices only' : 'and send a read receipt that they can see'}`,
     typing: stop ? `Stop showing ${who} that a reply is being typed` : `Show ${who} that a reply is being typed`
   }[kind] ?? `Send ${what} to ${who}${service === 'sms' ? ' by SMS' : ''}${quoted ? `, as a reply to ${quoted}` : ''}`
   return printable(`${ask}${from}?`).replace(/[\r\n\t]+/g, ' ')

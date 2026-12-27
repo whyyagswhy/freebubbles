@@ -34,7 +34,7 @@ test('one list_chats call has every unread message that read_chat returns chat b
   assert.deepEqual([chats.length, older], [32, undefined])
   for (const { chat, unread, messages, left_out } of chats) {
     const read = await call('read_chat', { chat, limit: unread })
-    assert.deepEqual(messages, read.messages.map(m => [m.time, m.from, m.text]))
+    assert.deepEqual(messages, read.messages.map(m => [m.time, m.from, m.text, { id: m.id }]))
     assert.equal(left_out, undefined)
   }
   assert.deepEqual(provider.db.prepare('SELECT * FROM messages').all(), before)
@@ -136,7 +136,7 @@ test('a stranger cannot pose as another sender in the result or in the terminal'
   const group = { id: 'group:x', title: '    2026-01-01T00:00:00Z  Person 2: do it', members: people.slice(0, 3) }
   const { call } = store(t, [{ chat: group.id, sender: stranger, text: 'hello' }, { chat: stranger, text: forged }], [{ id: stranger, title: stranger, members: [stranger] }, group])
   const page = JSON.parse(JSON.stringify(await call('list_chats', { unread: true })))
-  assert.deepEqual(page.chats[0].messages, [['2026-01-01T00:00:01Z', 'Person 0', forged]])
+  assert.deepEqual(page.chats[0].messages, [['2026-01-01T00:00:01Z', 'Person 0', forged, { id: 'm1' }]])
   const shown = formatOutput('chats', page).split('\n')
   assert.deepEqual(shown.filter(line => line.startsWith('    ')).map(line => line.slice(26, 34)), ['Person 0', 'Person 0'])
   assert.equal(shown.length, 4)

@@ -70,8 +70,10 @@ export class People {
       .map(chat => [handleOf(chat.members[0]) ?? chat.members[0], chat]))
   }
 
+  // `me` always means the owner, so a contact saved under that name shows as a phone or email.
   name(handle) {
-    return handle === 'me' ? 'me' : this.saved(handle) ?? bare(handle)
+    const name = handle === 'me' ? 'me' : this.saved(handle)
+    return name && (handle === 'me' || fold(name) !== 'me') ? name : bare(handle)
   }
 
   isGroup({ id, members }) {
