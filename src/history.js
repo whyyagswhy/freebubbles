@@ -297,6 +297,7 @@ function publish(db, since, workerAccount) {
     UPDATE import_state SET done=0, stalled=0;
     DELETE FROM import_state WHERE phase IN ('changes', 'pending')`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
+  if (messages) db.prepare('INSERT INTO import_ranges SELECT max(seq)-?+1, max(seq) FROM messages').run(messages)
   return {
     imported_chats, imported_messages: messages,
     ...(events && { imported_events: events }), ...(attachments && { imported_attachments: attachments })
