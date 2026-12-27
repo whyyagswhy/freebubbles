@@ -83,7 +83,9 @@ test('an outage has one start time in wait, unread and status, through retries a
   })
   assert.deepEqual(first.messages, [])
   assert.match(first.problem, /no connection to Apple.*reconnects by itself/)
+  assert.match(first.next, /few minutes, check the network.*new setup is not needed/)
   assert.ok(Date.parse(first.problem_since) >= before - 1000 && Date.parse(first.problem_since) <= Date.now())
+  assert.equal((await run('wait', '--timeout', '0')).next, first.next)
 
   const tried = starts()
   await until(() => starts() > tried)
@@ -137,6 +139,7 @@ test('a connection that breaks later is an outage after a minute, not before, an
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 61000 })
   const stalled = await empty()
   assert.match(stalled.problem, /no connection to Apple/)
+  assert.match(stalled.next, /check the network/)
   assert.ok(Date.parse(stalled.problem_since) >= cut && Date.parse(stalled.problem_since) < cut + 5000, 'the time it broke, not the time it was noticed')
   await provider.observe(provider.engine)
   const status = await run('status')
@@ -170,6 +173,7 @@ test('an ended sign-in is not called connected in the terminal, and an empty wai
     return result.problem && result
   })
   assert.match(first.problem, /owner runs freebubbles setup/)
+  assert.equal(first.next, undefined)
   const status = await run('status')
   assert.equal(status.problem_since, first.problem_since)
   const shown = formatOutput('status', status)

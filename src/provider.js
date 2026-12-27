@@ -1518,14 +1518,15 @@ export class OpenBubbles extends Reviewed {
 
   // An empty result can mean that nobody wrote, or that nothing could arrive. Whoever returns one adds this.
   // It asks over a connection of its own, because a send refuses to start during another request.
-  async health(local) {
+  async health(local, offlineStep) {
     const { engine } = this
     const own = engine.child && engine.ready && !engine.failure
     if (own) engine.look()
     const answer = own ? { problem: engine.problem, problem_since: engine.problemSince } : await Engine.ask()
-    if (answer) return answer.problem ? { problem: problem(answer.problem).message, problem_since: answer.problem_since } : {}
-    const known = this.outage()
-    if (known) return { problem: known.message, problem_since: known.since }
+    if (answer && !answer.problem) return {}
+    const fault = answer ? problem(answer.problem) : this.outage()
+    if (fault) return { problem: fault.message, problem_since: answer ? answer.problem_since : fault.since,
+      ...(fault.code === 'offline' && offlineStep && { next: offlineStep }) }
     return !local || answer === null || this.stays || receiverRunning() ? {} : { problem: problem('not_running').message }
   }
 

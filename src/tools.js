@@ -281,7 +281,7 @@ export const tools = [
         const now = new People(provider.db, [], { few: true })
         return { name: row && now.title(now.chat(row.id) ?? row), messages: messages.map(m => messageView(m, now)), cursor }
       })
-      return { ...found, ...!messages.length && await provider.health(local) }
+      return { ...found, ...!messages.length && await provider.health(local, offlineStep) }
     }
   },
   {
