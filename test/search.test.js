@@ -94,6 +94,27 @@ test('a rare word of two letters from me is looked up, and a common one is read 
   assert.equal(reads('q'), 0)
 })
 
+test('a word that is common elsewhere and rare in a chat is found by reading that chat', t => {
+  const provider = store(t, [{ text: 'plain old' }, { text: 'PLAIN mine', sender: 'me' }, { text: 'plain undated', time: null },
+    ...Array.from({ length: 3200 }, (_, i) => ({ text: `hola ${i}`, time: at(100 + i) }))])
+  provider.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<13000)
+    INSERT INTO messages (id,chat,sender,time,text,files) SELECT 'd'||i, 'd', 'me', '${at(5000)}', 'plain '||i, '[]' FROM n`)
+  const prepare = t.mock.method(provider.db, 'prepare')
+  const lookups = () => prepare.mock.calls.filter(call => call.arguments[0].includes('CROSS JOIN')).length
+  for (const query of ['plain', 'pl', 'p']) {
+    assert.deepEqual(find(provider, query, { chat: 'c' }), ['m1', 'm0', 'm2'], query)
+    assert.deepEqual(find(provider, query, { chat: 'c', from: ['me'] }), ['m1'], query)
+    assert.deepEqual(find(provider, query, { chat: 'c', until: at(1) }), ['m0', 'm2'], query)
+  }
+  const { messages, cursor } = provider.messages({ query: 'plain', chat: 'c', limit: 2 })
+  assert.deepEqual(messages.map(m => m.id), ['m1', 'm0'])
+  assert.deepEqual(find(provider, 'plain', { chat: 'c', before: cursor }), ['m2'])
+  assert.equal(lookups(), 0)
+  assert.deepEqual(find(provider, 'hola 77', { chat: 'c' }).length, 11)
+  assert.deepEqual(find(provider, 'plain 12999', { chat: 'c' }), [])
+  assert.equal(lookups(), 2)
+})
+
 test('a common word from someone who writes little reads only what they wrote, and nothing breaks without that index', t => {
   const rows = [{ text: 'plain old', sender: other }, { text: 'plain mine', sender: 'me' }, { text: 'plain older', sender: other, chat: 'd', time: null }, ...filler]
   const provider = store(t, rows)
