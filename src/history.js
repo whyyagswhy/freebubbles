@@ -230,7 +230,17 @@ const textPart = `(SELECT CASE WHEN min(part) IS NOT 0 THEN 0 WHEN max(part) < c
 const droppedFile = `(m.content IS NULL AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
 const unsentFile = `json_extract(j.value,'$.part') IN (SELECT value FROM json_each(m.content,'$.unsent_parts'))`
 
-function publish(db, since, workerAccount) {
+// An outage is only done once the list of messages was read to its end after it ended, and if this import goes back far enough.
+// Before the first import nobody knows what was here already, so what came with that one says nothing about an outage.
+function settleOutages(db, outages, { since, first }) {
+  const now = new Date().toISOString()
+  if (first) db.prepare('INSERT OR IGNORE INTO first_import VALUES (1,?)').run(now)
+  const start = [since && new Date(since).toISOString(), db.prepare('SELECT time FROM first_import').get()?.time].filter(Boolean).sort().at(-1) ?? ''
+  const settle = db.prepare('UPDATE outages SET checked=?, recovery=? WHERE since=? AND until=?')
+  for (const outage of outages) settle.run(now, outage.since >= start ? 'done' : 'unknown', outage.since, outage.until)
+}
+
+function publish(db, since, workerAccount, first, outages) {
   const account = workerAccount && db.prepare('SELECT account FROM session WHERE id=1').get()?.account === workerAccount
     ? workerAccount : null
   db.exec(`PRAGMA cache_size=-32768; DROP TABLE IF EXISTS temp.history; DROP TABLE IF EXISTS temp.places; DROP TABLE IF EXISTS temp.fresh;
@@ -312,6 +322,7 @@ function publish(db, since, workerAccount) {
     UPDATE import_state SET done=0, stalled=0;
     DELETE FROM import_state WHERE phase IN ('changes', 'pending')`)
   db.prepare("INSERT INTO import_state (phase, token) VALUES ('changes', ?)").run(since ?? null)
+  settleOutages(db, outages, { since, first })
   if (messages) db.prepare('INSERT INTO import_ranges SELECT max(seq)-?+1, max(seq) FROM messages').run(messages)
   return {
     imported_chats, imported_messages: messages,
@@ -321,7 +332,7 @@ function publish(db, since, workerAccount) {
 
 // After a full import, the tokens and the date limit stay, so that the next request with `changes` brings only what is new in iCloud.
 async function importHistory(db, { since, attachments, changes, account }) {
-  const cutoff = await retryBusy(db, () => transaction(db, () => {
+  const { cutoff, first } = await retryBusy(db, () => transaction(db, () => {
     prepareStore(db)
     const last = lastImport(db)
     const stalled = db.prepare('SELECT 1 FROM import_state WHERE stalled >= ?').get(last ? 6 : 1)
@@ -331,7 +342,7 @@ async function importHistory(db, { since, attachments, changes, account }) {
     if (phaseExists(db, 'history-messages')) db.prepare('DELETE FROM import_state WHERE phase=?').run(firstPages)
     if (!phaseExists(db, firstPages)) db.exec('DELETE FROM import_pages')
     if (stalled || !last || !changes) db.prepare("INSERT OR REPLACE INTO import_state (phase, token) VALUES ('pending', ?)").run(cutoff ?? null)
-    return cutoff
+    return { cutoff, first: !changes && !last }
   }), { worker: true })
   indexReplies(db)
   indexSenders(db)
@@ -347,6 +358,9 @@ async function importHistory(db, { since, attachments, changes, account }) {
     for (const name of old_keys) oldKey.run(name, id)
   })
   const listed = phaseExists(db, 'history-messages')
+  // A list that an interrupted import had finished can be from before an outage ended.
+  const outages = db.prepare("SELECT 1 FROM import_state WHERE phase IN ('history-messages', ?) AND done").get(firstPages) ? []
+    : db.prepare('SELECT since, until FROM outages WHERE recovery IS NULL').all()
   const item = db.prepare(`INSERT OR IGNORE INTO ${listed ? 'import_items' : 'import_pages'} VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
   await stage(db, 'history-messages', cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
     new Date(m.time).toISOString(), m.service ?? null, m.text ?? null, m.reply_to ?? null, m.reaction ?? null,
@@ -366,7 +380,7 @@ async function importHistory(db, { since, attachments, changes, account }) {
     known.run(f.record, f.id, f.size ?? 0)
   })
   readAhead(db)
-  const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff, account)), { worker: true })
+  const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff, account, first, outages)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result
 }

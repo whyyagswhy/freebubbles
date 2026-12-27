@@ -38,7 +38,24 @@ freebubbles wait --timeout 45
 - `problem_since` is when that began. It stays the same through retries, restarts and a changed reason until messages can arrive again, so an agent can tell its owner once. It is left out if nobody recorded the start.
 - On Linux, freebubbles looks every 15 seconds for the connection of the engine to Apple's push service (port 5223). It counts as lost once it is missing for a minute. A connection that hangs can take the engine over a minute more to notice. An open connection does not prove that a message was delivered.
 
-freebubbles sends no warning by itself, and does not start the `on-message` command for an outage.
+freebubbles sends no warning by itself, and does not start the `on-message` command for an outage or for the old messages that come back after it.
+
+### After an outage
+
+Apple delivers some messages live once the connection is back. Those are unread as usual. Others only come back with the next catch-up from iCloud. `chats --unread` lists these in `outages`, apart from the unread ones. They may already have been read on your phone. Each outage has:
+
+| Field | Meaning |
+| --- | --- |
+| `since`, `until` | When it began and ended. `since` is the same as `problem_since` was, so it identifies the outage |
+| `recovery` | `done`: a catch-up worked after it ended. `waiting`: none has finished yet. `unknown`: nobody can tell, because catch-up fails or is stale, old messages are locked or skipped, or old messages were first imported after it began |
+| `messages`, `chats` | With `done`, how many messages came back, and for each chat the count and the `last` one with its `id`. `more_chats` counts chats that did not fit |
+| `last_added` | Grows when a later catch-up brings more for the same outage |
+
+- An outage stays in the list for a week after its catch-up, for every client, so an answer that got lost can be asked for again. Reading it changes nothing. Whoever tells the owner remembers `since`.
+- A message counts by the time it was sent: from `since` on and before `until`. If it also arrives live, even later, it is unread instead and no longer counted here. Reactions and your own messages do not count.
+- An outage that nothing came back from is not listed. That does not prove that nobody wrote: iCloud can be late, and it does not have every message. One that lasted less than a minute is listed only if something came back.
+- Only outages that freebubbles noticed count. While the machine or the service is off, nobody notices one, unless it had begun before. `read CHAT --since` shows what came back from such a time.
+- With `QUERY`, only chats that match count. If there are many outages, the older ones have counts only, and `older_outages` counts what is not listed. Pages after the first (`--before`) do not repeat the list.
 
 ## History
 
@@ -80,7 +97,7 @@ freebubbles sends no warning by itself, and does not start the `on-message` comm
 
 - `chats --unread` returns the unread messages of all chats as `[time, from, text, details]`, oldest first. `details` has the message ID, its files, and `reply_to` with a short `quote` if it replies to a message in that chat. It has `truncated` if the text is cut. `message ID` shows such a message in full.
 - `chats`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`), or `next_offset` (`--offset`) for `chats` without `--unread`. In a chat, `older` leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
-- Messages imported from iCloud, such as those from while this machine was offline, are not in `chats --unread`. They leave earlier unread messages unread. `read CHAT` shows both.
+- Messages imported from iCloud, such as those from while this machine was offline, are not in `chats --unread`. They leave earlier unread messages unread. `outages` counts the ones from [after an outage](#after-an-outage), and `read CHAT` shows both.
 - If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
 - `read` takes a `--limit` of up to 500, the others up to 100.
 
