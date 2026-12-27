@@ -104,6 +104,28 @@ test('a relay confirmation that arrives late attaches to the recent unconfirmed 
     [[message, 'sms_confirm_sent', message], ['late-2', 'sms_confirm_sent', null]])
 })
 
+test('a late iPhone failure marks the matching imported SMS and survives its live echo', async t => {
+  const provider = await live(t)
+  const message = '0A1B2C3D-0000-4000-8000-000000000002'
+  const item = provider.propose('direct', { address: neighbor, text: 'On my way', service: 'sms', request_id: 'late-failure' })
+  provider.claim(item, 'unknown', () => ({ message }))
+  append(provider.db, { chats: [{ id: neighbor, title: neighbor, members: [neighbor] }], messages: [
+    { id: message, chat: neighbor, sender: 'me', time: at(1), service: 'sms', text: 'On my way' }
+  ] })
+  const answer = { event: 'sms_confirm_sent', target: message, sender: me, members: [neighbor], ok: false, time: at(2) }
+  await provider.receive({ ...answer, id: 'unverified', verification_failed: true })
+  assert.equal(cli('request', item.id).state, 'unconfirmed')
+  assert.equal(cli('message', message).failed, undefined)
+
+  await provider.receive({ ...answer, id: 'verified' })
+  assert.equal(cli('request', item.id).state, 'failed')
+  assert.equal(cli('message', message).failed, true)
+  assert.equal(cli('read', neighbor).messages[0].failed, true)
+  await provider.receive(texted(message, 1, { sender: 'me', parts: [text('On my way')], sms: { is_phone: false, using_number: phone } }))
+  assert.deepEqual(detail(neighbor, message).sms, { is_phone: false, using_number: phone, sent: false })
+  assert.deepEqual(pushes(), [])
+})
+
 test('a late relay confirmation skips imported texts and never guesses between two pending ones', async t => {
   const provider = await live(t, [], 'pending')
   const late = (id, time, data) => ({ event: 'sms_confirm_sent', id, ok: true, sender: me, members: [me], time, ...data })
