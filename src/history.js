@@ -239,8 +239,8 @@ const takenBack = part => `EXISTS (SELECT 1 FROM events e WHERE e.target=h.id AN
 // iCloud does not say which part the text is. textPart in parts.js follows the same rule.
 const textPart = `(SELECT CASE WHEN min(part) IS NOT 0 THEN 0 WHEN max(part) < count(DISTINCT part) THEN count(DISTINCT part) END
   FROM (SELECT json_extract(value,'$.part') part FROM json_each(h.files)))`
-// Only an import leaves `content` empty in an unsent message. The files that it left out stay out.
-const droppedFile = `(m.content IS NULL AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
+const imported = "(m.content IS NULL OR json_extract(m.content,'$.imported') IS NOT NULL)"
+const droppedFile = `(${imported} AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
 const unsentFile = `json_extract(j.value,'$.part') IN (SELECT value FROM json_each(m.content,'$.unsent_parts'))`
 
 // An outage is only done once the list of messages was read to its end after it ended, and if this import goes back far enough.
@@ -295,7 +295,7 @@ function publish(db, since, workerAccount, first, outages) {
     FROM temp.history h WHERE kind IN ('message','reaction') ORDER BY time, id`).run(account, account).changes
   db.exec(`UPDATE messages AS m SET time=h.time FROM temp.history h
     WHERE h.id=m.id AND m.time LIKE '%:%:__Z' AND unixepoch(m.time)%1000=0 AND abs(unixepoch(h.time)-unixepoch(m.time)) <= 1000`)
-  db.exec(`UPDATE messages AS m SET files=${files(`WHERE NOT ${droppedFile}`)} FROM temp.history h WHERE h.id=m.id AND m.content IS NULL
+  db.exec(`UPDATE messages AS m SET files=${files(`WHERE NOT ${droppedFile}`)} FROM temp.history h WHERE h.id=m.id AND ${imported}
     AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   // The sender took these back before this import brought them. What was stored before stays as it is.
   db.exec(`UPDATE messages AS m SET unsent=h.unsent,

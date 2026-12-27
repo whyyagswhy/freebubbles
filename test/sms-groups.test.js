@@ -126,6 +126,29 @@ test('a late iPhone failure marks the matching imported SMS and survives its liv
   assert.deepEqual(pushes(), [])
 })
 
+test('an iPhone result does not block a later import of MMS file details', async t => {
+  const provider = await live(t)
+  const message = 'outgoing-mms'
+  const item = provider.propose('direct', { address: neighbor, text: 'Photo', service: 'sms', request_id: 'late-file' })
+  provider.claim(item, 'unknown', () => ({ message }))
+  process.env.FAKE_ICLOUD = join(process.env.HOME, 'cloud.json')
+  const sync = files => {
+    writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+      chats: [{ id: neighbor, keys: ['direct'], members: [neighbor] }],
+      messages: [{ id: message, chat: 'direct', sender: 'me', service: 'sms', text: 'Photo', time: at(1), files: ['photo'] }],
+      files
+    }))
+    return cli('history', 'import')
+  }
+  assert.equal(sync([]).imported_messages, 1)
+  await provider.receive({ event: 'sms_confirm_sent', id: 'answer', target: message, sender: me, members: [neighbor], ok: false, time: at(2) })
+  const file = { name: 'trip.jpeg', mime: 'image/jpeg', size: 5 }
+  assert.equal(sync([{ id: 'photo', record: 'record', ...file }]).imported_attachments, 1)
+  const shown = cli('message', message)
+  assert.deepEqual(shown.files, [{ ...file, part: 0 }])
+  assert.equal(shown.failed, true)
+})
+
 test('a late relay confirmation skips imported texts and never guesses between two pending ones', async t => {
   const provider = await live(t, [], 'pending')
   const late = (id, time, data) => ({ event: 'sms_confirm_sent', id, ok: true, sender: me, members: [me], time, ...data })
