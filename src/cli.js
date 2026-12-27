@@ -9,7 +9,7 @@ import { modern, oldOptions, replaced } from './legacy.js'
 import { askLine, askYes } from './prompt.js'
 
 process.umask(0o077)
-const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
+const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'has', 'since', 'until', 'before', 'around', 'after',
   'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access', 'expires', 'done']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'foreground',

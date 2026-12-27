@@ -136,7 +136,7 @@ test('intake projects messages, receipts, reactions, chat changes and auxiliary 
   assert.equal(mode, 'live')
   assert.deepEqual(shown, {
     id: 'rich', chat, chat_name: 'Picnic plans', from: 'friend@example.invalid', time: seconds(2), text: 'Hello Neighbor',
-    reply_to: 'parent', files: rich.files, service: 'sms', effect: 'lasers', subject: 'Plans',
+    reply_to: 'parent', files: rich.files, voice: true, service: 'sms', effect: 'lasers', subject: 'Plans',
     reactions: [{ from: '+15550100001', reaction: 'love' }, { from: '+15550100001', reaction: '🍎' }],
     delivered: seconds(11), read: seconds(13)
   })

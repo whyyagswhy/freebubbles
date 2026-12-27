@@ -11,7 +11,7 @@ import { chatView, contactView, isoSeconds, messageDetail, messageView, requestV
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
 const chat = id.describe('Name, phone, email or chat ID')
-const message = id.describe('The id of a message in any result')
+const message = id.describe('Message id from any result')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
 const before = cursor.optional().describe('The older value from the last result, to get the page before it')
@@ -66,6 +66,31 @@ export function fill(rows, view, { room = pageSize, limit } = {}) {
     found.push(item)
   }
   return { found, used, older: found.length === limit ? found.at(-1).seq : undefined }
+}
+
+// Takes the message in the middle, then its neighbors on both sides in turn, the next one first, until the page is full.
+function fillAround({ messages, at, older, newer }, view, room) {
+  const found = [view(messages[at])]
+  room -= size(found[0])
+  let first = at
+  let last = at
+  const take = step => {
+    const next = step > 0 ? last + 1 : first - 1
+    const item = messages[next] && view(messages[next])
+    if (!item || size(item) > room) return false
+    room -= size(item)
+    if (step > 0) {
+      last = next
+      found.push(item)
+    } else {
+      first = next
+      found.unshift(item)
+    }
+    return true
+  }
+  for (let sides = [1, -1]; sides.length;) sides = sides.filter(take)
+  return { messages: found, older: older || first > 0 ? messages[first].seq : undefined,
+    newer: newer || last < messages.length - 1 ? found.at(-1).id : undefined }
 }
 
 function brief(row, people, most) {
@@ -175,15 +200,19 @@ export const tools = [
   {
     command: 'read', args: ['chat'], name: 'read_chat', upfront: true, few: true,
     title: 'Read a chat',
-    description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
-    schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
-    call({ provider, people }, { chat, since, before, limit }) {
+    description: `Read the newest messages of one chat, or the ones near a message, in the order they were sent. It does not mark anything read. To find words or files in any chat, use search_messages.`,
+    schema: { chat, since, before,
+      around: id.optional().describe('Message ID, to see what came before and after it in this chat. To go on, pass newer'), limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
+    call({ provider, people }, { chat, since, before, around, limit }) {
+      check(!around || (since === undefined && before === undefined), 'invalid_input', 'Use around without since and before.')
       return provider.snapshot(() => {
         const row = people.findChat(chat)
         const latest = provider.latest()
-        const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
         const head = bounded({ chat: row.id, name: people.title(row) })
-        const { found, older } = fill(messages, m => bounded(messageView(m, people, { chat: false })), { limit, room: pageSize - size(head) })
+        const view = m => bounded(messageView(m, people, { chat: false }))
+        if (around) return { ...head, ...fillAround(provider.around({ chat: row.id, target: around, limit }), view, pageSize - size(head)), cursor: latest }
+        const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
+        const { found, older } = fill(messages, view, { limit, room: pageSize - size(head) })
         return { ...head, messages: found.map(item => item.view).toReversed(), older, cursor: latest }
       })
     }
@@ -191,14 +220,16 @@ export const tools = [
   {
     command: 'search', args: ['query'], name: 'search_messages', upfront: true,
     title: 'Search messages',
-    description: `Find messages that contain an exact word or phrase, in all chats or one, newest first. Use it when you know what was said but not where or when. To follow a conversation, use read_chat.`,
-    schema: { query: z.string().trim().min(1).max(512).describe('Exact text to find, in any letter case. One distinctive word finds more than several'), chat: chat.optional(),
+    description: `Find messages by an exact word or phrase, or photos and files by name, sender or date, newest first. To see what came next, pass its id to read_chat as around.`,
+    schema: { query: z.string().trim().min(1).max(512).optional().describe('Exact text in a message or file name, in any letter case. One distinctive word finds more than several'),
+      has: z.enum(['photo', 'file']).optional().describe('Only messages with a photo, or with another file. Needs no query'), chat: chat.optional(),
       from: id.optional().describe('Only from this sender: name, phone, email, or me for the owner'), since,
       until: when.optional().describe('Only before this time. A date includes that whole day'),
       before, limit },
-    call({ provider, people }, { query, chat, from, since, until, before, limit }) {
+    call({ provider, people }, { query, has, chat, from, since, until, before, limit }) {
+      check(query || has, 'invalid_input', 'query must be non-empty text, unless has is photo or file.')
       const row = chat && people.findChat(chat)
-      const { messages } = provider.messages({ query, chat: row?.id,
+      const { messages } = provider.messages({ query, has, chat: row?.id,
         from: from && people.handles(from), since: instant(since), until: instant(until, true), before, limit })
       const head = row ? bounded({ name: people.title(row) }) : {}
       const { found, older } = fill(messages, m => bounded(messageView(m, people, { length: 300, around: query })), { limit, room: pageSize - size(head) })
@@ -208,7 +239,7 @@ export const tools = [
   {
     command: 'contacts', args: ['query'], name: 'find_contact', few: true,
     title: 'Find a contact',
-    description: `Look up people by name, phone or email. Returns every phone and email of each match, and the chat with them if there is one. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    description: `Look up people by name, phone or email. Returns all phones and emails of each match, and the chat with them. Use it to tell apart people who share a name. For groups, use list_chats.`,
     schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
       return provider.snapshot(() => {
@@ -227,7 +258,7 @@ export const tools = [
   {
     command: 'wait', name: 'wait_for_messages', receives: true, few: true,
     title: 'Wait for new messages',
-    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
+    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, local, signal, maxWait }, { chat, after, timeout }) {
@@ -281,8 +312,8 @@ export const tools = [
   {
     name: 'view_photo', reviewed: true, engine: true,
     title: 'Look at a photo',
-    description: `See a photo from a message as an image, made smaller. Use it when the files of a message list a photo and what it shows matters. For videos and other files only the name and size are available, unless save_attachment is offered.`,
-    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first') },
+    description: `See a photo from a message as an image, made smaller. For videos and other files only the name and size are available, unless save_attachment is offered.`,
+    schema: { message, part: cursor.optional().describe('part from the files of the message. Default: the first') },
     call: ({ provider, signal }, { message, part }) =>
       provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
         async (path, { name }) => ({ name, image: await shrink(path) }), signal)
@@ -291,8 +322,8 @@ export const tools = [
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
     title: 'Save an attachment',
     hints: { destructiveHint: false, openWorldHint: false },
-    description: `Save a photo or file from a message to this machine and return its path. Use it to keep or open a file. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
-    schema: { message, part: cursor.optional().describe('The part value from the files of the message. Default: the first'),
+    description: `Save a photo or file from a message to this machine and return its path. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
+    schema: { message, part: cursor.optional().describe('part from the files of the message. Default: the first'),
       out: z.string().min(1).max(1024).optional().describe('Path for the new file, or an existing folder. Default: the downloads folder') },
     call: ({ provider, signal }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input, signal })
   },
@@ -345,6 +376,8 @@ const hints = {
   from: 'from must be a phone, email, name or me.',
   message: 'message must be a message ID from read_chat or search_messages.',
   reply_to: 'reply_to must be a message ID from read_chat or search_messages.',
+  around: 'around must be a message ID from read_chat or search_messages.',
+  has: 'has must be photo or file.',
   query: 'query must be non-empty text (1 to 512 characters).',
   text: 'text must be non-empty message text (1 to 4096 characters).',
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
