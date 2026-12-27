@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -57,17 +57,17 @@ function fixture(t) {
   }
   const cli = join(home, '.freebubbles/cli')
 
-  function publish(sha) {
+  function publish(sha, script = 'install.sh', command = `#!/bin/sh\necho "freebubbles ${sha}\${*:+ $*}"\n`) {
     const top = join(root, 'src', `whyyagswhy-freebubbles-${sha.slice(0, 7)}`)
     mkdirSync(join(top, 'bin'), { recursive: true })
     mkdirSync(join(top, 'engine'))
     writeFileSync(join(top, 'package.json'), '{"name":"freebubbles"}\n')
     writeFileSync(join(top, 'package-lock.json'), '{}\n')
-    writeFileSync(join(top, 'bin/freebubbles'), `#!/bin/sh\necho "freebubbles ${sha}\${*:+ $*}"\n`)
+    writeFileSync(join(top, 'bin/freebubbles'), command)
     writeFileSync(join(top, 'engine/build.sh'), `printf 'build %s current=%s script=%s\\n' "$*" "$(readlink "$HOME/.freebubbles/cli/current")" "$0" >> "$FAKE_LOG"
 exit "\${FAKE_BUILD_FAIL:-0}"
 `)
-    copyFileSync('install.sh', join(top, 'install.sh'))
+    copyFileSync(script, join(top, 'install.sh'))
     const tar = spawnSync('tar', ['-czf', join(root, 'archives', `${sha}.tar.gz`), '-C', join(root, 'src'), top.split('/').pop()])
     assert.equal(tar.status, 0)
     writeFileSync(join(root, 'main'), sha + '\n')
@@ -475,6 +475,125 @@ test('a private Node with the wrong checksum is never installed', t => {
   assert.match(refused.stderr, /does not match its pinned checksum/)
   assert.equal(existsSync(f.node), false)
   assert.deepEqual(readdirSync(f.cli), ['releases'])
+})
+
+function pinnedNodeBump(t, layout) {
+  const f = withoutNode(t, '')
+  const root = f.env.FAKE_ROOT
+  const fake = join(root, 'fake')
+  const pinned = join(root, 'pinned.sh')
+  const bumped = join(root, 'bumped.sh')
+  const next = join(root, 'next')
+  const launch = readFileSync('bin/freebubbles', 'utf8').split('\n').slice(0, 2).join('\n')
+  const release = (sha, script) => f.publish(sha, script, `${launch}\nconsole.log('freebubbles ${sha}')\n`)
+  release(commit('c'), pinned)
+  const first = f.install()
+  assert.equal(first.status, 0, first.stderr)
+  if (layout === 'the 0.6.5 layout') {
+    rmSync(f.node, { recursive: true })
+    cpSync(join(root, 'node-dist'), f.node, { recursive: true })
+  }
+
+  mkdirSync(next)
+  cpSync(join(root, 'node-dist'), join(next, 'node-dist'), { recursive: true })
+  const node = join(next, 'node-dist/bin/node')
+  writeFileSync(node, readFileSync(node, 'utf8').replace('24.24.0', '24.25.0'))
+  const npm = join(next, 'node-dist/bin/npm')
+  writeFileSync(npm, readFileSync(npm, 'utf8').replace("'npm %s", "'next npm %s"))
+  assert.equal(spawnSync('tar', ['-czf', join(next, 'node.tar.gz'), '-C', next, 'node-dist']).status, 0)
+  writeFileSync(join(fake, 'curl'), readFileSync(join(fake, 'curl'), 'utf8')
+    .replace('while', 'case "$*" in *v24.25.0*) FAKE_ROOT="$FAKE_ROOT/next" ;; esac\nwhile'))
+  const digest = createHash('sha256').update(readFileSync(join(next, 'node.tar.gz'))).digest('hex')
+  writeFileSync(bumped, readFileSync(pinned, 'utf8')
+    .replace(/^readonly node_version=.*$/m, 'readonly node_version=24.25.0').replace(/^(readonly node_sha_x64=).*$/m, '$1' + digest))
+  release(commit('d'), bumped)
+
+  rmSync(join(fake, 'npm'))
+  const path = { PATH: fake }
+  return {
+    ...f, bumped,
+    install: () => f.run([], path, bumped),
+    command: () => spawnSync(join(f.home, '.local/bin/freebubbles'), { env: { ...f.env, ...path }, encoding: 'utf8' }),
+    version: () => spawnSync(join(f.node, 'bin/node'), ['-p', 'process.versions.node'], { encoding: 'utf8' }).stdout,
+    check: () => f.update(['--check-update'], path),
+    copies: () => readdirSync(join(f.home, '.freebubbles'), { recursive: true }).filter(name => name.endsWith('bin/node')).length
+  }
+}
+
+function cutEveryChange(f, hit) {
+  const bin = join(f.env.FAKE_ROOT, 'cut')
+  const count = join(bin, 'count')
+  mkdirSync(bin)
+  for (const name of ['mv', 'ln', 'rm']) {
+    const real = ['/bin/', '/usr/bin/'].map(dir => dir + name).find(existsSync)
+    writeFileSync(join(bin, name), `#!/bin/sh
+[ "$(/usr/bin/readlink "$HOME/.freebubbles/cli/.lock")" = "$PPID" ] || exec ${real} "$@"
+echo "${name} $*" >> "${count}"
+n=0; while read -r _; do n=$((n + 1)); done < "${count}"
+${hit}
+exec ${real} "$@"
+`, { mode: 0o755 })
+  }
+  return at => {
+    writeFileSync(count, '')
+    const child = f.run([], { PATH: `${bin}:${f.env.FAKE_ROOT}/fake`, CUT_AT: String(at) }, f.bumped)
+    const changes = readFileSync(count, 'utf8').trim().split('\n')
+    return { ...child, reached: changes.length >= at, change: changes[at - 1] }
+  }
+}
+
+for (const [name, hit] of [
+  ['KILL', '[ "$n" != "$CUT_AT" ] || { kill -KILL "$PPID"; exit 1; }'],
+  ['a repeated stop of the whole job', '[ "$n" -lt "$CUT_AT" ] || kill -TERM "$PPID" $$']
+]) {
+  for (const [layout, next, recovery] of ['the 0.6.5 layout', 'the current layout'].flatMap(layout => [
+    [layout, 'check', 'daily check'], [layout, 'install', 'install command']
+  ])) {
+    test(`${name} at any change of a private Node update from ${layout} leaves a working command that the ${recovery} finishes`, t => {
+      const f = pinnedNodeBump(t, layout)
+      const saved = join(f.env.FAKE_ROOT, 'saved')
+      cpSync(f.home, saved, { recursive: true, verbatimSymlinks: true })
+      const cut = cutEveryChange(f, hit)
+      const failures = []
+      for (let at = 1; ; at++) {
+        const interrupted = cut(at)
+        const point = interrupted.change?.replaceAll(f.home, '~')
+        if (name !== 'KILL' && readdirSync(f.cli).sort().join() !== 'current,releases') failures.push(`${point}: stop left temporary files`)
+        if (!interrupted.reached) {
+          assert.equal(interrupted.status, 0, interrupted.stderr)
+          assert.ok(at > 4)
+          break
+        }
+        const command = f.command()
+        if (!/^freebubbles [cd]{40}\n$/.test(command.stdout)) failures.push(`${point}: ${command.stderr.trim()}`)
+        const recovered = f[next]()
+        if (![0, 10].includes(recovered.status)) failures.push(`${point}: ${recovery} failed: ${recovered.stderr.trim().split('\n').pop()}`)
+        if (f.command().stdout !== `freebubbles ${commit('d')}\n`) failures.push(`${point}: ${recovery} did not finish the update`)
+
+        const last = f.install()
+        assert.equal(last.status, 0, `${point}\n${last.stderr}`)
+        assert.equal(f.version(), '24.25.0\n', point)
+        assert.match(last.log, /^next npm ci /m, point)
+        if (f.copies() !== 1) failures.push(`${point}: another Node stayed on disk`)
+        rmSync(f.home, { recursive: true })
+        cpSync(saved, f.home, { recursive: true, verbatimSymlinks: true })
+      }
+      assert.deepEqual(failures, [])
+    })
+  }
+}
+
+test('an update replaces the private Node only when its pin changes', t => {
+  const f = pinnedNodeBump(t)
+  assert.equal(f.version(), '24.24.0\n')
+  for (const downloads of [1, 0, 0]) {
+    const result = f.install()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.log.match(/nodejs\.org/g)?.length ?? 0, downloads)
+    assert.equal(f.version(), '24.25.0\n')
+    assert.equal(f.copies(), 1)
+  }
+  assert.equal(f.check().status, 10)
 })
 
 test('a lock left by a killed install does not block the next one', t => {
