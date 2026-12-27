@@ -108,6 +108,9 @@ function runtimeReady(dest) {
   }
 }
 
+// An update that was killed while it switched engines leaves the old one here. engine/build.sh puts it back.
+const setAside = dest => existsSync(join(dest, 'OpenBubbles/previous/lib'))
+
 export const engineReady = () => runtimeReady(installation()) && currentJar(join(installation(), 'daemon.jar'))
 
 export function sessionPath() {
@@ -129,7 +132,8 @@ function validateState(path, { allowEmpty = false } = {}) {
 
 // An update that stopped halfway leaves the adapter of another version. Each version brings its own.
 export async function repairAdapter() {
-  if (runtimeReady(installation()) && !engineReady()) await install(sessionPath(), { quiet: true })
+  const dest = installation()
+  if (!engineReady() && (runtimeReady(dest) || setAside(dest))) await install(sessionPath(), { quiet: true })
 }
 
 export async function install(path, { allowEmpty = false, quiet = false } = {}) {
@@ -137,9 +141,8 @@ export async function install(path, { allowEmpty = false, quiet = false } = {}) 
   check(!configured() || sessionPath() === state, 'session_changed',
     'For another account, choose both a separate FREEBUBBLES_HOME and a different setup --state directory.')
   const dest = installation()
-  const jar = join(dest, 'daemon.jar')
-  const refresh = !runtimeReady(dest)
-  if (refresh || !currentJar(jar)) {
+  const refresh = !runtimeReady(dest) && !setAside(dest)
+  if (!engineReady()) {
     check(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch), 'unsupported_platform',
       'The bundled engine requires Linux x64 or ARM64.')
     const script = fileURLToPath(new URL('../engine/build.sh', import.meta.url))
