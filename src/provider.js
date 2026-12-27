@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -1086,12 +1086,6 @@ export class OpenBubbles extends Reviewed {
       await engine.call('status').catch(() => {})
       this.reportUnread(engine)
     }
-  }
-
-  // Only what Apple delivered here counts, so this shows that receiving worked. An import or an own send does not.
-  lastReceived() {
-    return this.db.prepare(`SELECT m.time FROM messages m WHERE m.sender<>'me' AND ${this.arrived} AND NOT ${fromImport}
-      ORDER BY m.seq DESC LIMIT 1`).get()?.time
   }
 
   // What was confirmed to Apple is stored by now, unless the engine could not read it. Apple does not send it again.

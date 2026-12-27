@@ -281,8 +281,11 @@ function indexRepeats(db) {
 
 export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
 // Live messages have `content`. An edit also gives it to an imported one, which still did not arrive live.
-export const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
+const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
 export const unreadLive = `${unreadRow} AND NOT ${fromImport}`
+// Only what Apple delivered here counts, so this shows that receiving worked. An import or an own send does not.
+export const lastReceived = db => db.prepare(`SELECT time FROM messages WHERE sender<>'me' AND NOT ${fromImport}
+  AND json_extract(content,'$.imported') IS NULL ORDER BY seq DESC LIMIT 1`).get()?.time
 // Up to version 0.6.3 an imported message also ended the count of unread ones. What such a version imported, which is in no range,
 // still does, so that an update does not bring back old messages as unread.
 export const endsUnread = `(sender='me' OR read IS NOT NULL OR ${fromImport}

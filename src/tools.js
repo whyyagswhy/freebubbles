@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { check, id, Problem } from './data.js'
+import { check, id, lastReceived, Problem } from './data.js'
 import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
@@ -99,7 +99,7 @@ export const tools = [
     description: `Check the connection, access (read, ask or send), sms (on, off, no_phone or unknown) and what is left to set up. last_received is when the newest live message from someone else was sent, missing if none came yet. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : setupFirst }
-      const seen = () => provider.lastReceived && { last_received: isoSeconds(provider.lastReceived()) }
+      const seen = () => provider.mode === 'live' && { last_received: isoSeconds(lastReceived(provider.db)) }
       if (offline) return { connected: false, access, ...provider.counts(), ...seen(), problem: offline.message, ...left({ error: offline }) }
       const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
       const fault = provider.engine?.problem
