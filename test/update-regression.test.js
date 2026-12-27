@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -213,6 +213,7 @@ function engineFixture(t) {
 case "$1" in
   -p) echo linux-x64 ;;
   --input-type=module)
+    [ -z "$OFFLINE" ] || exit 1
     printf 'runtime\\n' >> "$HOME/downloads"
     cp "$HOME/runtime.tar.gz" "$4" ;;
   *) exit 1 ;;
@@ -232,7 +233,7 @@ if (process.env.FAIL_ADAPTER && dest.endsWith('/daemon.jar')) process.exit(1)
 fs.renameSync(src, dest)
 `)
   const build = (args = [], extra) => f.run('bash', [join(src, 'build.sh'), ...args, dest], extra)
-  return { ...f, src, ob, backend, adapter, downloads, previous, build }
+  return { ...f, src, dest, ob, backend, adapter, downloads, previous, pin, build }
 }
 
 test('adapter update reuses a complete pinned runtime without a download', t => {
@@ -279,4 +280,171 @@ test('an incomplete managed runtime with a matching pin is repaired', t => {
   assert.equal(readFileSync(f.downloads, 'utf8'), 'runtime\n')
   assert.equal(readFileSync(join(f.ob, f.backend), 'utf8'), 'new runtime')
   assert.equal(sha256(f.adapter), sha256('engine/daemon.jar'))
+})
+
+function engineSwitch(t, installed = true) {
+  const f = engineFixture(t)
+  const app = join(f.home, 'app')
+  mkdirSync(app)
+  for (const name of ['bin', 'src']) cpSync(name, join(app, name), { recursive: true })
+  copyFileSync('package.json', join(app, 'package.json'))
+  symlinkSync(realpathSync('node_modules'), join(app, 'node_modules'))
+  symlinkSync(f.src, join(app, 'engine'))
+  if (installed) writeFileSync(join(f.ob, '.archive-sha256'), f.previous)
+  else rmSync(f.dest, { recursive: true })
+
+  const saved = join(f.home, 'saved')
+  const old = ['old runtime', f.previous, sha256Of(f.adapter)].join()
+  if (installed) cpSync(f.dest, saved, { recursive: true })
+  const reset = () => {
+    rmSync(f.dest, { recursive: true, force: true })
+    if (installed) cpSync(saved, f.dest, { recursive: true })
+  }
+  const read = path => existsSync(path) ? readFileSync(path, 'utf8').trim() : 'none'
+  const engine = () => {
+    const parts = [read(join(f.ob, f.backend)), read(join(f.ob, '.archive-sha256')), sha256Of(f.adapter)]
+    if (!existsSync(join(f.ob, 'lib/runtime/bin/java')) || parts[0] === 'none') return 'none'
+    if (parts.join() === old) return 'old'
+    return parts.join() === ['new runtime', f.pin, sha256('engine/daemon.jar')].join() ? 'new' : 'mixed'
+  }
+  const leftovers = () => [f.dest, f.ob].flatMap(dir => existsSync(dir) ? readdirSync(dir) : [])
+    .filter(name => !['OpenBubbles', 'daemon.jar', 'lib', '.archive-sha256'].includes(name))
+  const update = extra => {
+    const child = f.run(process.execPath, ['--input-type=module', '-e', `
+      Object.defineProperty(process, 'platform', { value: 'linux' })
+      await import(${JSON.stringify(join(app, 'bin/freebubbles'))})
+    `, join(app, 'bin/freebubbles'), '--json', 'update'], { FREEBUBBLES_ENGINE: f.dest, ...extra })
+    return JSON.parse(child.stdout)
+  }
+
+  const cut = join(f.home, 'cut')
+  const count = join(cut, 'count')
+  mkdirSync(cut)
+  for (const name of ['mkdir', 'cp', 'tar', 'mv', 'rm']) {
+    const real = [f.bin, '/bin', '/usr/bin'].map(dir => join(dir, name)).find(existsSync)
+    writeFileSync(join(cut, name), `#!/bin/sh
+echo "${name} $*" >> "${count}"
+n=0; while read -r _; do n=$((n + 1)); done < "${count}"
+case "$CUT" in
+  KILL) [ "$n" != "$CUT_AT" ] || { kill -KILL "$PPID"; exit 1; } ;;
+  TERM) [ "$n" != "$CUT_AT" ] || kill -TERM "$PPID" ;;
+  STOP) [ "$n" -lt "$CUT_AT" ] || kill -TERM "$PPID" $$ ;;
+esac
+exec ${real} "$@"
+`, { mode: 0o700 })
+  }
+  const interrupt = (CUT, at) => {
+    writeFileSync(count, '')
+    const child = f.build([], { CUT, CUT_AT: String(at), PATH: `${cut}:${f.env.PATH}` })
+    const changes = readFileSync(count, 'utf8').trim().split('\n')
+    return { ...child, reached: changes.length >= at, point: changes[at - 1]?.replaceAll(realpathSync(f.home), '~').replace(/\.build\.\w+/g, '.build.X') }
+  }
+  return { ...f, reset, engine, leftovers, update, interrupt }
+}
+
+const sha256Of = path => existsSync(path) ? sha256(path) : 'none'
+
+for (const [cut, name] of [['TERM', 'one stop'], ['STOP', 'a repeated stop of the whole job']]) {
+  test(`${name} at any change of an engine update leaves one whole engine and no other files`, t => {
+    const f = engineSwitch(t)
+    const failures = []
+    const seen = new Set()
+    for (let at = 1; ; at++) {
+      const result = f.interrupt(cut, at)
+      const engine = f.engine()
+      if (!result.reached) {
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(engine, 'new')
+        break
+      }
+      seen.add(engine)
+      if (!['old', 'new'].includes(engine)) failures.push(`${result.point}: ${engine} engine`)
+      if (f.leftovers().length) failures.push(`${result.point}: left ${f.leftovers()}`)
+      if (engine === 'old' && result.status === 0) failures.push(`${result.point}: reported success`)
+      f.reset()
+    }
+    assert.deepEqual(failures, [])
+    assert.ok(seen.has('old'))
+  })
+}
+
+test('an engine update killed at any change keeps the old engine without a network and finishes with one', t => {
+  const f = engineSwitch(t)
+  const failures = []
+  const seen = new Set()
+  for (let at = 1; ; at++) {
+    const result = f.interrupt('KILL', at)
+    if (!result.reached) break
+    const killed = f.engine()
+    seen.add(killed)
+    if (killed === 'mixed') failures.push(`${result.point}: mixed engine`)
+    const offline = f.update({ OFFLINE: '1' })
+    const kept = f.engine()
+    if (!['old', 'new'].includes(kept)) failures.push(`${result.point}: ${kept} engine after an update without a network`)
+    if (kept !== 'new' && offline.error?.code !== 'update_failed') failures.push(`${result.point}: an update without a network reported ${JSON.stringify(offline)}`)
+    const online = f.update()
+    if (online.engine !== true || f.engine() !== 'new') failures.push(`${result.point}: the next update left the ${f.engine()} engine and reported ${JSON.stringify(online)}`)
+    if (f.leftovers().some(name => !name.startsWith('.build.'))) failures.push(`${result.point}: left ${f.leftovers()}`)
+    f.reset()
+  }
+  assert.deepEqual(failures, [])
+  assert.ok(seen.has('none') && seen.has('old') && seen.has('new'), [...seen].join())
+})
+
+test('a recovery killed at any change still has the old engine for the next one', t => {
+  const f = engineSwitch(t)
+  let at = 1
+  while (f.interrupt('KILL', at).reached && f.engine() !== 'none') { f.reset(); at++ }
+  while (f.engine() === 'none') { f.reset(); f.interrupt('KILL', at++) }
+  const last = at - 2
+  for (at = 1; ; at++) {
+    f.reset()
+    f.interrupt('KILL', last)
+    assert.equal(f.engine(), 'none')
+    const result = f.interrupt('KILL', at)
+    if (!result.reached) break
+    assert.equal(f.update({ OFFLINE: '1' }).error?.code, f.engine() === 'new' ? undefined : 'update_failed', result.point)
+    assert.ok(['old', 'new'].includes(f.engine()), `${result.point}: ${f.engine()} engine`)
+  }
+  assert.equal(f.engine(), 'new')
+})
+
+test('an update with nothing new downloads nothing and changes no engine file', t => {
+  const f = engineSwitch(t)
+  assert.equal(f.update().engine, true)
+  assert.equal(f.engine(), 'new')
+  const files = () => readdirSync(f.dest, { recursive: true }).sort()
+    .map(name => [name, statSync(join(f.dest, name)).ino, statSync(join(f.dest, name)).mtimeMs].join())
+    .filter(line => !line.startsWith('OpenBubbles/lib/runtime/lib'))
+  const before = files()
+  rmSync(f.downloads)
+  assert.equal(f.update({ OFFLINE: '1' }).engine, true)
+  assert.deepEqual(files(), before)
+  assert.equal(existsSync(f.downloads), false)
+})
+
+test('a first engine install killed at any change finishes on the next run', t => {
+  const f = engineSwitch(t, false)
+  for (let at = 1; ; at++) {
+    const result = f.interrupt('KILL', at)
+    if (!result.reached) break
+    assert.ok(['none', 'new'].includes(f.engine()), result.point)
+    const next = f.build()
+    assert.equal(next.status, 0, `${result.point}\n${next.stderr}`)
+    assert.equal(f.engine(), 'new', result.point)
+    f.reset()
+  }
+})
+
+test('files that this installer does not manage stay as they are', t => {
+  const f = engineSwitch(t)
+  rmSync(join(f.ob, '.archive-sha256'))
+  mkdirSync(join(f.ob, 'previous/lib'), { recursive: true })
+  writeFileSync(join(f.ob, 'previous/lib/mine'), 'mine')
+  rmSync(join(f.ob, 'lib'), { recursive: true })
+  const result = f.build()
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /not managed by this installer/)
+  assert.deepEqual(readdirSync(f.ob), ['previous'])
+  assert.equal(readFileSync(join(f.ob, 'previous/lib/mine'), 'utf8'), 'mine')
 })

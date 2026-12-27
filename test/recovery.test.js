@@ -382,6 +382,34 @@ test('a receiver repairs the engine that a stopped update left behind', { skip: 
   assert.deepEqual(readFileSync(jar), readFileSync('engine/daemon.jar'))
 })
 
+for (const command of ['the receiver', 'setup']) {
+  test(`${command} puts back the engine that a killed update set aside, without a download`, { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
+    const home = box(t)
+    const store = open(t)
+    const engine = join(home, '.freebubbles/engine')
+    const previous = join(engine, 'OpenBubbles/previous')
+    const pin = readFileSync('engine/build.sh', 'utf8').match(new RegExp(`linux-${process.arch}\\)[^)]*?ob_sha=(\\w+)`))[1]
+    mkdirSync(previous)
+    renameSync(join(engine, 'OpenBubbles/lib'), join(previous, 'lib'))
+    renameSync(join(engine, 'daemon.jar'), join(previous, 'daemon.jar'))
+    writeFileSync(join(previous, '.archive-sha256'), pin)
+    writeFileSync(join(engine, 'OpenBubbles/.archive-sha256'), 'a'.repeat(64))
+    writeFileSync(join(engine, 'daemon.jar'), 'another version')
+    const bin = join(home, 'offline')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\n[ "$1" != --input-type=module ] || { echo >> "${home}/downloads"; exit 1; }\nexec "${process.execPath}" "$@"\n`, { mode: 0o700 })
+    process.env.PATH = `${bin}:${process.env.PATH}`
+    arrive('after')
+    if (command === 'setup') assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+    else receiver(t)
+    await until(() => has(store, 'after'))
+    assert.equal(existsSync(join(home, 'downloads')), false)
+    assert.equal(existsSync(previous), false)
+    assert.equal(readFileSync(join(engine, 'OpenBubbles/.archive-sha256'), 'utf8'), pin)
+    assert.deepEqual(readFileSync(join(engine, 'daemon.jar')), readFileSync('engine/daemon.jar'))
+  })
+}
+
 test('a send that had to reconnect ends, so it does not keep the engine from the receiver', { timeout: 30000 }, async t => {
   box(t)
   const owner = open(t)

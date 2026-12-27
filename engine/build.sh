@@ -61,34 +61,44 @@ dest=$(CDPATH='' cd -- "$dest" && pwd -P)
 [[ $dest != *:* ]] || die "Destination cannot contain ':' because Java uses it to separate classpath entries."
 exec 9<"$dest"
 flock 9
-work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
-replacing=false
-published=false
-cleanup() {
-  if $replacing && ! $published && [[ -f $work/daemon.jar ]]; then
-    if [[ ! -d $work/OpenBubbles && -d $dest/OpenBubbles ]]; then
-      mv -T -- "$dest/OpenBubbles" "$work/OpenBubbles" || return
+installed=$dest/OpenBubbles
+previous=$installed/previous
+if [[ -e $installed || -L $installed ]]; then
+  [[ ! -L $installed && -f $installed/.archive-sha256 && $(<"$installed/.archive-sha256") =~ ^[0-9a-f]{64}$ ]] ||
+    die "Existing engine files are not managed by this installer. Use a fresh destination."
+fi
+
+# The new lib folder moves in last. Until then, the whole old engine is in $previous.
+restore() {
+  if [[ ! -e $installed/lib && -d $previous/lib ]]; then
+    if [[ -f $previous/daemon.jar ]] && ! cmp -s -- "$previous/daemon.jar" "$dest/daemon.jar"; then
+      mv -fT -- "$previous/daemon.jar" "$dest/daemon.jar" || return
     fi
-    if [[ -d $work/previous ]]; then
-      mv -T -- "$work/previous" "$dest/OpenBubbles" || return
+    if [[ -f $previous/.archive-sha256 ]]; then
+      mv -fT -- "$previous/.archive-sha256" "$installed/.archive-sha256" || return
     fi
+    mv -T -- "$previous/lib" "$installed/lib" || return
   fi
+  rm -rf -- "$previous"
+}
+
+work=$(mktemp -d -- "$dest/.build.XXXXXXXX")
+cleanup() {
+  trap '' HUP INT TERM
+  restore || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+restore
 
 if ! $compile; then
   cp -- "$src/daemon.jar" "$work/daemon.jar"
   verify "$work/daemon.jar" "$adapter_sha"
 fi
 
-ob=$dest/OpenBubbles
-if [[ -e $ob || -L $ob ]]; then
-  [[ ! -L $ob && -f $ob/.archive-sha256 && $(<"$ob/.archive-sha256") =~ ^[0-9a-f]{64}$ ]] ||
-    die "Existing engine files are not managed by this installer. Use a fresh destination."
-fi
+ob=$installed
 if $refresh || ! complete "$ob" || [[ $(<"$ob/.archive-sha256") != "$ob_sha" ]]; then
   fetch "$ob_url" "$ob_sha" "$work/openbubbles.tar.gz"
   tar -xzf "$work/openbubbles.tar.gz" -C "$work" \
@@ -123,16 +133,22 @@ if $compile; then
   [[ ! -d $work/kotlinc ]] || mv -T -- "$work/kotlinc" "$kt_home"
 fi
 
-if [[ -d $work/OpenBubbles ]]; then
-  replacing=true
-  [[ ! -d $dest/OpenBubbles ]] || mv -T -- "$dest/OpenBubbles" "$work/previous"
-  mv -T -- "$work/OpenBubbles" "$dest/OpenBubbles"
+if [[ -d $work/OpenBubbles && -d $installed ]]; then
+  mkdir -- "$previous"
+  cp -p -- "$installed/.archive-sha256" "$previous/.archive-sha256"
+  [[ ! -f $dest/daemon.jar ]] || cp -p -- "$dest/daemon.jar" "$previous/daemon.jar"
+  [[ ! -e $installed/lib ]] || mv -T -- "$installed/lib" "$previous/lib"
 fi
 cmp -s -- "$work/daemon.jar" "$dest/daemon.jar" ||
   mv -fT -- "$work/daemon.jar" "$dest/daemon.jar"
-published=true
+if [[ -d $work/OpenBubbles && -d $installed ]]; then
+  mv -fT -- "$work/OpenBubbles/.archive-sha256" "$installed/.archive-sha256"
+  mv -T -- "$work/OpenBubbles/lib" "$installed/lib"
+elif [[ -d $work/OpenBubbles ]]; then
+  mv -T -- "$work/OpenBubbles" "$installed"
+fi
 
-lib=$dest/OpenBubbles/lib
+lib=$installed/lib
 archive=$lib/runtime/lib/server/classes.jsa
 if [[ ! -f $archive || $dest/daemon.jar -nt $archive ]]; then
   java=(timeout 30 "$lib/runtime/bin/java" -XX:+UseSerialGC -cp "$dest/daemon.jar:$lib/app/*")
