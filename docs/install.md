@@ -37,17 +37,19 @@ An agent can do this for you. See [Set it up](../README.md#set-it-up).
    It asks for these, in order:
 
    - What your agent may do. Type `send` to let it read and send without asking you. Press Enter for `ask`, and it waits until you approve each text with `freebubbles approve`. Type `read` for reading only. The choice also covers reactions, typing and marking chats as read.
-   - The code from the Mac.
+   - The code from the Mac. Like your password, it stays hidden when you paste it. Setup then says `Code received.`
    - Your Apple ID, your password and the six-digit code from your Apple device.
    - The passcode that unlocks one of your Apple devices, for old messages. Press Enter to go without them.
 
-   Setup then starts the background service, imports your contacts and adds freebubbles to your agent.
+   Setup then starts the background service, imports your contacts and adds freebubbles to your agent. If it cannot start the service, it says so and gives you the command that receives messages instead.
 
 4. Restart your agent and check the connection. `next` names the next step, if there is one.
 
    ```sh
    freebubbles status
    ```
+
+`Last live message` shows the time of the newest message that someone else sent you and that arrived live. `connected` alone means that this machine is signed in. You do not need to send yourself a test. Wait for the next text from someone, and run `freebubbles status` again.
 
 Old messages arrive in the background.
 
@@ -62,6 +64,7 @@ Run `freebubbles status` first. It names the next step.
 | `freebubbles: command not found` | Open a new terminal. |
 | The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
 | Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
+| Setup or `status` says that no messages arrive | Do what it says. Without systemd, run the `setsid` command it prints, and run it again after each restart of the machine. |
 | Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
 | A send stopped before it went out | Run `freebubbles request ID` before you send it again. |
 

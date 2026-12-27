@@ -6,7 +6,7 @@ import { People } from './people.js'
 import { countMissed } from './on-message.js'
 import { nextStep } from './setup.js'
 import { shrink } from './photo.js'
-import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
+import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
@@ -96,14 +96,15 @@ export const tools = [
   {
     command: 'status', name: 'get_status', engine: true, schema: {},
     title: 'Check iMessage status',
-    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
+    description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. last_received is the time of the newest message from someone else that arrived live, missing if none has yet. connected alone does not show that messages arrive. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
       const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : setupFirst }
-      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
+      const seen = () => provider.lastReceived && { last_received: isoSeconds(provider.lastReceived()) }
+      if (offline) return { connected: false, access, ...provider.counts(), ...seen(), problem: offline.message, ...left({ error: offline }) }
       const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
       const fault = provider.engine?.problem
       const keychain = await provider.keychain?.()
-      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
+      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), ...seen(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
         ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(fault === 'signed_out' ? { error: { code: fault } } : { connected, ...keychain, provider })) }
     }
   },

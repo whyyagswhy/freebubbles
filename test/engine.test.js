@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { chmodSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createConnection, createServer } from 'node:net'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline'
 import { PassThrough, Readable } from 'node:stream'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { saveAccess } from '../src/access.js'
 import { processLock } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { Engine, linesOf, saveSession } from '../src/engine.js'
@@ -232,6 +233,28 @@ test('history is opt-in, pages oldest first in the store, and preserves live row
   assert.equal(retry.imported_chats, 0)
   assert.equal(retry.imported_messages, 0)
   assert.equal(retry.messages, 3)
+})
+
+test('status tells a message that arrived live from a connection with only imported and sent ones', t => {
+  const home = fixture(t)
+  process.env.FAKE_JOURNAL = join(home, 'journal.json')
+  writeFileSync(process.env.FAKE_JOURNAL, JSON.stringify({ delivered: { first: 'done' }, pending: [], acked: [] }))
+  assert.equal(cli('setup', '--history').imported_messages, 3)
+  saveAccess('openbubbles', 'send')
+  assert.equal(cli('send', chat, 'Hello').state, 'sent')
+  const text = () => spawnSync('python3', ['test/drive.py', '[]', 'bin/freebubbles', 'status'], { encoding: 'utf8', timeout: 10000 }).stdout
+  const quiet = cli('status')
+  assert.deepEqual([quiet.connected, quiet.messages, quiet.last_received], [true, 4, undefined])
+  assert.match(text(), /^Last live message: none yet\r$/m)
+
+  const live = { event: 'message', sender: chat, members: [chat], service: 'imessage' }
+  process.env.FAKE_EVENTS = join(home, 'events.json')
+  writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([
+    { ...live, id: 'live', parts: [{ type: 'text', idx: 0, text: 'hi' }], time: '2026-02-03T04:05:06.789Z' },
+    { ...live, id: 'mine', sender: 'me', parts: [{ type: 'text', idx: 0, text: 'hey' }], time: '2026-02-03T05:00:00Z' }
+  ]))
+  assert.equal(cli('status').last_received, '2026-02-03T04:05:06Z')
+  assert.match(text(), /^Last live message: 2026-02-03T04:05:06Z\r$/m)
 })
 
 test('a matching cloud message identifies a legacy group without merging groups by members', t => {

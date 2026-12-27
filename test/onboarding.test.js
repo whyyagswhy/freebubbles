@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,12 +28,28 @@ function drive(home, answers, ...args) {
   const child = spawnSync('python3', ['test/drive.py', JSON.stringify(answers), 'bin/freebubbles', ...args], {
     env: { ...process.env, PATH: `${home}:${process.env.PATH}`, FAKE_ENROLL_STEPS: join(home, 'steps') }, encoding: 'utf8', timeout: 20000
   })
-  assert.doesNotMatch(child.stdout, /synthetic-password|000000|246810/)
+  assert.doesNotMatch(child.stdout, /T0FC[^.]|synthetic-password|000000|246810/)
   return child
+}
+
+function serviceManager(t, home, linger = 'yes') {
+  writeFileSync(join(home, 'loginctl'), `#!/bin/sh\necho ${linger}\n`, { mode: 0o700 })
+  writeFileSync(join(home, 'sudo'), '#!/bin/sh\necho "$*" >> "$HOME/sudo.calls"\n', { mode: 0o700 })
+  writeFileSync(join(home, 'systemctl'), `#!/bin/sh
+case "$*" in
+  *"enable --now"*) [ ! -e "$HOME/broken" ] && touch "$HOME/started" ;;
+  *restart*) echo restart >> "$HOME/restarts"; touch "$HOME/started" ;;
+  *stop*) rm "$HOME/started" ;;
+  *ActiveState*) [ -e "$HOME/started" ] && echo active || echo inactive ;;
+esac
+`, { mode: 0o700 })
+  process.env.XDG_CONFIG_HOME = join(home, 'config')
+  t.after(() => { delete process.env.XDG_CONFIG_HOME })
 }
 
 test('one setup run recovers from a bad password and a bad six-digit code without starting over', linux, t => {
   const home = fresh(t, ['auth_error', 'needs_code', 'bad_code', 'needs_code', 'done'])
+  serviceManager(t, home)
   const child = drive(home, [ask('send'), paste, ...login, ...login, digits, digits], 'setup')
   assert.equal(child.status, 0, child.stdout)
   assert.equal(child.stdout.match(/Paste the activation code/g).length, 1)
@@ -185,20 +202,68 @@ test('the launcher prefers the private Node', t => {
   assert.match(run(), /^freebubbles /)
 })
 
+test('setup without a service manager says that nothing arrives yet, and its command keeps receiving', { ...linux, timeout: 30000 }, async t => {
+  const home = fresh(t, ['done'])
+  const child = drive(home, [ask(''), paste, ...login], 'setup')
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /^Next: No new messages arrive yet\./m)
+  assert.doesNotMatch(child.stdout, /imports old messages by itself|Next: Tell your agent/)
+  const command = /^ {2}(setsid freebubbles wait .*) &\r$/m.exec(child.stdout)[1]
+  for (const result of [cli('setup', '--no-contacts'), cli('status')]) {
+    assert.match(result.next, /no messages arrive in the background/)
+    assert.ok(result.next.endsWith(`${command} &`))
+  }
+
+  symlinkSync(join(process.cwd(), 'bin/freebubbles'), join(home, 'freebubbles'))
+  const receiver = spawn('sh', ['-c', `exec ${command}`], { stdio: 'ignore' })
+  t.after(async () => {
+    receiver.kill()
+    if (receiver.exitCode === null) await once(receiver, 'exit')
+  })
+  while (!cli('status').next.startsWith('Ready.')) await sleep(100)
+  const again = drive(home, [], 'setup', '--no-contacts')
+  assert.match(again.stdout.trim().split('\n').at(-1), /^Next: Tell your agent that setup is done\./)
+})
+
+test('setup does not call itself done when the background service fails to start', linux, t => {
+  const home = fresh(t, ['done'])
+  serviceManager(t, home)
+  writeFileSync(join(home, 'broken'), '')
+  const child = drive(home, [ask(''), paste, ...login], 'setup')
+  assert.equal(child.status, 0, child.stdout)
+  assert.match(child.stdout, /The background service did not start\.[^]*^Next: No new messages arrive yet\. .*freebubbles setup again/m)
+  rmSync(join(home, 'broken'))
+  const again = drive(home, [], 'setup')
+  assert.match(again.stdout.trim().split('\n').at(-1), /^Next: Tell your agent that setup is done\./)
+})
+
+test('Ctrl+C at a hidden question of a new sign-in leaves the background service running', linux, t => {
+  const home = fresh(t, ['done'])
+  serviceManager(t, home)
+  assert.equal(drive(home, [ask(''), paste, ...login], 'setup').status, 0)
+  const [email, password] = login
+  const [device, unlock] = passcode
+  const interrupt = ([question]) => [question, 'T0FC1\x03']
+  for (const [steps, answers] of [
+    [['invalid_code'], [...login, interrupt(paste)]],
+    [['auth_error'], [paste, ...login, email, interrupt(password)]],
+    [['needs_code'], [...login, interrupt(digits)]],
+    [['done'], [...login, device, interrupt(unlock)]]
+  ]) {
+    rmSync(join(home, '.freebubbles/state/account.plist'), { force: true })
+    writeFileSync(join(home, 'steps'), JSON.stringify(steps))
+    process.env.FAKE_KEYCHAIN = 'needs_unlock'
+    const child = drive(home, answers, 'setup')
+    assert.equal(child.status, 1, child.stdout)
+    assert.match(child.stdout, /cancelled: Stopped\./)
+    assert.equal(existsSync(join(home, 'started')), true, steps[0])
+  }
+  assert.equal(readFileSync(join(home, 'openbubbles/history'), 'utf8'), 'wanted\n', 'Ctrl+C is not a choice to go without old messages')
+})
+
 test('setup starts the background service, restarts it on a second run, stops it for a new sign-in and turns on linger', linux, t => {
   const home = fresh(t, ['done', 'done'])
-  writeFileSync(join(home, 'loginctl'), '#!/bin/sh\necho no\n', { mode: 0o700 })
-  writeFileSync(join(home, 'sudo'), '#!/bin/sh\necho "$*" >> "$HOME/sudo.calls"\n', { mode: 0o700 })
-  writeFileSync(join(home, 'systemctl'), `#!/bin/sh
-case "$*" in
-  *"enable --now"*) touch "$HOME/started" ;;
-  *restart*) echo restart >> "$HOME/restarts" ;;
-  *stop*) rm "$HOME/started" ;;
-  *ActiveState*) [ -e "$HOME/started" ] && echo active || echo inactive ;;
-esac
-`, { mode: 0o700 })
-  process.env.XDG_CONFIG_HOME = join(home, 'config')
-  t.after(() => { delete process.env.XDG_CONFIG_HOME })
+  serviceManager(t, home, 'no')
   const child = drive(home, [ask(''), paste, ...login], 'setup')
   assert.equal(child.status, 0, child.stdout)
   assert.equal(existsSync(join(home, 'started')), true)

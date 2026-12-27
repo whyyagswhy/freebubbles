@@ -10,7 +10,7 @@ import { configured, engineReady, install, problem, saveSession, sessionPath } f
 import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
-import { importRunning, OpenBubbles, waitForInterval } from './provider.js'
+import { importRunning, OpenBubbles, receiverRunning, waitForInterval } from './provider.js'
 
 const macCommand = 'curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code'
 const live = 'openbubbles'
@@ -96,10 +96,27 @@ ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n
 If setup stops, run it again. It continues from there. This Linux machine has to stay on.`
 }
 
-export function nextStep({ connected, keychain, history, provider, error } = {}) {
+// What to do if nothing receives messages after this command.
+function startReceiving({ unavailable, active, other_store }, run, owner) {
+  if (unavailable ? receiverRunning() : active) return
+  const start = `setsid ${run} wait --follow --json >/dev/null 2>&1 &`
+  const why = other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'
+  if (!owner) return unavailable ? `${why}, so no messages arrive in the background. Run this now, and again after each restart of the machine: ${start}` :
+    `Run ${run} setup --json. It starts the background service.`
+  return `No new messages arrive yet. ${unavailable ? `${why}.
+Run this now, and again after each restart of the machine:
+
+  ${start}
+` : `The background service is not running. Run ${run} setup again to start it.`}
+Then tell your agent that setup is done.`
+}
+
+export function nextStep({ connected, keychain, history, provider, error, owner } = {}) {
   const run = self()
   const state = sessionPath()
-  const send = message => ({ tell_owner: message, next: `${connected ? 'This machine is signed in to iMessage. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
+  const service = connected && receiver()
+  const start = service && startReceiving(service, run, owner)
+  const send = message => ({ tell_owner: message, next: owner ? start || 'One step is left, below. Then tell your agent that setup is done.' : `${connected ? 'This machine is signed in to iMessage. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
   if (!connected && !signedIn(state)) return send(signInMessage(run, state))
   if (!connected && ['not_signed_in', 'signed_out'].includes(error?.code)) {
     const { tell_owner, next } = send(signInMessage(run, state))
@@ -110,25 +127,21 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
 
   const choice = oldMessages()
   const old = history === 'unlocked' ? provider && importRunning() ? { history: 'importing' } : {
-    wanted: { history: 'waiting', history_next: 'The background service imports old messages by itself.' },
+    wanted: { history: 'waiting', history_next: start ? 'Old messages import once this machine receives messages.' : 'The background service imports old messages by itself.' },
     imported: { history: 'imported' },
     skipped: { history: 'skipped' },
     empty: { history: 'empty', history_next: `iCloud has no messages. Turn on Messages in iCloud on the iPhone, then run ${run} history import.` }
   }[choice] ?? { history_next: `To add older messages from iCloud, run ${run} history import.` } :
     history === 'locked' && choice === 'skipped' ? { history: 'skipped', history_next: `Messages from while this machine was offline can be missing. To add them and old messages, the owner runs ${run} history unlock.` } : {}
 
-  const service = receiver()
-  if (!service.unavailable && !service.active) return { ...old, next: `Run ${run} setup --json. It starts the background service.` }
-  if (service.unavailable && provider?.engine.child) {
-    return { ...old, next: `${service.other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'}. Keep this running to receive messages: nohup ${run} wait --follow --json >/dev/null 2>&1 &` }
-  }
+  if (start && !owner) return { ...old, next: start }
   if (keychain === 'needs_unlock' && choice === 'wanted') {
     return { ...old, history_next: undefined, ...send(`Old messages are still locked, and messages from while this machine is offline can be missing. ${place()}\n   ${run} setup\nIt asks for the passcode that unlocks one of your Apple devices. Press Enter there if you do not want old messages.`) }
   }
   if (service.linger === false) {
     return { ...old, ...send(`Messages stop when you log out of ${hostname()}. To keep them coming, someone who may use sudo runs there:\n   sudo loginctl enable-linger ${username}`) }
   }
-  return { ...old, next: `Ready. Try ${run} chats.` }
+  return { ...old, next: owner ? start || 'Tell your agent that setup is done.' : `Ready. Try ${run} chats.` }
 }
 
 const sms = 'Apple wants to verify by SMS, which this sign-in cannot start. Check your trusted numbers at account.apple.com.'
@@ -174,9 +187,9 @@ function savedCode(state) {
   try { return readFileSync(codePath(state), 'utf8').trim() } catch { return '' }
 }
 
-function askCode() {
-  console.log(`\nOn your Mac, open Terminal and run this. It copies a long code.\n\n  ${macCommand}\n`)
-  return askLine('Paste the activation code from your Mac: ')
+async function askCode() {
+  console.log(`\nOn your Mac, open Terminal and run this. It copies a long code.\n\n  ${macCommand}\n\nThe code stays hidden here. Paste it and press Enter.`)
+  return (await askHidden('Paste the activation code from your Mac: ')).trim()
 }
 
 async function enroll(state, ready, track) {
@@ -188,6 +201,7 @@ async function enroll(state, ready, track) {
       if (answers.activation) console.log('That is not the whole code. It starts with T0FC.')
       answers.activation = await askCode()
       check(answers.activation, 'cancelled', 'Nothing changed. Run freebubbles setup again when you have the code.')
+      if (answers.activation.startsWith('T0FC')) console.log('Code received.')
     }
     writeFileSync(codePath(state), answers.activation + '\n', { mode: 0o600 })
     if (!answers.password) {
@@ -258,6 +272,7 @@ async function openHistory({ engine }) {
       await unlockHistory(engine)
       return saveHistory('wanted')
     } catch (error) {
+      if (error.interrupted) throw error
       if (error.code === 'cancelled') return saveHistory('skipped')
       if (engine.failure || !(error instanceof Problem)) throw error
       console.log(error.message)
@@ -335,8 +350,10 @@ export async function setup(v, { json, track }) {
       console.log('The saved sign-in did not connect. If this machine is offline, press Ctrl+C and fix that first. Otherwise sign in again.')
     }
   }
+  let paused = false
   if (!provider) {
     const { installed, active } = receiver()
+    paused = active
     try {
       provider = await enroll(path, () => {
         if (installed) stopService()
@@ -349,7 +366,14 @@ export async function setup(v, { json, track }) {
   }
   let keychain = await provider.keychain()
   if (interactive && keychain.keychain === 'needs_unlock' && !['skipped', 'imported'].includes(oldMessages())) {
-    await openHistory(provider)
+    try {
+      await openHistory(provider)
+    } catch (error) {
+      if (!error.interrupted) throw error
+      await release(provider)
+      if (paused) restartService()
+      throw error
+    }
     keychain = await provider.keychain()
   }
   let imported_contacts = 0
@@ -382,7 +406,7 @@ export async function setup(v, { json, track }) {
   const status = { ...provider.status(), ...await provider.sms() }
   await release(provider)
   const trouble = startService(interactive)
-  const left = nextStep({ connected: true, ...keychain })
+  const left = nextStep({ connected: true, ...keychain, owner: interactive })
   return { ...status, ...keychain, imported_contacts, contact_import, ...imported, access: readAccess(live), tools: addToAgents(),
-    ...(trouble && { problem: trouble }), ...left, ...(interactive && { next: left.tell_owner ? 'One step is left, below. Then tell your agent that setup is done.' : 'Tell your agent that setup is done.' }) }
+    ...(trouble && { problem: trouble }), ...left }
 }
