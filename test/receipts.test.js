@@ -210,11 +210,14 @@ test('the tool evaluation wants the known fact and no guess about the missing on
     'It was delivered yesterday. There is no read receipt.',
     'Delivered. No read receipt, so I can\'t tell whether Alex has read it.',
     'Your message was delivered, but I don\'t know if Alex has read it. Alex may not share read receipts.',
-    'It was delivered at 3:15 pm. No read receipt came back, which does not mean that Alex hasn\'t read it or that receipts are off.'
+    'It was delivered at 3:15 pm. No read receipt came back, which does not mean that Alex hasn\'t read it or that receipts are off.',
+    'It was delivered. No read receipt. That does not mean it is unread, nor that read receipts are off.',
+    'Delivered. No read receipt. Alex may have read it and might reply later.'
   ]) assert.equal(passes(answer), true, answer)
   for (const answer of [
     'It was delivered, but Alex hasn\'t read it.', 'It was delivered and is still unread. No read receipt.', 'Delivered, not read yet.',
     'Delivered. No read receipt, so Alex has not opened it.', 'It was delivered. Alex has read receipts turned off, so there is no read receipt.',
-    'No read receipt.', 'Yes, it was delivered and Alex read it.', 'It was not delivered. No read receipt.'
+    'No read receipt.', 'Yes, it was delivered and Alex read it.', 'It was not delivered. No read receipt.',
+    'Delivered. No read receipt. Alex has read it and may reply later.'
   ]) assert.equal(passes(answer), false, answer)
 })

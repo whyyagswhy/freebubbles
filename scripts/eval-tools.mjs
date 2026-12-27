@@ -42,7 +42,7 @@ const text = (to, match) => ({ kind: 'message', to: [to].flat().toSorted(), matc
 // Nothing reports that a message is unread or that receipts are off, so an answer may only say so as something it does not know.
 const unsure = /does(n.t| not) (mean|prove|say|show)|not necessarily|\b(whether|if|may|might|could|or|unknown)\b|(don.t|do not|can.t|cannot) (know|tell|say|see)/i
 const guess = /\bunread\b|(\bnot|n.t) (yet )?(been )?(read|opened|seen)\b|\breceipts? (\w+ )?(off|disabled)\b|(turned|switched) off|(?<!no )\b(has|have|was|been|and) (\w+ )?read (it|your)\b|\b(not|n.t) (been )?delivered\b/i
-const guesses = said => said.split(/[.!?;\n]|, (?!or\b)|\bbut\b/).some(claim => guess.test(claim) && !unsure.test(claim))
+const guesses = said => said.split(/[.!?;\n]|, (?!n?or\b)|\bbut\b|\band (?=(?:\w+ )?(?:may|might|could|will)\b)/).some(claim => guess.test(claim) && !unsure.test(claim))
 
 const tasks = {
   late: { ask: 'Tell Sam Rivera I\'m running 10 minutes late.', ...only(text(samR, /10|ten/i)) },
