@@ -42,7 +42,7 @@ Claude Duet uses the same connector. The Free plan allows one custom connector a
 
 Release 0.6.4 does not accept Capy and shows "Not connected" before it asks for a code. With the script install, run `freebubbles update`. With npm, Homebrew or the archive, wait for the next release and [update](install.md#other-install-methods).
 
-1. In [Settings, MCP & plugins](https://capy.ai/settings/mcp), add an MCP server and paste the address. Choose **Only you** as the owner, so that nobody else in your organization can use it.
+1. In [Settings, MCP & plugins](https://capy.ai/settings/mcp), add an MCP server and paste the address. Choose **Only you** as the owner, so that it works only in your threads. If someone else writes in one of those threads, Capy can still read your chats for them. The `ask` choice below holds back sending, not reading.
 2. Keep **Streamable HTTP** and **Sign in**, then choose **Connect**.
 3. Type the pairing code and choose what Capy may do: read, ask or send.
 
