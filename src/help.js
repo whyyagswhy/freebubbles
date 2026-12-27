@@ -66,6 +66,7 @@ remote on              Get a free public address, a pairing code and the clicks.
   --via HTTPS_ADDRESS    An address you already forward to port 7332
   --port N, --foreground
 remote status          Does it work, and which apps and keys have access
+remote approve NUMBER  Owner only. Allow an app that freebubbles does not know. Its sign-in page shows the number
 remote key [NAME] [--access read|ask|send] [--expires 30d]
                        Owner only. An API key for an app that sends a header
 remote pause NAME | resume NAME | remove NAME     For an app or a key

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { Provider, errors } from 'oidc-provider'
 import { consentPage } from './consent.js'
-import { idleLife, initialize, levels, newTokenWorks, providerStorage, redeemPairing, saveApp } from './grants.js'
+import { idleLife, initialize, levels, newTokenWorks, providerStorage, redeemCode, requestSignIn, samePlace, saveApp } from './grants.js'
 import { readScope, writeScope } from './mcp.js'
+import { printable } from './output.js'
 
 const scopes = [readScope, writeScope]
 const apps = [
@@ -31,26 +32,31 @@ const documents = [
 const chatgptDocument = /^https:\/\/chatgpt\.com\/oauth\/(?:[\w-]{1,128}\/)?client\.json$/
 
 const webApp = uri => apps.find(app => app.callback.test(uri))
-const isLocal = uri => loopback.test(uri) && URL.canParse(uri)
+const isLocal = uri => typeof uri === 'string' && loopback.test(uri) && URL.canParse(uri)
 const known = uri => Boolean(isLocal(uri) || webApp(uri))
 const withKind = document => Array.isArray(document?.redirect_uris) && document.redirect_uris.every(isLocal) ?
   { application_type: 'native', ...document } : document
-const sameKind = uris => uris.length > 0 && (uris.every(isLocal) || uris.every(webApp))
+const listed = id => documents.includes(id) || chatgptDocument.test(id)
+function isPublic(uri) {
+  const url = typeof uri === 'string' && uri.length <= 500 && URL.parse(uri)
+  return Boolean(url) && url.protocol === 'https:' && !url.username && !url.password && !uri.includes('#') &&
+    [uri, uri + '/'].includes(url.href) && /\.[a-z][a-z0-9-]*$/.test(url.hostname)
+}
+const usable = uri => isLocal(uri) || isPublic(uri)
 
 function registerClient(ctx) {
   const { redirect_uris: uris, client_name: name, grant_types = ['authorization_code'], response_types = ['code'],
     token_endpoint_auth_method = 'client_secret_basic' } = ctx.oidc.body
-  if (!Array.isArray(uris) || uris.length > 10 || !uris.every(uri => typeof uri === 'string') || !sameKind(uris)) {
-    throw new errors.InvalidRedirectUri()
-  }
+  const redirect_uris = Array.isArray(uris) && uris.length <= 10 && uris.every(uri => typeof uri === 'string') ? uris.filter(usable) : []
+  if (!redirect_uris.length) throw new errors.InvalidRedirectUri()
   if (!Array.isArray(grant_types) || !grant_types.includes('authorization_code') ||
-      grant_types.some(type => !['authorization_code', 'refresh_token'].includes(type)) ||
-      !Array.isArray(response_types) || response_types.length !== 1 || response_types[0] !== 'code') {
+      !Array.isArray(response_types) || !response_types.includes('code')) {
     throw new errors.InvalidClientMetadata('Use authorization code with PKCE.')
   }
-  ctx.oidc.body = { redirect_uris: uris, grant_types, response_types, token_endpoint_auth_method,
-    application_type: isLocal(uris[0]) ? 'native' : 'web',
-    ...(typeof name === 'string' && name && { client_name: name.slice(0, 80) }) }
+  ctx.oidc.body = { redirect_uris, response_types: ['code'], token_endpoint_auth_method,
+    grant_types: ['authorization_code', 'refresh_token'].filter(type => grant_types.includes(type)),
+    application_type: redirect_uris.some(isLocal) ? 'native' : 'web',
+    ...(typeof name === 'string' && name && { client_name: printable(name.slice(0, 80)) }) }
   return randomUUID()
 }
 
@@ -64,8 +70,11 @@ export function mountOAuth(app, provider, origin) {
   initialize(db)
   const storage = providerStorage(db, origin, errors)
   const lastGood = storage.adapter('Document')
+  const registered = storage.adapter('Client')
+  const clients = { ...registered, find: async id => listed(id) ? undefined : registered.find(id) }
   const oidc = new Provider(origin, {
     ...storage,
+    adapter: model => model === 'Client' ? clients : storage.adapter(model),
     async fetch(url, options) {
       try {
         const res = await fetch(url, options)
@@ -94,7 +103,7 @@ export function mountOAuth(app, provider, origin) {
       registration: { enabled: true, idFactory: registerClient, issueRegistrationAccessToken: false },
       clientIdMetadataDocument: {
         enabled: true, ack: 'draft-03',
-        allowFetch: (ctx, id) => documents.includes(id) || chatgptDocument.test(id),
+        allowFetch: (ctx, id) => listed(id),
         allowClient: (ctx, client) => client.redirectUris.some(known) && client.clientAuthMethod === 'none'
       },
       revocation: {
@@ -140,24 +149,28 @@ export function mountOAuth(app, provider, origin) {
     const { uid, params } = interaction
     const client = await oidc.Client.find(params.client_id)
     const asked = String(params.scope).split(' ')
-    if (req.params.uid !== uid || !client?.redirectUriAllowed(params.redirect_uri) || !known(params.redirect_uri) || params.resource !== resource ||
+    if (req.params.uid !== uid || !client?.redirectUriAllowed(params.redirect_uri) || !usable(params.redirect_uri) || params.resource !== resource ||
         !asked.includes(readScope) || asked.some(s => ![...scopes, 'openid', 'offline_access'].includes(s))) {
       return consentPage(res.status(403), { ended: 'The app sent a request that freebubbles does not accept. Go back and connect again.' })
     }
     const { host } = new URL(params.redirect_uri)
-    const web = webApp(params.redirect_uri)
-    const app = web?.name ?? client.clientName ?? 'An app'
-    const name = web ? app : `${app} on this computer`
+    const local = isLocal(params.redirect_uri)
+    const app = webApp(params.redirect_uri)?.name ?? (local ? client.clientName ?? 'An app' : host)
+    const name = local ? `${app} on this computer` : app
     const offered = asked.includes(writeScope) ? levels : ['read']
-    const page = { app: name, host, local: !web, offered, demo: provider.mode === 'demo' }
+    const signIn = { origin, client: client.clientId, callback: params.redirect_uri, name: client.clientName }
+    const unknown = !known(params.redirect_uri)
+    const page = { app: name, host, local, offered, demo: provider.mode === 'demo',
+      ...(unknown && { unknown: { ...signIn, id: await requestSignIn(db, signIn) } }) }
     if (req.method === 'GET') return consentPage(res, page)
     if (req.method !== 'POST' || req.headers.origin !== origin) return res.sendStatus(403)
     const finish = result => oidc.interactionFinished(req, res, result, { mergeWithLastSubmission: false })
     const { code, access, cancel } = req.body ?? {}
+    if (cancel !== undefined && unknown) return consentPage(res, { ended: 'You canceled. The app has no access. You can close this page.' })
     if (cancel !== undefined) return finish({ error: 'access_denied', error_description: 'The owner canceled.' })
     if (interaction.result?.consent) return finish(interaction.result)
     if (!offered.includes(access)) return res.sendStatus(400)
-    const refused = await redeemPairing(db, code, access)
+    const refused = await redeemCode(db, code, access, signIn, !unknown)
     if (refused) return consentPage(res.status(403), { ...page, access, refused })
     const grant = new oidc.Grant({ accountId: 'owner', clientId: client.clientId })
     const allowed = access === 'read' ? asked.filter(s => s !== writeScope) : asked
@@ -172,11 +185,20 @@ export function mountOAuth(app, provider, origin) {
     return finish({ login: { accountId: 'owner', remember: false }, consent: { grantId } })
   })
   const handler = oidc.callback()
-  app.use((req, res, next) => {
+  async function mustApprove({ client_id: client, redirect_uri: callback }) {
+    if (!isPublic(client) || new URL(client).pathname === '/' || listed(client) || !usable(callback)) return
+    const found = await registered.find(client)
+    if (found?.redirect_uris.some(uri => samePlace(uri, callback))) return
+    return { client, callback, id: await requestSignIn(db, { origin, client, callback, name: new URL(client).host, unlisted: true }) }
+  }
+  app.use(async (req, res, next) => {
     if (req.path === '/mcp') return next()
     if (/^\/auth\/*$/i.test(req.path)) {
       if (req.method !== 'GET' || req.query.resource !== resource) return res.sendStatus(400)
       delete req.headers.cookie
+      const approve = await mustApprove(req.query)
+      if (approve) return consentPage(res.status(403), { approve, demo: provider.mode === 'demo' })
+      if (req.query.scope === undefined) req.url += `&scope=${encodeURIComponent(scopes.join(' '))}`
     }
     return handler(req, res)
   })

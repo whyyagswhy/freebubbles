@@ -5,7 +5,7 @@ import { createServer, request } from 'node:http'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openDatabase } from '../src/data.js'
-import { changeAccess, createKey, createPairing, findConnection, idleLife, listAccess } from '../src/grants.js'
+import { approveSignIn, changeAccess, createKey, createPairing, findConnection, idleLife, listAccess, requestSignIn } from '../src/grants.js'
 import { openProvider } from '../src/provider.js'
 import { remoteApplication } from '../src/server.js'
 import { connect, isolate, service } from './support.js'
@@ -118,6 +118,15 @@ async function signIn(box, client, access = 'ask', overrides) {
   return { exchange, ...await res.json() }
 }
 
+async function askApproval(box, client, overrides) {
+  const { html, submit, visit } = await visitConsent(box, client, overrides)
+  assert.match(html, /freebubbles does not know this app/)
+  assert.ok(html.includes(`<b class="address">${client.redirect_uri}</b>`), html)
+  for (const access of ['read', 'ask']) assert.equal((await submit({ code: await box.code(), access })).status, 403)
+  const id = html.match(/freebubbles --mode demo remote approve (\d{6})</)[1]
+  return { html, submit, visit, approve: async () => (await approveSignIn(box.provider.db, id)).code }
+}
+
 const refresh = (box, client, refresh_token) => box.token({ client_id: client.client_id, grant_type: 'refresh_token', refresh_token })
 const opens = async ({ resource }, token) =>
   (await fetch(resource, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status !== 401
@@ -180,17 +189,15 @@ test('Capy signs in, lists tools and refreshes, and only its exact addresses are
   }
   assert.deepEqual(listAccess(box.provider.db).map(item => item.name), ['capy'])
 
-  for (const overrides of [{ client_id: capy.client_id + '?a=1' }, { client_id: 'https://capy.ai/web/mcp/other.json' },
-    { client_id: 'https://capy.ai.other.invalid/web/mcp/client-metadata.json' }, { redirect_uri: capy.redirect_uri + '/' },
-    { redirect_uri: capy.redirect_uri + '?a=1' }, { redirect_uri: claude.redirect_uri }, { client_id: claude.client_id }]) {
+  for (const [status, overrides] of [[403, { client_id: capy.client_id + '?a=1' }], [403, { client_id: 'https://capy.ai/web/mcp/other.json' }],
+    [403, { client_id: 'https://capy.ai.other.invalid/web/mcp/client-metadata.json' }], [400, { redirect_uri: capy.redirect_uri + '/' }],
+    [400, { redirect_uri: capy.redirect_uri + '?a=1' }], [400, { redirect_uri: claude.redirect_uri }], [400, { client_id: claude.client_id }]]) {
     const { refused } = await visitConsent(box, capy, overrides)
-    assert.deepEqual([refused?.status, refused?.headers.get('location')], [400, null], JSON.stringify(overrides))
+    assert.deepEqual([refused?.status, refused?.headers.get('location')], [status, null], JSON.stringify(overrides))
   }
   assert.deepEqual([...visited], [capy.client_id, claude.client_id])
   assert.equal((await box.register([capy.redirect_uri])).status, 201)
-  for (const uri of ['https://capy.ai/other', 'https://capy.ai.other.invalid/web/callbacks/mcp', 'http://capy.ai/web/callbacks/mcp']) {
-    assert.equal((await box.register([uri])).status, 400, uri)
-  }
+  assert.equal((await box.register(['http://capy.ai/web/callbacks/mcp'])).status, 400)
 
   const other = { ...capy, redirect_uri: 'https://capy.ai/other' }
   const publish = redirect_uris => {
@@ -199,7 +206,7 @@ test('Capy signs in, lists tools and refreshes, and only its exact addresses are
   }
   publish([capy.redirect_uri, other.redirect_uri])
   assert.equal((await visitConsent(box, capy)).page.status, 200)
-  assert.equal((await visitConsent(box, other)).page.status, 403)
+  await askApproval(box, other)
   const failed = (await visitConsent(box, other, { code_challenge_method: 'plain' })).refused
   assert.deepEqual([failed.status, failed.headers.get('location')], [400, null], 'an error does not send the owner to an unknown address')
   publish([other.redirect_uri])
@@ -228,7 +235,7 @@ test('each listed app signs in with every callback freebubbles knows, and an app
       assert.deepEqual([refused?.status, refused?.headers.get('location')], [400, null], redirect_uri)
     }
   }
-  assert.equal((await visitConsent(box, { client_id: documents[6].client_id, redirect_uri: 'https://vscode.dev/redirect' })).page.status, 403)
+  await askApproval(box, { client_id: documents[6].client_id, redirect_uri: 'https://vscode.dev/redirect' })
 
   const redirect_uri = 'https://antigravity.google.com/oauth/callback'
   const remote = await (await box.register([redirect_uri], { client_name: 'Google Antigravity Remote' })).json()
@@ -236,7 +243,7 @@ test('each listed app signs in with every callback freebubbles knows, and an app
   assert.equal(await opens(box, access_token), true)
   for (const uri of ['https://antigravity.google/oauth/callback', 'https://antigravity.google.com/oauth-callback', 'https://www.cursor.com/other/mcp/oauth/callback',
     'https://cursor.com/agents/mcp/oauth/callback', 'https://grok.com/connectors-oauth-exchange-code', 'https://vscode.dev/redirect']) {
-    assert.equal((await box.register([uri])).status, 400, uri)
+    await askApproval(box, { client_id: (await (await box.register([uri])).json()).client_id, redirect_uri: uri })
   }
 })
 
@@ -353,8 +360,7 @@ test('a sign-in code that is taken by another request, used again or expired is 
 test('sign-in requires PKCE, the exact address and a known callback', { timeout: 30000 }, async t => {
   const box = await start(t)
   for (const overrides of [{ redirect_uri: 'https://other.invalid/' }, { resource: 'https://other.invalid/mcp' },
-    { code_challenge_method: 'plain' }, { code_challenge: '' }, { response_type: 'token' },
-    { client_id: 'https://other.invalid/client.json' }]) {
+    { code_challenge_method: 'plain' }, { code_challenge: '' }, { response_type: 'token' }]) {
     const { refused } = await visitConsent(box, claude, overrides)
     assert.ok(refused, JSON.stringify(overrides))
     assert.ok(refused.status === 400 || /[?#&]error=/.test(refused.headers.get('location')), JSON.stringify(overrides))
@@ -372,13 +378,20 @@ test('sign-in requires PKCE, the exact address and a known callback', { timeout:
   assert.equal(await opens(box, access_token), false)
 })
 
-test('registration accepts only Claude, ChatGPT and this computer', { timeout: 30000 }, async t => {
+test('registration accepts HTTPS addresses and this computer, and gives no access by itself', { timeout: 30000 }, async t => {
   const box = await start(t)
-  for (const uris of [['https://other.invalid/'], ['https://claude.ai/other'], ['https://claude.ai.other.invalid/api/mcp/auth_callback'],
-    ['http://example.invalid:3000/callback'], ['http://localhost.other.invalid/callback'], ['http://localhost:99999/callback'],
-    ['https://claude.ai/api/mcp/auth_callback', 'http://localhost:1/callback'], [], 'https://claude.ai/api/mcp/auth_callback']) {
+  for (const uri of ['https://other.invalid/', 'https://claude.ai/other', 'https://claude.ai.other.invalid/api/mcp/auth_callback']) {
+    const res = await box.register([uri])
+    assert.equal(res.status, 201, uri)
+    await askApproval(box, { client_id: (await res.json()).client_id, redirect_uri: uri })
+  }
+  assert.deepEqual(listAccess(box.provider.db), [])
+  for (const uris of [['http://example.invalid:3000/callback'], ['http://localhost.other.invalid/callback'], ['http://localhost:99999/callback'],
+    ['cursor://callback'], ['javascript:alert(1)'], ['https://localhost/callback'], ['https://127.0.0.1/callback'], ['https://user@hub.example.com/callback'],
+    ['https://hub.example.com/callback#part'], [`https://hub.example.com/${'a'.repeat(500)}`], [], 'https://claude.ai/api/mcp/auth_callback']) {
     assert.equal((await box.register(uris)).status, 400, String(uris))
   }
+  box.restart()
   assert.equal((await box.register([claude.redirect_uri], { grant_types: ['client_credentials'] })).status, 400)
   const secret = await (await box.register([claude.redirect_uri], { token_endpoint_auth_method: 'client_secret_post' })).json()
   assert.ok(secret.client_secret && !secret.registration_access_token)
@@ -386,8 +399,129 @@ test('registration accepts only Claude, ChatGPT and this computer', { timeout: 3
   const { html } = await visitConsent(box, { client_id: named.client_id, redirect_uri: 'http://localhost:1/callback' })
   assert.match(html, /&#60;img src=x&#62; on this computer/)
   const statuses = []
-  for (let i = 0; i < 10; i++) statuses.push((await box.register(['https://other.invalid/'])).status)
+  for (let i = 0; i < 20; i++) statuses.push((await box.register(['cursor://callback'])).status)
   assert.deepEqual([statuses[0], statuses.at(-1)], [400, 429])
+})
+
+test('an app that registers itself signs in only with a code the owner made for its exact address', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const callback = 'https://hub.example.com/oauth/callback?team=1'
+  const register = async more => (await box.register(['cursor://callback', 'http://127.0.0.1/callback', callback, 'https://hub.example.com/second'], {
+    client_name: 'Claude <b>', token_endpoint_auth_method: 'client_secret_post',
+    grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'], ...more })).json()
+  const given = await register()
+  assert.deepEqual(given.redirect_uris, ['http://127.0.0.1/callback', callback, 'https://hub.example.com/second'])
+  assert.deepEqual(given.grant_types, ['authorization_code', 'refresh_token'])
+  const client = { client_id: given.client_id, redirect_uri: callback }
+  const secret = { client_secret: given.client_secret }
+  const { html, submit, approve } = await askApproval(box, client)
+  assert.match(html, /<h1>Connect hub\.example\.com to .*It calls itself “Claude &#60;b&#62;”/s)
+  const code = await approve()
+
+  const twin = await askApproval(box, { client_id: (await register()).client_id, redirect_uri: callback })
+  assert.equal((await twin.submit({ code, access: 'ask' })).status, 403, 'another app with the same address')
+  const second = await askApproval(box, { ...client, redirect_uri: 'https://hub.example.com/second' })
+  assert.equal((await second.submit({ code, access: 'ask' })).status, 403, 'another address of the same app')
+  assert.equal((await (await visitConsent(box, claude)).submit({ code, access: 'ask' })).status, 403, 'an app that freebubbles knows')
+  assert.deepEqual(listAccess(box.provider.db), [])
+
+  const { exchange } = await submit({ code, access: 'read' })
+  assert.equal((await box.token(exchange)).status, 401, 'without the secret')
+  const { exchange: again } = await (await visitConsent(box, client)).submit({ code: await (await askApproval(box, client)).approve(), access: 'read' })
+  const first = await (await box.token({ ...again, ...secret })).json()
+  assert.equal(first.scope, 'messages:read')
+  const next = await (await box.token({ client_id: client.client_id, ...secret, grant_type: 'refresh_token', refresh_token: first.refresh_token })).json()
+  const { client: app } = await connect(t, box.resource, next.access_token)
+  assert.ok((await app.listTools()).tools.length)
+  assert.equal((await (await visitConsent(box, client)).submit({ code, access: 'read' })).status, 403, 'a used code')
+
+  const wrong = (await visitConsent(box, client, { code_challenge_method: 'plain' })).refused
+  assert.deepEqual([wrong.status, wrong.headers.get('location')], [400, null])
+  const canceled = await (await visitConsent(box, client)).submit({ cancel: '1' })
+  assert.deepEqual([canceled.status, /no access/.test(canceled.text)], [200, true])
+  assert.ok(listAccess(box.provider.db).every(item => item.name.startsWith('hub-example-com')))
+})
+
+test('an app with a metadata address freebubbles does not know signs in after the owner approves it, and nothing is fetched', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const known = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.ok(new URL(url).hostname === '127.0.0.1' || publicDns.test(url), `unexpected request to ${url}`)
+    return known(url, init)
+  }
+  const client_id = 'https://apps.example.com/client.json'
+  const blocked = async (redirect_uri, overrides) => {
+    const { refused } = await visitConsent(box, { client_id, redirect_uri }, overrides)
+    const text = await refused.text()
+    assert.equal(refused.status, 403)
+    assert.ok(text.includes(`<b>${client_id}</b>`) && text.includes(`<b class="address">${redirect_uri}</b>`), text)
+    return text.match(/freebubbles --mode demo remote approve (\d{6})</)[1]
+  }
+  const connectWith = async (redirect_uri, id, heading) => {
+    const { code } = await approveSignIn(box.provider.db, id)
+    const { html, submit } = await visitConsent(box, { client_id, redirect_uri })
+    assert.ok(html.includes(`<h1>Connect ${heading} to `), html)
+    const { exchange } = await submit({ code, access: 'ask' })
+    const { refresh_token } = await (await box.token(exchange)).json()
+    const { access_token } = await (await refresh(box, { client_id }, refresh_token)).json()
+    const { client } = await connect(t, box.resource, access_token)
+    assert.ok((await client.listTools()).tools.length)
+  }
+  const web = 'https://apps.example.com/callback'
+  const id = await blocked(web)
+  assert.equal(await blocked(web), id)
+  await connectWith(web, id, 'apps.example.com')
+  await askApproval(box, { client_id, redirect_uri: web })
+  assert.notEqual(await blocked('https://apps.example.com/other'), id)
+
+  await connectWith('http://127.0.0.1:50001/callback', await blocked('http://127.0.0.1:50000/callback'), 'apps.example.com on this computer')
+  await signIn(box, { client_id, redirect_uri: 'http://127.0.0.1:50002/callback' })
+  await askApproval(box, { client_id, redirect_uri: web })
+  await blocked('http://127.0.0.1:50000/other')
+  for (const overrides of [{ client_id: 'https://apps.example.com/' }, { client_id: 'https://127.0.0.1/client.json' }, { redirect_uri: 'http://apps.example.com/callback' }]) {
+    assert.equal((await visitConsent(box, { client_id, redirect_uri: web }, overrides)).refused.status, 400, JSON.stringify(overrides))
+  }
+})
+
+test('approving another address of a listed app keeps its own addresses working, also after a restart', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { client_id } = documents[6]
+  const web = { client_id, redirect_uri: 'https://vscode.dev/redirect' }
+  const local = { client_id, redirect_uri: 'http://127.0.0.1:33418/' }
+  const worksEverywhere = async () => {
+    const { submit, approve } = await askApproval(box, web)
+    const { exchange } = await submit({ code: await approve(), access: 'ask' })
+    const { refresh_token } = await (await box.token(exchange)).json()
+    for (const [client, token] of [[web, refresh_token], [local, (await signIn(box, local)).refresh_token]]) {
+      const { access_token } = await (await refresh(box, client, token)).json()
+      const { client: app } = await connect(t, box.resource, access_token)
+      assert.ok((await app.listTools()).tools.length)
+    }
+  }
+  await worksEverywhere()
+  box.restart()
+  await signIn(box, local)
+  for (const { name } of listAccess(box.provider.db)) await change(box.provider.db, 'remove', name)
+  box.restart()
+  await worksEverywhere()
+})
+
+test('an app the owner approved by its address uses its own metadata once freebubbles lists it', { timeout: 30000 }, async t => {
+  const box = await start(t)
+  const { db } = box.provider
+  const id = await requestSignIn(db, { origin: box.origin, client: documents[6].client_id, callback: 'https://vscode.dev/other', name: 'vscode.dev', unlisted: true })
+  await approveSignIn(db, id)
+  await signIn(box, { client_id: documents[6].client_id, redirect_uri: 'http://127.0.0.1:33418/' })
+})
+
+test('a request without a scope can get what the owner allows', async t => {
+  const box = await start(t)
+  const { params } = await visitConsent(box, claude)
+  params.delete('scope')
+  const page = await fetch(`${box.meta.authorization_endpoint}?${params}`, { redirect: 'manual' })
+  assert.match(page.headers.get('location'), /^\/consent\//)
+  const cookie = page.headers.getSetCookie().map(line => line.split(';')[0]).join('; ')
+  assert.match(await (await fetch(new URL(page.headers.get('location'), box.origin), { headers: { Cookie: cookie } })).text(), /value="send"/)
 })
 
 test('connections survive a restart, rotate refresh tokens and end on replay, revocation or 90 idle days', { timeout: 30000 }, async t => {

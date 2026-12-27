@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { readAccess } from './access.js'
 import { quickTunnel, runTunnel } from './cloudflare.js'
 import { check, directory, Problem } from './data.js'
-import { changeAccess, createKey, createPairing, findConnection, levels, listAccess } from './grants.js'
+import { approveSignIn, changeAccess, createKey, createPairing, findConnection, findSignIn, levels, listAccess } from './grants.js'
+import { printable } from './output.js'
 import { ages } from './tools.js'
 import { checkLocal, checkPublic, isRunning, knownHere, listenPort, tunnels, waitFor } from './tunnel.js'
 
@@ -298,6 +299,21 @@ async function key({ db, storage }, { access = 'ask', expires, json }, name) {
     next: 'Copy it now. It is not shown again. Send it as "Authorization: Bearer KEY" or "X-API-Key: KEY".' }
 }
 
+async function approve({ db }, { json }, id) {
+  check(/^\d{6}$/.test(id ?? ''), 'usage', 'Use freebubbles remote approve NUMBER. The sign-in page of the app shows the number.')
+  check(atTerminal() && !json, 'owner_required', `Only the owner can approve a new app. Run freebubbles remote approve ${id} in a terminal.`)
+  const { client, callback, name, unlisted } = findSignIn(db, id)
+  const { askYes } = await import('./prompt.js')
+  const identity = client.startsWith('https://') ? `Its address: ${printable(client)}` : name ? `It calls itself: ${printable(name)}` : 'It gives no name.'
+  check(await askYes(`freebubbles does not know this app.
+${identity}
+You return to: ${printable(callback)}
+Approve only if you started this just now and know that address. Approve?`), 'cancelled', 'Nothing changed.')
+  const { code } = await approveSignIn(db, id)
+  return { code, allows: 'send', next: unlisted ? 'Connect again in the app. Type this code on the page that opens, and choose there what the app may do. The code works for 10 minutes, for this app only.' :
+    'Type this code on the sign-in page, and choose there what the app may do. The code works for 10 minutes, for this app only.' }
+}
+
 const questions = { pause: name => `Pause ${name}? It has no access until you resume it.`, remove: name => `Remove ${name}? It loses access now.` }
 
 function change(action) {
@@ -336,13 +352,14 @@ async function turnOn(provider, options, name, { print, connect }) {
 const actions = {
   on: { run: turnOn, options: onOptions }, off: { run: turnOff }, status: { run: status },
   key: { run: key, options: ['access', 'expires'], name: true },
+  approve: { run: approve, name: true },
   pause: { run: change('pause'), name: true }, resume: { run: change('resume'), name: true }, remove: { run: change('remove'), name: true }
 }
 
 export async function remote([action = 'status', name, ...more], fields, provider, options, { print, connect }) {
   const known = Object.hasOwn(actions, action) && actions[action]
   check(known && !more.length && (known.name || !name) && fields.every(field => known.options?.includes(field)), 'usage',
-    'Use remote on, off, status, key, pause, resume or remove. See freebubbles help remote.')
+    'Use remote on, off, status, approve, key, pause, resume or remove. See freebubbles help remote.')
   check(provider.writable || (options.mode === 'offline' && action !== 'on'), 'unsupported_action', 'Run freebubbles setup first. To try it with made-up chats: freebubbles --mode demo remote on --via cloudflare.')
   const result = await known.run(provider, options, name, { print, connect })
   if (result) print(result)

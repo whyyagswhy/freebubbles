@@ -56,7 +56,7 @@ With each choice, the agent can read all your iMessage chats, and what it reads 
 ## More
 
 - [Commands, history, SMS and files](docs/reference.md)
-- [Connect the Claude or ChatGPT app](docs/remote.md)
+- [Connect Claude, ChatGPT or another app](docs/remote.md)
 - [Fix a problem](docs/install.md#fix-a-problem), [update](docs/install.md#other-install-methods) or [remove everything](docs/reference.md#sign-out-and-remove-everything)
 - [Contribute](CONTRIBUTING.md) or [report a security problem](SECURITY.md)
 
