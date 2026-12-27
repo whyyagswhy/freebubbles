@@ -40,6 +40,9 @@ export function indexReplies(db) {
 // The plus keeps SQLite from looking up each loose item in `messages` instead of reading the index once.
 const loose = column => `+${column} IN (SELECT id FROM import_loose)`
 
+const replies = `SELECT id, chat, reply_to target FROM messages WHERE reply_to IS NOT NULL AND (${loose('id')} OR ${loose('reply_to')})
+      UNION ALL SELECT id, chat, target FROM events WHERE target IS NOT NULL AND (${loose('id')} OR ${loose('target')})`
+
 // A reply or a reaction is in the same chat as its message. Loose items prove nothing for each other.
 // CROSS JOIN keeps the order of the tables. Otherwise SQLite reads all messages of all groups, one by one.
 const answers = `SELECT l.key, m.chat FROM replies r CROSS JOIN import_loose l ON l.id=r.id CROSS JOIN messages m ON m.id=r.target
@@ -48,6 +51,16 @@ const answers = `SELECT l.key, m.chat FROM replies r CROSS JOIN import_loose l O
 
 // If a message and an event have the same ID, the loose item is the message, and the event stays where it is.
 export const isEvent = item => `NOT EXISTS (SELECT 1 FROM messages WHERE id=${item})`
+
+// Every chat that something names as the place of a key, and the place of each key: its only such chat, or else history:KEY.
+const proofs = `SELECT l.key, l.chat FROM (SELECT * FROM import_links UNION SELECT * FROM (${answers}) WHERE ${named('chat')}
+      UNION SELECT DISTINCT key, 'group:' || key FROM import_loose) l JOIN chats c ON c.id=l.chat`
+const homes = `SELECT key, coalesce((SELECT min(p.chat) FROM proofs p WHERE p.key=l.key HAVING count(*)=1), 'history:' || key) chat
+      FROM (SELECT DISTINCT key FROM import_loose) l`
+
+// The messages that are not in their place. The index of chats shows which ones are, without reading the messages.
+const strays = `SELECT m.id, m.chat source, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN messages m ON m.id=l.id
+      WHERE l.live IS NULL AND iif(EXISTS (SELECT 1 FROM messages b INDEXED BY by_chat WHERE b.chat=h.chat AND b.seq=m.seq), 0, m.chat<>h.chat)`
 
 // Applies temp.moves (id, source, chat). What joins a group goes to temp.fresh.
 function move(db) {
@@ -58,6 +71,27 @@ function move(db) {
     DELETE FROM chats WHERE (id ${unplaced} OR id IN (SELECT source FROM moves WHERE length(source)=70))
       AND NOT EXISTS (SELECT 1 FROM messages WHERE chat=chats.id) AND NOT EXISTS (SELECT 1 FROM events WHERE chat=chats.id);
     DROP TABLE moves`)
+}
+
+// Who wrote old messages and is no contact yet. The index of senders answers this without reading the messages, but a store can lack it.
+export function oldSenders(db) {
+  const old = `chat ${unplaced} AND sender<>'me'`
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_sender'").get()) return `SELECT DISTINCT sender FROM messages WHERE ${old}`
+  return `SELECT DISTINCT sender FROM messages INDEXED BY by_sender WHERE sender<>'me'
+    AND sender NOT IN (SELECT handle FROM contacts WHERE handle IS NOT NULL) AND +seq IN (SELECT seq FROM messages WHERE chat ${unplaced})`
+}
+
+// Asks what placeHistory and oldSenders will ask, but before the write lock is taken, so that they find the rows in memory. On a slow
+// disk the reads take seconds, and under the lock no live message could be stored meanwhile. The answer here is not used.
+// Without WAL a long read would hold up the other writers itself.
+export function readAhead(db) {
+  try {
+    if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') return
+    if (!db.prepare('SELECT 1 FROM import_loose LIMIT 1').get()) return
+    db.exec('PRAGMA cache_size=-32768')
+    db.prepare(`WITH replies AS MATERIALIZED (${replies}), proofs AS MATERIALIZED (${proofs}), homes AS MATERIALIZED (${homes})
+      SELECT (SELECT count(*) FROM (${strays})), (SELECT count(*) FROM (${oldSenders(db)}))`).get()
+  } catch {}
 }
 
 // First come items that iCloud names a chat for by now. They are loose no longer, so they can prove where others belong.
@@ -76,17 +110,13 @@ export function placeHistory(db, onSettled) {
   onSettled()
   db.exec(`DELETE FROM import_loose WHERE id IN (SELECT id FROM settled);
     DROP TABLE settled;
-    CREATE TEMP TABLE replies AS SELECT id, chat, reply_to target FROM messages WHERE reply_to IS NOT NULL AND (${loose('id')} OR ${loose('reply_to')})
-      UNION ALL SELECT id, chat, target FROM events WHERE target IS NOT NULL AND (${loose('id')} OR ${loose('target')});
-    CREATE TEMP TABLE proofs AS SELECT l.key, l.chat FROM (SELECT * FROM import_links UNION SELECT * FROM (${answers}) WHERE ${named('chat')}
-      UNION SELECT DISTINCT key, 'group:' || key FROM import_loose) l JOIN chats c ON c.id=l.chat;
+    CREATE TEMP TABLE replies AS ${replies};
+    CREATE TEMP TABLE proofs AS ${proofs};
     CREATE INDEX temp.proofs_key ON proofs(key);
     CREATE TEMP TABLE homes (key TEXT PRIMARY KEY, chat TEXT);
-    INSERT INTO homes SELECT key, coalesce((SELECT min(p.chat) FROM proofs p WHERE p.key=l.key HAVING count(*)=1), 'history:' || key)
-      FROM (SELECT DISTINCT key FROM import_loose) l;
+    INSERT INTO homes ${homes};
     INSERT OR IGNORE INTO chats SELECT chat, '', '[]' FROM homes WHERE chat ${unplaced};
-    CREATE TEMP TABLE moves AS SELECT m.id, m.chat source, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN messages m ON m.id=l.id
-      WHERE m.chat<>h.chat AND l.live IS NULL
+    CREATE TEMP TABLE moves AS ${strays}
       UNION SELECT e.id, e.chat, h.chat FROM import_loose l JOIN homes h ON h.key=l.key JOIN events e ON e.id=l.id WHERE e.chat<>h.chat AND l.live IS NULL AND ${isEvent('e.id')};
     DROP TABLE proofs; DROP TABLE homes; DROP TABLE replies`)
   move(db)

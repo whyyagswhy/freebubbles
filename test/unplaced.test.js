@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs, { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
@@ -583,6 +584,42 @@ test('a catch-up that finds nothing new does not read the whole store', { skip: 
   const read = bytes() - before
   assert.ok(read < size / 2, `${read} bytes read from a store of ${size}`)
   assert.equal(places(provider).lost, group(1), 'an answer to an old message still proves its group')
+})
+
+// Runs in the receiver and in its import worker. Notes how many bytes the thread reads while it holds the write lock.
+const watchLock = out => `import { appendFileSync, readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+const bytes = () => Number(/^rchar: (\\d+)/.exec(readFileSync('/proc/thread-self/io', 'utf8'))[1])
+const { exec } = DatabaseSync.prototype
+let before
+DatabaseSync.prototype.exec = function (sql) {
+  exec.call(this, sql)
+  if (sql === 'BEGIN IMMEDIATE') before = bytes()
+  if (sql === 'COMMIT') appendFileSync(${JSON.stringify(out)}, bytes() - before + '\\n')
+}`
+
+test('a catch-up reads old messages before it takes the write lock, with and without the index of senders', { skip: process.platform !== 'linux', timeout: 60000 }, async t => {
+  const provider = await open(t)
+  const count = 2000, size = 3000
+  icloud([record(1)], Array.from({ length: count }, (_, i) => item(`lost ${i}`, `gone ${i % 7}`, 9, { text: 'x'.repeat(size), ...(i % 5 === 0 && i && { reply_to: `lost ${i - 1}` }) })))
+  await provider.syncHistory()
+  const before = places(provider)
+  provider.engine.close()
+  const [watch, sync, out] = ['watch.mjs', 'sync.mjs', 'locked'].map(name => join(process.env.HOME, name))
+  writeFileSync(watch, watchLock(out))
+  writeFileSync(sync, `import { OpenBubbles } from ${JSON.stringify(new URL('../src/provider.js', import.meta.url).href)}
+    const provider = new OpenBubbles(); await provider.connect(); const { imported_messages } = await provider.syncHistory({ changes: true })
+    provider.engine.close(); provider.db.close(); console.log(imported_messages)`)
+  const catchUp = () => {
+    writeFileSync(out, '')
+    const child = spawnSync(process.execPath, ['--import', watch, sync], { encoding: 'utf8', timeout: 20000 })
+    assert.deepEqual([child.status, child.stdout], [0, '0\n'], child.stderr)
+    assert.deepEqual(places(provider), before)
+    return Math.max(...lines(out).map(Number))
+  }
+  assert.ok(catchUp() < count * size / 10)
+  provider.db.exec('DROP INDEX by_sender; CREATE TABLE by_sender (taken)')
+  assert.ok(catchUp() < count * size / 10)
 })
 
 test('a live message that comes while a catch-up starts does not keep older messages out', { timeout: 40000 }, async t => {

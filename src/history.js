@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
 import { check, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, retryBusy, savedDigest, savedFile, transaction } from './data.js'
-import { currentChat, indexReplies, isEvent, noteLoose, placeHistory } from './unplaced.js'
+import { currentChat, indexReplies, isEvent, noteLoose, oldSenders, placeHistory, readAhead } from './unplaced.js'
 
 const text = z.string().min(1)
 const part = z.int().nonnegative()
@@ -258,7 +258,7 @@ function publish(db, since, workerAccount) {
     SELECT id, event, chat, sender, time, target, data FROM temp.history WHERE kind='event' ORDER BY time, id`).run().changes
   placeHistory(db, () => settleTapbacks(db, account, placedTapbacks, account))
   settleTapbacks(db, account, currentTapbacks)
-  db.exec("INSERT OR IGNORE INTO contacts SELECT DISTINCT sender, sender FROM messages WHERE chat GLOB 'history:*' AND sender<>'me'")
+  db.exec(`INSERT OR IGNORE INTO contacts SELECT sender, sender FROM (${oldSenders(db)})`)
   // What came before the chat record is compared with its list of members later.
   db.exec(`INSERT OR IGNORE INTO temp.fresh SELECT id FROM import_unchecked;
     CREATE TEMP TABLE newer AS SELECT f.id, r.chat, 0 changed FROM temp.fresh f CROSS JOIN messages m ON m.id=f.id JOIN routes r ON r.chat=m.chat AND m.time > r.seen
@@ -333,6 +333,7 @@ async function importHistory(db, { since, attachments, changes, account }) {
     if (f.md5) checksum.run(f.record, f.md5)
     else noChecksum.run(f.record)
   })
+  readAhead(db)
   const result = await retryBusy(db, () => transaction(db, () => publish(db, cutoff, account)), { worker: true })
   parentPort.postMessage({ published: result.imported_messages + (result.imported_events ?? 0) })
   return attachments ? { ...result, ...await download(db, attachments) } : result
