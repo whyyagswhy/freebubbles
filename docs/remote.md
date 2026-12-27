@@ -104,7 +104,7 @@ Claude Code on another machine can sign in: run `claude mcp add --transport http
 
 Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size.
 
-To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
+To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. It can also answer a message, or one photo of it, and the card says which. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
 
 - The app must be able to show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and may not be limited to reading. Without cards, a remote app cannot send files.
 - The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity.

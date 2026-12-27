@@ -26,10 +26,14 @@ const log = () => existsSync(process.env.FAKE_REQUESTS) ? readFileSync(process.e
 const pushes = () => log().filter(request => request.method === 'push')
 const uploaded = () => log().filter(request => request.method === 'upload-bytes').map(request => request.sha256)
 
-async function remote(t, { mode = 'live', group } = {}) {
+async function remote(t, { mode = 'live', group, frames } = {}) {
   const home = mode === 'live' ? liveFixture(t) : isolate(t)
   if (mode === 'live') {
     process.env.FAKE_REQUESTS = join(home, 'requests.ndjson')
+    if (frames) {
+      process.env.FAKE_EVENTS = join(home, 'events.json')
+      writeFileSync(process.env.FAKE_EVENTS, JSON.stringify(frames))
+    }
     if (group) {
       process.env.FAKE_EVENTS = join(home, 'events.json')
       writeFileSync(process.env.FAKE_EVENTS, JSON.stringify([{ event: 'message', id: 'hello', service: 'imessage', sender: friend, members: [friend, 'tel:+15550100001'], isGroup: true,
@@ -483,4 +487,22 @@ test('a file from the card shows in the demo chats too', slow, async t => {
   assert.equal((await app.call('attach_file', { to: 'picnic', files: ['/etc/hostname'] })).error.code, 'invalid_input')
   assert.equal((await app.call('attach_file', { to: 'nobody at all' })).error.code, 'not_found')
   assert.equal((await app.call('attach_file', { to: 'picnic', reply_to: randomUUID() })).error.code, 'unknown_message')
+})
+
+test('a file can answer one photo of several, and the card names that photo', slow, async t => {
+  const photo = idx => ({ type: 'attachment', idx, name: `pear-${idx + 1}.png`, mime: 'image/png', uti: 'public.png', size: 1, source: { inline: 'eA==' } })
+  const box = await remote(t, { frames: [{ event: 'message', id: 'album', service: 'imessage', sender: friend, members: [friend], own: 'mailto:me@example.invalid',
+    time: '2026-01-02T00:00:00Z', parts: [photo(0), photo(1), { type: 'text', idx: 2, text: 'Two pears' }] }] })
+  const app = await box.app(await box.key())
+  const unclear = (await app.call('attach_file', { to: 'A Friend', reply_to: 'album' })).error
+  assert.deepEqual([unclear.code, unclear.candidates.map(({ part }) => part)], ['ambiguous', [0, 1, 2]])
+  const caption = await app.open({ reply_to: 'album', reply_part: 2 })
+  assert.equal((await app.call('file_card_status', { draft: caption.draft })).reply_to, 'Two pears')
+  const { draft } = await app.open({ reply_to: 'album', reply_part: 1 })
+  const card = await app.call('file_card_status', { draft })
+  assert.deepEqual([card.reply_to, card.reply_about], [undefined, 'photo 2 of 2 "pear-2.png" from A Friend, sent with "Two pears"'])
+  const bytes = randomBytes(10)
+  await app.upload(draft, bytes)
+  assert.equal((await app.send(draft, bytes)).state, 'sent')
+  assert.deepEqual(pushes().map(({ reply_to, reply_part }) => [reply_to, reply_part]), [['album', '1:1:2']])
 })

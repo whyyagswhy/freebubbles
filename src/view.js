@@ -1,5 +1,6 @@
 import { bare } from './people.js'
 import { isUnplaced } from './unplaced.js'
+import { bubbles, partNumber } from './parts.js'
 
 export const isoSeconds = time => time?.replace(/\.\d+(?=Z|[+-])/, '')
 const compact = fields => Object.fromEntries(Object.entries(fields)
@@ -51,13 +52,31 @@ export function unreadView(row, people) {
   return { ...messageView(row, people, { chat: false }), ...(parent && { quote: { from: parent.from, text: preview(parent) } }) }
 }
 
-export function messageDetail(row, people) {
+// A part is only named if the message has several, or if it is not the first one.
+const partOf = (message, part) => part > 0 || bubbles(message).length > 1 ? part : undefined
+
+// The message that this one is about. Only the ID links them. If a part is known, the text is that of the part.
+function quoteOf({ message, part }, people) {
+  if (!message) return { quote_missing: true }
+  const { text = null, file } = part === undefined ? { text: message.text } : bubbles(message).find(bubble => bubble.part === part) ?? {}
+  const files = part === undefined ? message.files : file ? [file] : []
+  const shown = messageView({ ...message, text, files }, people, { length: 300, chat: false })
+  return { quote: compact({ from: shown.from, time: shown.time, text: clip(preview(shown), 300).text || null, part: partOf(message, part), unsent: shown.unsent }) }
+}
+
+export function replyView(row, message, people) {
+  const { reply_to, ...view } = messageView(row, people, { length: 300, chat: false })
+  return compact({ ...view, to_part: partOf(message, partNumber(row.reply_part)) })
+}
+
+export function messageDetail(row, people, { parent, replies = [], older_replies } = {}) {
   const edits = row.events.filter(event => event.kind === 'edit').map(({ time, data }) =>
     compact({ time: isoSeconds(time), was: data.previous?.map(part => part.text ?? '').join('') || null }))
+  const view = messageView(row, people, { length: Infinity })
   return compact({
-    ...messageView(row, people, { length: Infinity }), effect: row.effect, subject: row.subject,
-    reactions: row.reactions.map(({ sender, reaction }) => ({ from: people.name(sender), reaction })), edits,
-    ...receipts(row)
+    ...view, text_part: view.files && bubbles(row).find(({ text }) => text?.trim())?.part, ...(parent && quoteOf(parent, people)), effect: row.effect, subject: row.subject,
+    reactions: row.reactions.map(({ sender, reaction, part }) => compact({ from: people.name(sender), reaction, part: partOf(row, part) })), edits,
+    replies, older_replies, ...receipts(row)
   })
 }
 

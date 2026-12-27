@@ -112,7 +112,7 @@ test('replies pass reply_to and reply_part to the push and round-trip through ge
   assert.equal(stored(explicit.result.message).reply_part, '0:0:3')
 
   await send('send', { chat: friend, text: 'Nice', reply_to: 'captioned' })
-  assert.equal(pushes().at(-1).reply_part, '1:0:7')
+  assert.equal(pushes().at(-1).reply_part, '1:1:8')
 
   await send('send', { chat: friend, text: 'Plain' })
   assert.equal('reply_to' in pushes().at(-1), false)
@@ -224,9 +224,9 @@ test('new tools queue owner proposals through the CLI, and send --reply-to reach
     ['invalid_input', 'react', 'dinner', '你好'],
     ['invalid_input', 'react', 'dinner', '🍐🍐'],
     ['invalid_input', 'react', 'dinner', '12\uFE0F\u20E3'],
-    ['usage', 'react', 'dinner', 'love', '--part=-1'],
-    ['usage', 'send', friend, 'x', '--reply-part', '0:0:3'],
-    ['usage', 'send', friend, 'x', '--reply-to', 'dinner', '--reply-part', 'one'],
+    ['invalid_input', 'react', 'dinner', 'love', '--part=-1'],
+    ['invalid_input', 'send', friend, 'x', '--reply-part', '0:0:3'],
+    ['invalid_input', 'send', friend, 'x', '--reply-to', 'dinner', '--reply-part', 'one'],
     ['usage', 'typing', friend, '--remove']
   ]) assert.equal(cli(...args).error?.code, code, args.join(' '))
 

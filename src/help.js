@@ -5,10 +5,10 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
   read CHAT [--since 2d | --around ID]   Messages in a chat, or near one message
   search [TEXT] [--has photo|file] [--chat CHAT] [--from WHO] [--since DATE] [--until DATE]
   contacts NAME                      Find a person
-  message ID                         One message in full
+  message ID                         One message in full, with the replies to it
   wait [--chat CHAT] [--after N] [--timeout 30 | --follow]   Wait for new messages
-  send TO TEXT [--reply-to ID] [--file PATH] [--sms]   "Ann, Bo" is a group
-  react ID love|like|dislike|laugh|emphasize|question|EMOJI [--remove]
+  send TO TEXT [--reply-to ID [--reply-part N]] [--file PATH] [--sms]   "Ann, Bo" is a group
+  react ID love|like|dislike|laugh|emphasize|question|EMOJI [--part N] [--remove]
   mark-read CHAT | typing CHAT [--stop]
   download ID [--out PATH]           Save a file from a message, to a file name or folder
   request ID                         Did a send go out, was it delivered or read

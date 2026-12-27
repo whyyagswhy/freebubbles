@@ -11,10 +11,10 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 | `read CHAT` | `read_chat` | Messages in one chat. `--around ID` shows what came before and after one |
 | `search [QUERY]` | `search_messages` | Search in texts and file names. `--has photo` or `--has file` needs no words |
 | `contacts QUERY` | `find_contact` | Phone numbers and emails for a name. Letter case and accents do not matter, as in `send` |
-| `message ID` | `get_message` | One message in full |
+| `message ID` | `get_message` | One message in full, with [the replies to it](#replies-and-reactions) |
 | `wait` | `wait_for_messages` | Returns when a message arrives |
 | `send TO TEXT` | `send_message` | Text, reply, files, SMS or group |
-| `react MESSAGE REACTION` | `react` | Tapback or emoji |
+| `react MESSAGE REACTION` | `react` | Tapback or emoji, also [on one of several photos](#replies-and-reactions) |
 | `mark-read CHAT` | `mark_read` | Marks a chat read. In a one-to-one iMessage chat the other person sees a read receipt |
 | `typing CHAT` | `set_typing` | Typing indicator |
 | `download MESSAGE` | `save_attachment` | Saves a file |
@@ -107,6 +107,28 @@ Apple delivers some messages live once the connection is back. Those are unread 
 - Only names and types are searched, not what is in a file or photo. Nothing is downloaded or marked read.
 - If iCloud has not sent the details of a file yet, it has no name and is in neither. A file that its sender took back is not found.
 - `voice` marks a voice message that arrived live. iCloud does not give this mark to freebubbles, so an old one looks like any audio file. No mark does not mean that it is not a voice message.
+
+## Replies and reactions
+
+A message with several photos, or a photo and text, has parts. In iMessage, a reaction or a reply is about one of them.
+
+- `message ID` shows the `part` of each file, and `text_part` for the text. Pass that number as `react ID love --part 1` or `send TO TEXT --reply-to ID --reply-part 1`.
+- Without a number, a message with several parts sends nothing. The error is `ambiguous`, and `candidates` lists each part with its file name or text, and with `my_reaction` if you already reacted to it. A message with one part needs no number.
+- `freebubbles approve` names the part, such as `photo 2 of 3 "IMG_2.jpeg" from Sam Lee`, also if the message has no words.
+- If the part was taken back in the meantime, nothing is sent: `unknown_part`, or `unsent_message` if nothing is left.
+- iCloud does not say where the text is in an imported message with files on both sides of it. Then the text is not one of the `candidates`. The files are.
+- SMS has no replies and no reactions. A chat can have both services, so the message that you reply to decides.
+
+`message ID` also shows what is linked:
+
+| Field | Meaning |
+| --- | --- |
+| `quote` | The message that this one replies to, with its `part` if it has several |
+| `quote_missing` | It replies to `reply_to`, but that message is not stored here |
+| `replies` | Newest 20 messages that reply to this one, oldest first, with `to_part` if this message has several parts |
+| `older_replies` | There are more: `message ID --before OLDER_REPLIES` |
+
+Only a real reply counts. An answer that somebody just typed below is not in `replies`, so do not conclude that nobody answered.
 
 ## Large results
 

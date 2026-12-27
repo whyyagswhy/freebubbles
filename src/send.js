@@ -50,23 +50,26 @@ function settle({ found, error }) {
 }
 
 const drafts = {
-  async send({ provider, people, loaded }, { to, text, reply_to, sms, title }) {
+  async send({ provider, people, loaded }, { to, text, reply_to, reply_part, sms, title }) {
     check(text || loaded, 'invalid_input', 'Give text, files or both.')
+    check(reply_part === undefined || reply_to, 'invalid_input', 'Use reply_part only with reply_to.')
     const { sms: grouped, named, ...target } = recipient({ provider, people }, to, title, sms)
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
+    sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
+    const range = reply_to && !sms ? provider.replyPart(target.chat, reply_to, provider.choosePart(target.chat, reply_to, reply_part)) : undefined
     const files = loaded?.map(file => {
       const { digest, name } = provider.keep(file)
       return { digest, name }
     })
-    sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
     const sender = sms ? await provider.smsSender?.(target.chat) : undefined
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
-      { ...target, text, files, reply_to, ...(sms && { service: 'sms', sender }) }, named]
+      { ...target, text, files, reply_to, reply_part: range, ...(sms && { service: 'sms', sender }) }, named]
   },
-  react({ provider }, { message, reaction, remove }) {
+  react({ provider }, { message, part, reaction, remove }) {
     const named = /^[a-z]+$/.test(reaction)
-    return ['tapback', { ...provider.locate(message), reaction: named ? reaction : 'emoji',
+    const { chat, target } = provider.locate(message)
+    return ['tapback', { chat, target, part: provider.choosePart(chat, target, part, true), reaction: named ? reaction : 'emoji',
       emoji: named ? undefined : reaction, remove }]
   },
   'mark-read': (context, args) => ['read', oneChat(context, args)],
