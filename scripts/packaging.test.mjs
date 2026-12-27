@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import pkg from '../package.json' with { type: 'json' }
 
@@ -30,6 +30,21 @@ test('the install guide in the release archive points readers to current publish
   assert.match(archiveRow, /\]\(https:\/\/github\.com\/whyyagswhy\/freebubbles\/releases\/latest\)/)
   assert.doesNotMatch(archiveRow, /currently \d|releases\/download\/v/)
   assert.doesNotMatch(guide, /\b[a-f0-9]{64}\b/)
+})
+
+test('links and pictures in the setup docs lead to real files and headings', () => {
+  const slug = heading => heading.toLowerCase().replace(/[^\w\- ]/g, '').replaceAll(' ', '-')
+  for (const page of ['README.md', 'docs/install.md', 'docs/reference.md', 'docs/remote.md']) {
+    const text = readFileSync(page, 'utf8')
+    const targets = [...text.matchAll(/\]\(([^)]+)\)|src(?:set)?="([^"]+)"/g)].map(([, link, src]) => link ?? src)
+    for (const target of targets.filter(t => !/^https?:/.test(t))) {
+      const [path, anchor] = target.split('#')
+      const file = path ? join(dirname(page), path) : page
+      assert.ok(existsSync(file), `${page}: ${target}`)
+      const headings = anchor ? [...readFileSync(file, 'utf8').matchAll(/^#+ (.+)$/gm)].map(([, heading]) => slug(heading)) : []
+      assert.ok(!anchor || headings.includes(anchor), `${page}: ${target}`)
+    }
+  }
 })
 
 test('the npm package ships a shrinkwrap matching the shell installer lockfile', () => {

@@ -1,5 +1,35 @@
 # Reference
 
+## Commands
+
+The shell commands and the MCP tools do the same things. `freebubbles --help` lists every command, and `freebubbles help COMMAND` lists its options.
+
+| Command | MCP tool | What it does |
+| --- | --- | --- |
+| `status` | `get_status` | Connection, history, send access and the next step |
+| `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
+| `read CHAT` | `read_chat` | Messages in one chat |
+| `search QUERY` | `search_messages` | Full-text search |
+| `contacts QUERY` | `find_contact` | Phone numbers and emails for a name |
+| `message ID` | `get_message` | One message in full |
+| `wait` | `wait_for_messages` | Returns when a message arrives |
+| `send TO TEXT` | `send_message` | Text, reply, files, SMS or group |
+| `react MESSAGE REACTION` | `react` | Tapback or emoji |
+| `mark-read CHAT` | `mark_read` | Read receipt |
+| `typing CHAT` | `set_typing` | Typing indicator |
+| `download MESSAGE` | `save_attachment` | Saves a file |
+| `request ID` | `get_request` | State of a send, including an interrupted attempt |
+
+For example:
+
+```sh
+freebubbles chats --unread
+freebubbles read "Sam Lee" --since 2d
+freebubbles search "flight number" --from "Sam Lee"
+freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
+freebubbles wait --timeout 45
+```
+
 ## History
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.

@@ -1,104 +1,67 @@
 # freebubbles
 
-Read and send iMessage with your Linux agent. Use a Mac once for setup. Keep the Linux machine on.
+Give your AI agent iMessage on Linux. It can read your chats, find old messages and send texts for you.
 
-## Start
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
+  <img src="docs/assets/overview-light.png" alt="Your agent runs on a Linux machine that is always on. It reads and sends iMessages from there. A Mac is needed for one setup step." width="640">
+</picture>
 
-Paste this line to your agent on Linux:
+## Set it up
+
+Paste this to your agent. It names this GitHub project:
 
 ```text
-Set up iMessage for yourself: read https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt and follow it.
+Set up whyyagswhy/freebubbles
 ```
 
-**Try it with invented messages.** If freebubbles is installed, run `freebubbles demo` to see the built-in picnic chat. No Mac or Apple account needed.
+Your agent checks which computer it is on and asks for what is missing. Then it installs freebubbles and sends you two steps:
 
-_Illustrated train replay from a separate test with sending enabled. One chat read, one simulated reply._
+1. **On a Mac,** paste a command into Terminal. It copies a code.
+2. **On the Linux machine,** run `freebubbles setup`. Choose what the agent may do, paste the code and sign in with your Apple ID. To open old messages, it may ask for the passcode of your iPhone or another Apple device.
 
-<img src="docs/assets/hero.png" alt="Illustrated Freebubbles replay with invented messages. The agent finds the 8:42 a.m. train and an 8:25 meetup under the station clock, then replies “I’ll bring coffee.” The send is simulated." width="640">
+Keep the code private, and never put it or your password in a chat. If someone uses the code for spam, Apple can block that Mac.
 
-### Finish setup
+Agents: follow [`llms.txt`](https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt) in this repository. No agent? [Install it by hand](docs/install.md).
 
-Have your Apple ID and a trusted Apple device nearby for the sign-in code. A borrowed Mac is fine if its owner agrees, because Apple will see your Linux machine as that Mac.
+## What you need
 
-1. The agent installs freebubbles and sends you the next two steps.
-2. On the Mac, run this in Terminal. It copies an activation code. The code is private, so keep it out of chat.
+- **A Linux machine that stays on.** Ubuntu, Debian or Arch, on x64 or ARM64. [What about Windows?](docs/install.md#windows)
+- **A Mac for one step.** A real Mac, not a virtual machine. You can borrow one with permission. Your friend keeps using iMessage, and you sign in on Linux, not on their Mac. OpenBubbles, which makes the messaging engine, says [up to 20 people can share one Mac](https://openbubbles.app/docs/faq.html#what-if-i-do-not-have-access-to-a-mac).
+- **Your Apple ID,** and an iPhone or another Apple device that shows the sign-in code.
 
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
-   ```
+## What your agent can do
 
-3. On the Linux machine, run `freebubbles setup` in your own terminal. Choose **Read and send without asking** (`send`) once to let your agent send on its own. With `ask` (Enter), you approve each write in your terminal. Choose `read` for read-only access. Then enter the activation code and sign in to Apple. Setup may ask for a device passcode to open old messages.
-4. Tell the agent that setup is done. It checks the connection. Old messages arrive in the background.
+Ask it things like these:
 
-For an agent on the same machine, the local MCP command is `freebubbles mcp`, with no extra flags. You don't need `freebubbles serve`.
+- "What did I miss?"
+- "Find the address Sam sent me."
+- "Tell Jo I'm ten minutes late."
+- "Tell me when Sam answers."
 
-No agent yet? [Install it by hand](docs/install.md).
+It works with groups, photos, files and reactions, and with SMS through your iPhone. It can also [start when a text arrives](docs/reference.md#wake-a-command-on-new-messages).
 
-## What the agent can do
+## You decide what it may send
 
-```sh
-freebubbles chats --unread
-freebubbles read "Sam Lee" --since 2d
-freebubbles search "flight number" --from "Sam Lee"
-freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
-freebubbles wait --timeout 45
-```
+Setup asks you to pick one:
 
-## Commands
-
-The CLI and the MCP server use the same words.
-
-| Command | MCP tool | What it does |
-| --- | --- | --- |
-| `status` | `get_status` | Connection, history, send access and the next step |
-| `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
-| `read CHAT` | `read_chat` | Messages in one chat |
-| `search QUERY` | `search_messages` | Full-text search |
-| `contacts QUERY` | `find_contact` | Phone numbers and emails for a name |
-| `message ID` | `get_message` | One message in full |
-| `wait` | `wait_for_messages` | Returns when a message arrives |
-| `send TO TEXT` | `send_message` | Text, reply, files, SMS or group |
-| `react MESSAGE REACTION` | `react` | Tapback or emoji |
-| `mark-read CHAT` | `mark_read` | Read receipt |
-| `typing CHAT` | `set_typing` | Typing indicator |
-| `download MESSAGE` | `save_attachment` | Saves a file |
-| `request ID` | `get_request` | State of a send, including an interrupted attempt |
-
-`freebubbles --help` lists every option.
-
-## Always on
-
-- Setup starts a background service that keeps receiving. It reconnects by itself after a crash or an outage, and `freebubbles status` says what is wrong.
-- `freebubbles on-message -- COMMAND` runs your agent when messages arrive.
-- If an automatic send stops before it reaches the engine, it does not wait for approval. Check `freebubbles request ID` before you retry.
-
-## Use it from Claude or ChatGPT
-
-```sh
-freebubbles remote on
-```
-
-This gives your machine a free HTTPS address through Tailscale Funnel. Add it as a connector in Claude or ChatGPT, then sign in with OAuth. Other clients can use an API key. See [Remote access](docs/remote.md).
-
-## Troubleshooting
-
-Run `freebubbles status` first. It names the next step.
-
-| Problem | Fix |
+| Choice | What the agent may do |
 | --- | --- |
-| `freebubbles: command not found` | Open a new terminal. |
-| The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
-| Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
-| Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
+| `send` | Read and send without asking you |
+| `ask` | Read, and send after you approve each text in a terminal |
+| `read` | Only read |
+
+With each choice, the agent can read all your iMessage chats, and what it reads goes to the AI model it uses. Your messages stay on the Linux machine in plain text, next to the Apple sign-in. Anyone who copies those files can read your messages and send as you. Setup also joins iCloud Keychain, which holds the key to old messages. freebubbles does not read your saved passwords. [More about your data](docs/reference.md#where-data-lives)
 
 ## More
 
-- [Install by hand](docs/install.md), with npm and Homebrew
-- [Reference](docs/reference.md): history, files, archives and removal
-- [Contributing](CONTRIBUTING.md) and [security reports](SECURITY.md)
+- [Commands, history, SMS and files](docs/reference.md)
+- [Connect the Claude or ChatGPT app](docs/remote.md)
+- [Fix a problem](docs/install.md#fix-a-problem), [update](docs/install.md#other-install-methods) or [remove everything](docs/reference.md#sign-out-and-remove-everything)
+- [Contribute](CONTRIBUTING.md) or [report a security problem](SECURITY.md)
 
 ## Credits and license
 
 The messaging engine comes from [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app) (Apache-2.0) and its iMessage library, [rustpush](https://github.com/OpenBubbles/rustpush) (SSPL v1). Setup downloads it separately. The code in this repository is [MIT](LICENSE).
 
-freebubbles is not affiliated with or endorsed by OpenBubbles or Apple. iMessage is a trademark of Apple Inc.
+freebubbles is unofficial. Apple does not support it. OpenBubbles says that, in extremely rare cases, [an account may be blocked](https://openbubbles.app/docs/faq.html#is-openbubbles-safe-to-use-x20). freebubbles is not affiliated with or endorsed by Apple or OpenBubbles. iMessage is a trademark of Apple Inc.

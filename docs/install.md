@@ -1,22 +1,24 @@
 # Install by hand
 
-An agent can do this for you. See [Start](../README.md#start).
+An agent can do this for you. See [Set it up](../README.md#set-it-up).
 
 ## What you need
 
-- **A Mac, for one step.** A borrowed Mac is fine if its owner agrees. It must be a real Mac, not a virtual machine. It can stay off afterwards.
-- **The Linux machine that will run it.** It stays on. It needs Ubuntu, Debian or Arch, on x64 or ARM64.
-- **Your Apple ID,** with a trusted Apple device nearby for the sign-in code.
+- **A Mac for one step.** It must be a real Mac, not a virtual machine. You can borrow one with permission. Your friend keeps using iMessage, and you sign in on Linux, not on their Mac. OpenBubbles, which makes the messaging engine, says [up to 20 people can share one Mac](https://openbubbles.app/docs/faq.html#what-if-i-do-not-have-access-to-a-mac). Apple will see your Linux machine as that Mac. You do not need the Mac again after setup.
+- **A Linux machine that stays on.** Ubuntu, Debian or Arch, on x64 or ARM64.
+- **Your Apple ID,** and an iPhone or another Apple device that shows the sign-in code.
 
 ## Install
 
-1. On the Linux machine, install freebubbles. The script adds its own Node.js if yours is missing or too old. Then open a new terminal:
+1. On the Linux machine, install freebubbles. The script adds its own Node.js if yours is missing or too old.
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
    ```
 
-2. On the Mac, get the activation code. The command also copies it. Move it to the Linux machine privately, for example with a password manager:
+   At the end, it prints a message for the owner. That is you, and steps 2 and 3 cover it.
+
+2. On the Mac, open Terminal and get the code. The command prints the code and copies it.
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash -s -- mac-code
@@ -24,7 +26,9 @@ An agent can do this for you. See [Start](../README.md#start).
 
    If a window offers Command Line Tools, choose **Install**, wait, and run the same command again.
 
-3. On the Linux machine, run setup:
+   Keep the code private. If someone uses it for spam, Apple can block that Mac. If you use `ssh` from the Mac to the Linux machine, you can paste it there in step 3. Otherwise, move it with a password manager.
+
+3. On the Linux machine, open a new terminal and run setup:
 
    ```sh
    freebubbles setup
@@ -32,20 +36,34 @@ An agent can do this for you. See [Start](../README.md#start).
 
    It asks for these, in order:
 
-   - Access for your agent on this machine. Choose **Read and send without asking** (`send`) once for autonomous sending. Press Enter for `ask`, which requires you to approve each write with `freebubbles approve` in your terminal. Choose `read` for read-only access. The same choice covers reactions, typing, and marking chats as read.
+   - What your agent may do. Type `send` to let it read and send without asking you. Press Enter for `ask`, and it waits until you approve each text with `freebubbles approve`. Type `read` for reading only. The choice also covers reactions, typing and marking chats as read.
    - The code from the Mac.
-   - Your Apple ID, password and the six-digit code.
+   - Your Apple ID, your password and the six-digit code from your Apple device.
    - The passcode that unlocks one of your Apple devices, for old messages. Press Enter to go without them.
 
-   Setup then starts the background service, imports your contacts and adds freebubbles to your agent. If it stops, run it again. It continues from there.
+   Setup then starts the background service, imports your contacts and adds freebubbles to your agent.
 
-4. Restart your agent and check the connection. `next` names the next step, if there is one:
+4. Restart your agent and check the connection. `next` names the next step, if there is one.
 
    ```sh
    freebubbles status
    ```
 
-For another MCP client on the same machine, register `freebubbles mcp` with no extra flags. You don't need `freebubbles serve`.
+Old messages arrive in the background.
+
+For another MCP client on the same machine, register the command `freebubbles mcp`.
+
+## Fix a problem
+
+Run `freebubbles status` first. It names the next step.
+
+| Problem | Fix |
+| --- | --- |
+| `freebubbles: command not found` | Open a new terminal. |
+| The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
+| Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
+| Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
+| A send stopped before it went out | Run `freebubbles request ID` before you send it again. |
 
 ## Other install methods
 
@@ -62,4 +80,6 @@ Check the archive's SHA-256 against the entry for its version in [Published rele
 
 npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
 
-Windows works through Ubuntu on WSL2. It is experimental, and messages stop when WSL shuts down.
+## Windows
+
+freebubbles does not run on Windows itself. It can run in Ubuntu on WSL2, but that is experimental, and messages stop when WSL shuts down. Use a Linux machine that stays on if you can. In WSL2, follow the steps above inside Ubuntu, with systemd turned on. You still need a Mac for one step.
