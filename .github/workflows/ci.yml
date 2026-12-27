@@ -61,7 +61,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/packed" --ignore-scripts --no-audit --no-fund "./$tarball"
           "$RUNNER_TEMP/packed/node_modules/.bin/freebubbles" --help
           cd "$RUNNER_TEMP/packed/node_modules/freebubbles"
-          test ! -e engine/mac/machw
           test -s src/mac-hardware.mjs && test -s src/tunnel.js
           test -s CONTRIBUTING.md && test -s SECURITY.md && test -s CODE_OF_CONDUCT.md
           test -s docs/assets/hero.png

@@ -73,8 +73,10 @@ freebubbles --mode offline search "map"
 
 ## Where data lives
 
-- `~/.freebubbles/state` holds the Apple session. Anyone who copies it can send as you.
+- `~/.freebubbles/state` holds the Apple session and the activation code from your Mac. Anyone who copies it can send as you. If this machine joined iCloud Keychain, it also holds a passcode that freebubbles generated for this machine. That is not the passcode of your iPhone, iPad or Mac.
 - `~/.local/share/freebubbles` holds the messages in plain text. `FREEBUBBLES_HOME` changes the location.
+
+`ask` holds each send until someone approves it in an interactive terminal. It does not isolate an agent that runs as the same Linux user: such an agent can open a terminal and read these files.
 
 For a second Apple account, use a separate `FREEBUBBLES_HOME` and a separate `freebubbles setup --state PATH`.
 
