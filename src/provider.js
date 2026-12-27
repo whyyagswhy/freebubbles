@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
+import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
@@ -1543,23 +1543,31 @@ export class OpenBubbles extends Reviewed {
   }
 
   async downloadTo({ out, ...ref }, placed) {
-    const chosen = out && destination(out)
+    const row = this.attachment(ref, { size: saveLimit })
+    const chosen = out && destination(out, undefined, path => lacksJpeg(row, path))
     return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
-      const path = chosen ?? destination(out ?? freeName(file.name), file.name)
-      place(temp, path)
+      // Made first, so that the photo and its JPEG get their names right after each other.
+      const made = await makeJpeg(file, temp, `${temp}.jpg`)
+      const target = chosen ?? destination(out ?? freeName(file.name), file.name)
+      const resumed = unfinishedPhoto(file, temp, target, chosen ? undefined : file.name)
+      check(resumed || !lstatSync(target, { throwIfNoEntry: false }), 'file_exists',
+        'That file already exists and could not be matched to this photo. It was not changed. Choose a new name.')
+      const path = resumed ?? target
+      if (!resumed) place(temp, path)
       placed(path)
-      const jpeg = await jpegBeside(file, path, `${temp}.jpg`)
+      const jpeg = made ? placeBeside(`${temp}.jpg`, path, '.jpg') : undefined
       if (jpeg) placed(jpeg)
-      const extra = video && await this.saveVideo(video, path, `${temp}.mov`)
+      const extra = video && await this.saveVideo(video, path, `${temp}.mov`, resumed)
       if (extra?.video) placed(extra.video)
-      return { ...file, path, jpeg, ...extra }
+      const problem = [resumed && !jpeg && 'The photo was already saved, but its JPEG could not be made.', extra?.problem].filter(Boolean).join(' ')
+      return { ...file, path, jpeg, ...extra, ...(problem && { problem }) }
     })
   }
 
-  async saveVideo({ name, source }, path, temp) {
+  async saveVideo({ name, source }, path, temp, resumed) {
     try {
       await this.engine.call('download', { source, path: temp, limit: saveLimit })
-      return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov') }
+      return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov', resumed) }
     } catch (error) {
       if (this.engine.failure || !(error instanceof Problem) || error.code === 'save_incomplete') throw error
       return { problem: 'The photo is saved, but its video could not be downloaded.' }
