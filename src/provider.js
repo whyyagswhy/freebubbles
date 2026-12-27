@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, endsUnread, failedSms, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -16,7 +16,7 @@ function decode(row) {
 }
 
 const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
-  m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read`
+  m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read, ${failedSms} failed`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 // The echo of a send has the message ID that its request stored before it went out. The same words count only in the chat of the request,
 // and only if it has no ID, as before 0.6.0, or is an SMS: nobody has seen which ID the iPhone gives one that it reports back.
@@ -136,8 +136,13 @@ export class Archive {
       .slice(offset, offset + limit)
     const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return { chats: page.map(({ id, seq }) => ({
-      ...this.chat(id), last: seq === null ? null : this.decode(message.get(seq)), unread: countUnread(id)
+      ...this.chat(id), last: seq === null ? null : this.acknowledged(this.decode(message.get(seq))), unread: countUnread(id)
     })) }
+  }
+
+  // Adds the active reaction of the owner to a message from someone else. If there is one on several parts, the newest.
+  acknowledged(row) {
+    return row.sender === 'me' ? row : { ...row, my_reaction: this.activeReactions(row.chat, row.id).findLast(({ sender }) => sender === 'me')?.reaction }
   }
 
   matchingChats(query, countUnread) {
@@ -192,9 +197,14 @@ export class Archive {
     }
   }
 
+  // A message that answers another one comes with that one as `parent`, if it is in the same chat.
   unreadMessages({ id, unread }) {
+    this.answered ??= this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND m.id=? AND m.reaction IS NULL`)
     return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadLive} ${newestFirst} LIMIT ?`)
-      .iterate(id, unread).map(decode)
+      .iterate(id, unread).map(row => {
+        const parent = row.reply_to && this.answered.get(id, row.reply_to)
+        return { ...decode(row), parent: parent && decode(parent) }
+      })
   }
 
   listContacts({ query, limit, offset }) {
@@ -300,19 +310,25 @@ export class Archive {
       .get(chat, target)
     check(row, 'unknown_message', 'Use a message ID from this chat.')
     const { content, ...fields } = row
-    const active = new Map()
-    for (const reaction of this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
+    const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
+      .all(target).map(decodeEvent)
+    const { imported, from_import, ...details } = JSON.parse(content) ?? {}
+    return { ...this.decode(fields), ...details, reactions: this.activeReactions(chat, target), events }
+  }
+
+  // Oldest first. Each person has at most one on each part of a message.
+  activeReactions(chat, target) {
+    this.reactionsTo ??= this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
       FROM messages WHERE chat=? AND reply_to=? AND reaction IS NOT NULL
-      ORDER BY unixepoch(time,'subsec'), ${reactionSequence}, seq`).iterate(chat, target)) {
+      ORDER BY unixepoch(time,'subsec'), ${reactionSequence}, seq`)
+    const active = new Map()
+    for (const reaction of this.reactionsTo.all(chat, target)) {
       const part = reaction.part ?? 0
       const key = JSON.stringify([reaction.sender, part])
       active.delete(key)
       if (!reaction.reaction.startsWith('-')) active.set(key, { ...reaction, part })
     }
-    const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
-      .all(target).map(decodeEvent)
-    const { imported, from_import, ...details } = JSON.parse(content) ?? {}
-    return { ...this.decode(fields), ...details, reactions: [...active.values()], events }
+    return [...active.values()]
   }
 
   get arrived() { return 'TRUE' }
@@ -399,6 +415,13 @@ class Reviewed extends Archive {
   serviceOf(chat, target) {
     return this.db.prepare(`SELECT service FROM messages WHERE chat=? AND reaction IS NULL ${target ? 'AND id=?' : ''}
       ${newestFirst} LIMIT 1`).get(...[chat, target].filter(Boolean))?.service
+  }
+
+  // Whether marking this chat read tells only the owner's devices. Otherwise the other person gets a read receipt.
+  // It is settled when the request is made, so that a message that arrives later does not change what the owner approves.
+  readsPrivately({ kind, chat, destination, target, own_devices }) {
+    return own_devices ?? (isGroup(kind, destination) || destination.members.length !== 1 || Boolean(this.handles?.includes(destination.members[0])) ||
+      [undefined, target].some(message => this.serviceOf(chat, message) === 'sms'))
   }
 
   proposal(id) {
@@ -1431,8 +1454,9 @@ export class OpenBubbles extends Reviewed {
       if (message) this.requireMessage(chat, message)
     }
     const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.ownAddress(chatOf(kind, destination))
-    const resolved = kind === 'read' ? { target: target ?? this.latestReceived(chat) } : {}
-    return { account: this.account, sender, destination, ...resolved }
+    if (kind !== 'read') return { account: this.account, sender, destination }
+    const latest = target ?? this.latestReceived(chat)
+    return { account: this.account, sender, destination, target: latest, own_devices: this.readsPrivately({ ...rest, kind, chat, destination, target: latest }) }
   }
 
   route(chat) {
@@ -1651,9 +1675,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async markRead(action) {
-    const ownDevicesOnly = isGroup(action.kind, action.destination) ||
-      [undefined, action.target].some(message => this.serviceOf(action.chat, message) === 'sms')
-    const result = await this.push(action, { kind: 'read', target: action.target, ...(ownDevicesOnly && { participants: [action.sender] }) })
+    const result = await this.push(action, { kind: 'read', target: action.target, ...(this.readsPrivately(action) && { participants: [action.sender] }) })
     check(result.sent === true, 'unconfirmed', 'The read receipt was not confirmed.')
     const marked = await this.write(() => this.db.prepare(`UPDATE messages SET read=? WHERE chat=? AND sender<>'me' AND reaction IS NULL
       AND read IS NULL AND (${messageTime},seq) <= (SELECT ${messageTime},seq FROM messages WHERE chat=? AND id=?)`)

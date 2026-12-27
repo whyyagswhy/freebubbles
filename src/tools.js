@@ -6,12 +6,12 @@ import { People } from './people.js'
 import { countMissed } from './on-message.js'
 import { nextStep } from './setup.js'
 import { shrink } from './photo.js'
-import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView } from './view.js'
+import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView, unreadView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
 const chat = id.describe('Name, phone, email or chat ID')
-const message = id.describe('Message ID from read_chat, search_messages or wait_for_messages')
+const message = id.describe('The id of a message in any result')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
 const before = cursor.optional().describe('The older value from the last result, to get the page before it')
@@ -40,11 +40,14 @@ const setupFirst = 'iMessage is not connected here. The owner runs freebubbles s
 const pageSize = 44000
 const size = value => JSON.stringify(value).length + 1
 const references = ['id', 'chat', 'to', 'reply_to']
+const longestReference = 512
 
 // A name or a file name can have any length. What would fill half a page alone is shortened, and says so.
+// A part of an ID would be a wrong ID, so one that is longer than any tool takes is left out.
 export function bounded(view) {
   if (size(view) <= pageSize / 2) return view
-  return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' && !references.includes(key) ? value.slice(0, 100)
+  const shorten = (key, value) => !references.includes(key) ? value.slice(0, 100) : value.length <= longestReference ? value : undefined
+  return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' ? shorten(key, value)
     : Array.isArray(value) ? value.slice(0, 5) : value)), truncated: true }
 }
 
@@ -63,8 +66,8 @@ export function fill(rows, view, { room = pageSize, limit } = {}) {
 }
 
 function brief(row, people) {
-  const { from, time, text = '', reply_to, service, ...details } = bounded(messageView(row, people, { chat: false }))
-  return [time, from, text, ...(Object.keys(details).length > 1 ? [details] : [])]
+  const { from, time, text = '', ...details } = bounded(unreadView(row, people))
+  return [time, from, text, details]
 }
 
 // Each chat shows its newest message. The other messages of small chats come first, and the largest chats share the rest.
@@ -111,17 +114,18 @@ export const tools = [
   {
     command: 'chats', args: ['query'], name: 'list_chats', upfront: true,
     title: 'List chats',
-    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Pass the first page's cursor as after to wait_for_messages for new arrivals.`,
+    description: `List chats, newest first, with members, last message and unread count. With unread, catch up on unread messages. Its first cursor is the after value for wait_for_messages. To see whom the owner has not answered, leave unread out: last has from and my_reaction.`,
     schema: { query: id.optional().describe('Chat name, or the name, phone or email of someone in it'),
-      unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
+      unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text, details]. quote in details is what it replies to. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
-      offset: cursor.default(0).describe('The next_offset value from the last result, to get more') },
+      offset: cursor.default(0).describe('next_offset from the last result. With unread, use before') },
     call({ provider, people }, { unread, ...input }) {
       if (unread) return provider.snapshot(() => unreadPage(provider, people, input))
       const { limit = 20, offset } = input
       const { chats } = provider.listChats({ ...input, limit })
-      return { chats: chats.map(row => chatView(row, people)),
-        ...(chats.length === limit && { next_offset: offset + limit }) }
+      const { found } = fill(chats, row => bounded(chatView(row, people)))
+      return { chats: found.map(item => item.view),
+        ...((found.length < chats.length || chats.length === limit) && { next_offset: offset + found.length }) }
     }
   },
   {
@@ -215,7 +219,7 @@ export const tools = [
     command: 'mark-read', args: ['chat'], name: 'mark_read', write: true, engine: true,
     title: 'Mark a chat read',
     hints: { destructiveHint: true, idempotentHint: true },
-    description: `Mark a chat read on all devices of the owner. In a one-to-one iMessage chat it also sends a read receipt, which the other person can see and you cannot take back. Groups and SMS have no read receipts. To just read messages, use read_chat.`,
+    description: `Mark a chat read. In a one-to-one iMessage chat this sends a read receipt, which the other person can see and you cannot take back. In a group or SMS chat only the devices of the owner see it. To just read messages, use read_chat.`,
     schema: { chat },
     call: (context, input) => act(context, 'mark-read', input)
   },

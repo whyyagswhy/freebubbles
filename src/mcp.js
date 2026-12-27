@@ -15,7 +15,8 @@ export const writeScope = 'messages:write'
 
 const instructions = local => `Read and send the owner's iMessages.
 The fields chat and to take a chat ID, phone, email or name. An ambiguous name returns candidates: ask which one, never guess.
-To catch up: list_chats with unread, one call for the unread messages of all chats.
+To catch up: list_chats with unread, one call for the unread messages of all chats. To react or reply to one, use its id.
+For whom the owner left hanging: list_chats without unread, because opened chats are not unread. In last, from me is always the owner, my_reaction is the owner's reaction, read on a message from someone else is when the owner opened it, and failed is an SMS that did not go out. Do not claim that a message from me answered a question, or that nobody replied in a group.
 When the recipient and text are clear, call send_message directly.
 For a reply to a specific message, pass that message's ID in the same chat as reply_to. Read the chat only if you need the ID or context. If the target is still unclear, ask; never guess or send without reply_to.
 For new messages: wait_for_messages, passing each cursor back as after.${local ? ' To be started by new messages instead of waiting in a loop, see freebubbles help on-message.' : ''}

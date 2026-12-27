@@ -89,7 +89,7 @@ If `keychain` is `needs_unlock`, old messages are locked, even when `next` says 
 
 ## What the owner missed
 
-`freebubbles chats --unread --json` returns the unread messages of all chats in one call and marks nothing read. `left_out` and `older` say if there is more.
+`freebubbles chats --unread --json` returns the unread messages of all chats in one call and marks nothing read. `left_out` and `older` say if there is more. `freebubbles chats --json` also shows chats that the owner opened and did not answer: `last` is from someone else and has no `my_reaction`.
 
 ## Wake up on new messages
 
