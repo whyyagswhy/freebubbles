@@ -32,7 +32,7 @@
 
 A message that got three tries without success is skipped, so that later ones can go on. It is then on the list of missed messages, together with messages that were still waiting when the command was changed or removed. `missed` in `freebubbles status`, in `freebubbles on-message` and in the input of the next run counts them. freebubbles never runs a command for them again, because a command that failed may have answered already.
 
-1. `freebubbles on-message --missed` returns up to 20 of them, oldest first, with `tries` and `error`. `unfinished` means that the service stopped during the run. `not_started` means that no command got the message.
+1. `freebubbles on-message --missed` returns up to 20 of them, oldest first, with `tries` and `error`. `left` counts the ones that did not fit, and `cursor` never goes past the last one shown. `unfinished` means that the service stopped during the run. `not_started` means that no command got the message.
 2. Read each chat to see what was done, and do the rest.
 3. `freebubbles on-message --done CURSOR` takes them off the list. A later success does not.
 

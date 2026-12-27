@@ -42,14 +42,14 @@ const size = value => JSON.stringify(value).length + 1
 const references = ['id', 'chat', 'to', 'reply_to']
 
 // A name or a file name can have any length. What would fill half a page alone is shortened, and says so.
-function bounded(view) {
+export function bounded(view) {
   if (size(view) <= pageSize / 2) return view
   return { ...JSON.parse(JSON.stringify(view, (key, value) => typeof value === 'string' && !references.includes(key) ? value.slice(0, 100)
     : Array.isArray(value) ? value.slice(0, 5) : value)), truncated: true }
 }
 
 // Takes rows, newest first, until the page is full. The first one is always taken.
-function fill(rows, view, { room = pageSize, limit } = {}) {
+export function fill(rows, view, { room = pageSize, limit } = {}) {
   const found = []
   let used = 0
   for (const row of rows) {

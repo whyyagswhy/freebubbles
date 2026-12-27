@@ -172,6 +172,24 @@ test('every message gets three tries, and a missed one stays listed until the ag
   assert.deepEqual(showMissed(reader, rows => rows).messages, [])
 })
 
+test('a page of long missed messages stays short, and its cursor clears only what it showed', { timeout: 30000 }, async t => {
+  const { owner, reader, receive } = await pair(t)
+  setOnMessage(reader.db, ['sh', '-c', 'exit 1'])
+  runOnMessage(owner, { retryDelay: 10 }).catch(() => {})
+  const sent = Array.from({ length: 12 }, (_, i) => `long-${i}`)
+  for (const id of sent) receive(id, { parts: [{ type: 'text', idx: 0, text: '"'.repeat(3000) }] })
+  await until(() => showOnMessage(reader.db).missed === sent.length)
+  const seen = []
+  for (let left = sent.length; left;) {
+    const page = showMissed(reader, rows => rows)
+    assert.ok(JSON.stringify(page).length < 30000)
+    seen.push(...ids(page))
+    left = forgetMissed(reader.db, page.cursor).missed ?? 0
+    assert.equal(left, page.left ?? 0)
+  }
+  assert.deepEqual(seen, sent)
+})
+
 test('changing or removing the command keeps what it left undone, and only that', { timeout: 30000 }, async t => {
   const { home, owner, reader, receive } = await pair(t)
   const log = join(home, 'log')

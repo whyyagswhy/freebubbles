@@ -7,10 +7,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { check, retryBusy, transaction } from './data.js'
 import { changeOrTimeout } from './provider.js'
 import { self } from './setup.js'
+import { bounded, fill } from './tools.js'
 
 const attempts = 3
 const runLimit = 60 * 60 * 1000
 const missedPage = 20
+const missedSize = 24000 // Shells cut the middle out of longer output, and --done would clear messages that nobody saw.
 // A message has a row here from the start of its first run until a run succeeds. Once the cursor has passed it, no run will come.
 const missed = 'FROM on_message_tries JOIN messages USING (seq) WHERE seq<=coalesce((SELECT cursor FROM on_message),seq)'
 const giveUp = `UPDATE on_message SET cursor=max(cursor, coalesce((SELECT max(seq) FROM on_message_tries WHERE tries>=${attempts}),0))`
@@ -45,10 +47,13 @@ export function showOnMessage(db) {
 export function showMissed(provider, view) {
   const rows = provider.db.prepare(`SELECT seq, tries, error ${missed} ORDER BY seq LIMIT ${missedPage}`).all()
   if (!rows.length) return { messages: [], next: 'No message was missed.' }
-  const messages = view(provider.numbered(rows.map(row => row.seq))).map((message, i) => ({ ...message, tries: rows[i].tries, error: rows[i].error }))
-  const cursor = rows.at(-1).seq
-  const left = countMissed(provider.db).missed - rows.length
-  return { messages, cursor, ...(left && { left }),
+  const { found } = fill(provider.numbered(rows.map(row => row.seq)), message => {
+    const { tries, error } = rows.find(row => row.seq === message.seq)
+    return bounded({ ...view([message])[0], tries, error })
+  }, { room: missedSize })
+  const cursor = found.at(-1).seq
+  const left = countMissed(provider.db).missed - found.length
+  return { messages: found.map(item => item.view), cursor, ...(left && { left }),
     next: `A command that failed may have answered already, so read each chat before you act. Then run ${self()} on-message --done ${cursor}${left ? ` and ${self()} on-message --missed for the rest` : ''}.` }
 }
 
