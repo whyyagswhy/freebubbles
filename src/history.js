@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, lstatSync, rmSync } from 'node:fs'
+import { chmodSync, lstatSync, renameSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
@@ -102,18 +103,24 @@ async function stage(db, method, schema, save, phase = method) {
 
 async function fetchFile(db, record, path) {
   const result = await request('history-download', { files: { [record]: path } })
-  if (result?.error) return { retry: recordFailed(result.error) }
   try {
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return { retry: true }
-    if (!await intact(db, record, path)) {
-      rmSync(path)
-      return { retry: true }
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    const retry = !result?.error || recordFailed(result.error)
+    if (!entry?.isFile() || entry.nlink !== 1) return { retry }
+    if (result?.error || !await intact(db, record, path)) {
+      discardTransfer(path, entry)
+      return { retry }
     }
     chmodSync(path, 0o600)
-    return { digest: await savedDigest(path) }
+    return { digest: await savedDigest(path), entry }
   } catch {
     return {}
   }
+}
+
+function discardTransfer(path, entry) {
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current?.nlink === 1 && current.dev === entry.dev && current.ino === entry.ino) rmSync(path)
 }
 
 async function leftFile(db, listed, path) {
@@ -125,16 +132,23 @@ async function leftFile(db, listed, path) {
   } catch {}
 }
 
-async function fetchAny(db, directory, row) {
+async function fetchAny(db, directory, row, publish) {
   const records = cloudRecords(db, JSON.parse(row.source)).map(listed => ({ ...listed, path: savedFile(directory, listed.record) }))
   for (const { path, source, size, ...listed } of records) {
     const digest = await leftFile(db, listed, path)
-    if (digest) return { state: 'downloaded', path, digest, source, size }
+    if (digest) return publish({ state: 'downloaded', path, digest, source, size })
   }
   for (const { record, path, source, size } of records) {
-    const { digest, retry } = await fetchFile(db, record, path)
-    if (digest) return { state: 'downloaded', path, digest, source, size }
-    if (!retry) return
+    const existing = lstatSync(path, { throwIfNoEntry: false })
+    if (existing && (!existing.isFile() || existing.nlink !== 1)) continue
+    const target = existing ? `${path}.${randomUUID()}.part` : path
+    try {
+      const { digest, retry, entry } = await fetchFile(db, record, target)
+      if (digest) return await publish({ state: 'downloaded', path, digest, source, size }, { target, record, entry })
+      if (!retry) return
+    } finally {
+      if (existing) rmSync(target, { force: true })
+    }
   }
 }
 
@@ -144,16 +158,26 @@ async function download(db, directory) {
   // Meanwhile a part can be unsent or replaced by its live copy. Then this file is no longer the one that the part has.
   const mark = db.prepare(`UPDATE attachments SET state=?, path=?, digest=?, source=coalesce(?, source), size=coalesce(?, size)
     WHERE message=? AND part=? AND source=?`)
-  const markAll = (rows, { state, path = null, digest = null, source = null, size = null }) => rows.length && retryBusy(db, () => transaction(db, () =>
-    rows.reduce((marked, row) => marked + mark.run(state, path, digest, source, size, row.message, row.part, row.source).changes, 0)), { worker: true })
+  const referenced = db.prepare(`SELECT 1 FROM attachments WHERE path=? OR json_extract(source,'$.cloud')=?
+    OR json_extract(source,'$.imported.cloud')=? OR coalesce(json_extract(source,'$.guid'),json_extract(source,'$.imported.guid'))
+      =(SELECT guid FROM import_records WHERE record=?) LIMIT 1`)
+  const markAll = (rows, { state, path = null, digest = null, source = null, size = null }, transfer) => rows.length && retryBusy(db, () => transaction(db, () => {
+    const count = rows.reduce((marked, row) => marked + mark.run(state, path, digest, source, size, row.message, row.part, row.source).changes, 0)
+    if (transfer) {
+      const { target, record, entry } = transfer
+      if (target !== path && count) renameSync(target, path)
+      if (target === path && !count && !referenced.get(path, record, record, record)) discardTransfer(path, entry)
+    }
+    return count
+  }), { worker: true })
   let downloaded = 0
   let failed = 0
   for (const rows of Map.groupBy(pending, row => row.source).values()) {
     // Before the attempt, so that a file that ends the import comes last in the next one.
     await markAll(rows.filter(({ state }) => state !== 'failed'), { state: 'failed' })
-    const file = await fetchAny(db, directory, rows[0])
-    if (file) downloaded += await markAll(rows, file)
-    else failed += rows.length
+    const count = await fetchAny(db, directory, rows[0], (file, transfer) => markAll(rows, file, transfer))
+    if (count !== undefined) downloaded += count
+    else failed += await markAll(rows, { state: 'failed' })
   }
   return { downloaded_attachments: downloaded, failed_attachments: failed }
 }
