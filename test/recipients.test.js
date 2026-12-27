@@ -233,3 +233,61 @@ for (const [what, older, newer] of [['same second', second(''), second('.250')],
     assert.deepEqual([pushes().length, pushes()[1].service, pushes()[1].participants], [2, 'sms', [ann, bo]])
   })
 }
+
+const people = 'Ann Lee, Bo Park'
+const renamed = title => inGroup(trip, [ann, bo], { event: 'rename_message', parts: undefined, title, name: title })
+for (const [what, title, events, to, now] of [
+  ['its people change', undefined, [change(trip, [ann, bo], [ann, cy])], people, 'Ann Lee, Cy Moss'],
+  ['it gets a name', undefined, [renamed('Lake trip')], people, 'Lake trip'],
+  ['its name changes', 'Lake trip', [renamed('Sea trip')], 'Lake trip', 'Sea trip'],
+  ['it loses its name and a person', 'Lake trip', [renamed(null), change(trip, [ann, bo], [ann, cy])], 'Lake trip', 'Ann Lee, Cy Moss']
+]) {
+  test(`a request to a group says whom it was for after ${what}`, { timeout: 30000 }, async t => {
+    const { live, arrive, name } = await box(t, [inGroup(trip, [ann, bo], { title })])
+    for (const [handle, value] of [[ann, 'Ann Lee'], [bo, 'Bo Park'], [cy, 'Cy Moss']]) name(handle, value)
+    saveAccess('openbubbles', 'send')
+    const call = await agent(t)
+    const message = { to: chatOf(trip), text: 'Plan', request_id: 'to-the-group' }
+    const sent = await call('send_message', message)
+    assert.deepEqual([sent.state, sent.to], ['sent', to])
+    const reacted = await call('react', { message: sent.message, reaction: 'love', request_id: 'heart-in-group' })
+    for (const event of events) await arrive({ ...event, id: `frame-${++serial}`, time: new Date().toISOString() })
+
+    assert.equal((await call('read_chat', { chat: sent.chat })).name, now)
+    for (const request of [sent, reacted]) {
+      assert.deepEqual(await call('get_request', { request_id: request.request_id }), request)
+      const { mode, ...shown } = cli('request', request.request_id)
+      assert.deepEqual(shown, request)
+      assert.equal((await invoke(live, tool('get_request'), { request_id: request.request_id })).to, undefined)
+    }
+    assert.deepEqual(await call('send_message', message), sent)
+    assert.equal(pushes().length, 2)
+  })
+}
+
+test('a request that started a group says whom it was for, before and after the group changes', { timeout: 30000 }, async t => {
+  const { live, arrive, name } = await box(t)
+  for (const [handle, value] of [[ann, 'Ann Lee'], [bo, 'Bo Park'], [cy, 'Cy Moss']]) name(handle, value)
+  const call = await agent(t)
+  const waiting = await call('send_message', { to: [ann, bo], title: 'Lake trip', text: 'Plan' })
+  assert.deepEqual([waiting.state, waiting.to], ['needs_approval', people])
+  assert.equal((await approve(waiting.request_id)).code, 0)
+  const sent = await call('get_request', { request_id: waiting.request_id })
+  assert.deepEqual([sent.state, sent.to], ['sent', people])
+  const { group_id } = live.route(sent.chat)
+  await arrive({ ...change(group_id, [ann, bo], [ann, cy]), title: 'Lake trip', time: new Date().toISOString() })
+  assert.deepEqual((await call('list_chats', {})).chats.find(({ chat }) => chat === sent.chat).members, ['Ann Lee', 'Cy Moss'])
+  assert.deepEqual(await call('get_request', { request_id: waiting.request_id }), sent)
+})
+
+test('a request without a record of its people never names the people of today', { timeout: 30000 }, async t => {
+  const { live } = await box(t, [inGroup(trip, [ann, bo])])
+  saveAccess('openbubbles', 'send')
+  const call = await agent(t)
+  const { to, ...sent } = await call('send_message', { to: chatOf(trip), text: 'Plan' })
+  const change = sql => live.db.prepare(`UPDATE proposals SET action=${sql} WHERE id=?`).run(sent.request_id)
+  change("json_remove(action,'$.destination')")
+  assert.deepEqual(await call('get_request', { request_id: sent.request_id }), sent)
+  change(`json_set(action,'$.members',json('["${ann}","${cy}"]'))`)
+  assert.equal((await call('get_request', { request_id: sent.request_id })).to, [ann, cy].map(handle => handle.slice(4)).join(', '))
+})

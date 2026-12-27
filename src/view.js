@@ -84,14 +84,14 @@ const states = {
 
 export function requestView(item, people, provider) {
   const { chat, message, sms } = item.result ?? {}
+  // The chat and its people as they were when this was asked, never as they are now. A demo group from version 0.5 has them in the action itself.
+  const { destination = item.action } = item.action
   const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
-  const { destination } = item.action
   const reported = provider.requestReceipts(item)
   const advice = state === 'unconfirmed' && (reported.delivered || reported.read) ? () => arrived : next
-  const where = chat && people.chat(chat)
   return compact({
-    state, request_id: item.id, to: where ? people.title(where) :
-      destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
+    state, request_id: item.id,
+    to: destination.id ? people.title(destination) : destination.members?.map(member => people.name(member)).join(', '),
     chat, message, sms, ...receipts(reported), expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
     next: item.action.kind === 'tapback' && state === 'unconfirmed' ? unconfirmedTapback : advice?.(item.id, provider.mode === 'demo')
   })

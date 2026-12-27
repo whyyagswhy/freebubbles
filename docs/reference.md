@@ -146,6 +146,7 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 - Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices, and nobody else sees it.
 - A send to a group goes to the people named in its newest live message, or to the people iCloud names if no live message came yet. If the known joins and leaves do not fit that list, or iCloud names other people and nothing says why, the send stops with `members_unknown` until the next message arrives in that group.
 - If this machine learns that a group changed after you asked for the send, or while its files upload, the send stops with `destination_changed` and nothing goes out. A list of people never reaches anyone else. freebubbles looks right before the message goes out. It cannot see a change that did not reach this machine yet.
+- `to` in `request ID` says whom the request was for: the name that the group had when you asked, or its people then if it had none. For a group that the request started, it names the people. It stays the same when the group changes later. It does not say who got the message. `chat` is the group as it is now. If a request has no record of its people, `to` is left out. Apps that connect over the network never get `to` from `get_request`.
 - If a name moved to another person while a request for it waits, the same call stops with `destination_changed` too. That also goes for `mark-read` and `typing`.
 
 ## Archives
