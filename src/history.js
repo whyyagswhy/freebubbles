@@ -36,6 +36,7 @@ function prepareStore(db) {
     CREATE INDEX IF NOT EXISTS import_keys_lower ON import_keys(lower(key));
     CREATE TABLE IF NOT EXISTS import_items (id TEXT PRIMARY KEY, chat TEXT, direct TEXT, kind TEXT, sender TEXT,
       time TEXT, service TEXT, text TEXT, reply_to TEXT, reaction TEXT, files TEXT, event TEXT, target TEXT, data TEXT);
+    CREATE TABLE IF NOT EXISTS import_pages AS SELECT * FROM import_items WHERE false;
     CREATE TABLE IF NOT EXISTS import_files (id TEXT PRIMARY KEY, record TEXT, name TEXT, mime TEXT, uti TEXT, size INTEGER)`)
   const missing = (table, ...names) => {
     const columns = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(c => c.name)
@@ -50,8 +51,22 @@ function prepareStore(db) {
   if (missing('import_chats', 'group_id', 'own').length || mixed) db.exec("DELETE FROM import_state WHERE phase='history-chats'")
 }
 
-const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_files']
+const staging = ['import_state', 'import_chats', 'import_keys', 'import_items', 'import_pages', 'import_files']
 const discard = db => db.exec(staging.map(table => `DELETE FROM ${table};`).join(''))
+// The IDs are random, so with an index each page of messages would write parts of all of it again. The first time through the list,
+// the items go to import_pages, without an index. After the last page it becomes import_items. The phase has a name of its own,
+// so that an earlier version that takes over in between reads the list from the start.
+const firstPages = 'history-pages'
+const phaseExists = (db, phase) => Boolean(db.prepare('SELECT 1 FROM import_state WHERE phase=?').get(phase))
+function useFirstPages(db) {
+  if (!phaseExists(db, firstPages)) return
+  db.exec(`DELETE FROM import_pages WHERE rowid IN (SELECT rowid FROM
+      (SELECT rowid, row_number() OVER (PARTITION BY id ORDER BY rowid) copy FROM import_pages) WHERE copy>1);
+    DROP TABLE import_items;
+    ALTER TABLE import_pages RENAME TO import_items;
+    CREATE UNIQUE INDEX import_items_id ON import_items(id);
+    UPDATE import_state SET phase='history-messages' WHERE phase='${firstPages}'`)
+}
 const lastImport = db => db.prepare("SELECT token since FROM import_state WHERE phase='changes'").get()
 
 async function request(method, params) {
@@ -60,24 +75,24 @@ async function request(method, params) {
   return result
 }
 
-async function stage(db, method, schema, save) {
+async function stage(db, method, schema, save, phase = method) {
   const state = db.prepare('SELECT token, done, coalesce(stalled, 0) stalled FROM import_state WHERE phase=?')
   const record = db.prepare(`INSERT INTO import_state VALUES (?,?,?,?)
     ON CONFLICT(phase) DO UPDATE SET token=excluded.token, done=excluded.done, stalled=excluded.stalled`)
-  const resumed = state.get(method)
+  const resumed = state.get(phase)
   if (resumed?.done) return
-  if (resumed?.token) await retryBusy(db, () => record.run(method, resumed.token, 0, resumed.stalled + 1), { worker: true })
+  if (resumed?.token) await retryBusy(db, () => record.run(phase, resumed.token, 0, resumed.stalled + 1), { worker: true })
   const page = z.object({ items: z.array(z.unknown()), next: z.string().min(1).nullable(), token: z.string().min(1).nullish() })
   let token = resumed?.token ?? undefined
   do {
-    const { items, next, token: latest } = page.parse(await request(method, { token }))
+    const { items, next, token: latest } = page.parse(await request(method, { token, phase }))
     check(next !== token, 'history_failed', 'The iCloud history download stopped advancing.')
     await retryBusy(db, () => transaction(db, () => {
       for (const item of items) {
         const parsed = schema.safeParse(item)
         if (parsed.success) save(parsed.data)
       }
-      record.run(method, next ?? latest ?? null, next === null ? 1 : 0, 0)
+      record.run(phase, next ?? latest ?? null, next === null ? 1 : 0, 0)
     }), { worker: true })
     token = next
   } while (token)
@@ -209,7 +224,7 @@ function publish(db, since, workerAccount) {
     AND coalesce(event,'') NOT IN ('change_participants','group_action')`).run(since)
   db.exec(`CREATE TEMP TABLE fresh (id TEXT PRIMARY KEY);
     INSERT INTO fresh SELECT id FROM temp.history h
-      WHERE iif(kind='event', NOT EXISTS (SELECT 1 FROM events WHERE id=h.id), NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id))`)
+      WHERE iif(kind='event', NOT EXISTS (SELECT 1 FROM events WHERE id=h.id), NOT EXISTS (SELECT 1 FROM messages WHERE id=h.id)) ORDER BY id`)
   noteLoose(db)
   const put = db.prepare('INSERT OR IGNORE INTO chats VALUES (?,?,?)')
   const contact = db.prepare('INSERT OR IGNORE INTO contacts VALUES (?,?)')
@@ -285,6 +300,8 @@ async function importHistory(db, { since, attachments, changes, account }) {
     const saved = changes && (last ?? db.prepare("SELECT token since FROM import_state WHERE phase='pending'").get())
     const cutoff = saved ? saved.since : since
     if (stalled || (last && !changes)) discard(db)
+    if (phaseExists(db, 'history-messages')) db.prepare('DELETE FROM import_state WHERE phase=?').run(firstPages)
+    if (!phaseExists(db, firstPages)) db.exec('DELETE FROM import_pages')
     if (stalled || !last || !changes) db.prepare("INSERT OR REPLACE INTO import_state (phase, token) VALUES ('pending', ?)").run(cutoff ?? null)
     return cutoff
   }), { worker: true })
@@ -301,11 +318,13 @@ async function importHistory(db, { since, attachments, changes, account }) {
     for (const name of keys) key.run(name, id)
     for (const name of old_keys) oldKey.run(name, id)
   })
-  const item = db.prepare('INSERT OR IGNORE INTO import_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  const listed = phaseExists(db, 'history-messages')
+  const item = db.prepare(`INSERT OR IGNORE INTO ${listed ? 'import_items' : 'import_pages'} VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
   await stage(db, 'history-messages', cloudItem, m => item.run(m.id, m.chat, m.direct ?? null, m.kind, m.sender,
     new Date(m.time).toISOString(), m.service ?? null, m.text ?? null, m.reply_to ?? null, m.reaction ?? null,
     JSON.stringify((m.files ?? []).map((file, idx) => typeof file === 'string' ? { id: file, part: idx } : file)),
-    m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})))
+    m.event ?? null, m.target ?? null, JSON.stringify(m.kind === 'reaction' ? { part: m.part } : m.data ?? {})), listed ? undefined : firstPages)
+  await retryBusy(db, () => transaction(db, () => useFirstPages(db)), { worker: true })
   const file = db.prepare('INSERT OR REPLACE INTO import_files VALUES (?,?,?,?,?,?)')
   const checksum = db.prepare('INSERT OR REPLACE INTO import_checksums VALUES (?,?)')
   const noChecksum = db.prepare('DELETE FROM import_checksums WHERE record=?')
