@@ -1561,7 +1561,7 @@ export class OpenBubbles extends Reviewed {
       await this.engine.call('download', { source, path: temp, limit: saveLimit })
       return { video: placeBeside(temp, path, /\.(mov|mp4)$/i.test(name) ? extname(name) : '.mov') }
     } catch (error) {
-      if (this.engine.failure || !(error instanceof Problem)) throw error
+      if (this.engine.failure || !(error instanceof Problem) || error.code === 'save_incomplete') throw error
       return { problem: 'The photo is saved, but its video could not be downloaded.' }
     }
   }
