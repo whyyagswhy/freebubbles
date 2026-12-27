@@ -22,6 +22,7 @@ const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
 const recentRows = 3000
 const mostCandidates = 5000
+const hitsPerRow = 4 // Reading a message in order costs about as much as looking up four hits.
 const fromOthers = "m.sender<>'me' AND m.sender IN (SELECT value FROM json_each(?))"
 const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters, and the index does not.
 const sendLimitMs = 120000
@@ -176,7 +177,7 @@ export class Archive {
   messages({ query, limit, from, ...filter }) {
     const { where, args, order } = this.filterMessages({ ...filter, from: query ? undefined : from })
     const rows = query
-      ? this.search(query, from, limit, where, args, order, filter.after === undefined)
+      ? this.search(query, from, limit, where, args, order, filter.after === undefined, filter.chat)
       : this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ${order} LIMIT ?`).all(...args, limit)
     return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
   }
@@ -203,7 +204,7 @@ export class Archive {
       order: after === undefined ? newestFirst : 'ORDER BY seq ASC' }
   }
 
-  search(query, from, limit, where, args, order, indexed) {
+  search(query, from, limit, where, args, order, indexed, chat) {
     const matches = containing(query)
     const pick = rows => {
       const found = []
@@ -226,7 +227,8 @@ export class Archive {
         return this.rows(pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM messages m INDEXED BY by_sender
           ${where ? `${where} AND` : 'WHERE'} ${fromOthers} ${order}`).iterate(...args, JSON.stringify(from))).found)
       }
-      if (from && [...query].length < 3 && (unindexed.test(query) || this.hasManyHits(query))) return this.rows(newest(-1).found)
+      if (from && [...query].length < 3 && (unindexed.test(query) || this.hasMoreHits(query, mostCandidates))) return this.rows(newest(-1).found)
+      if (chat && this.hasMoreHits(query, recentRows * hitsPerRow) && this.hasMoreHits(query, this.countMessages(where, args) * hitsPerRow)) return this.rows(newest(-1).found)
       const [candidates, ...terms] = searchCandidates(query)
       ;({ found } = pick(this.db.prepare(`SELECT m.seq, m.sender, m.text FROM (${candidates}) s CROSS JOIN messages m ON m.seq=s.hit
           AND ${sentBy}
@@ -246,9 +248,15 @@ export class Archive {
       .get(JSON.stringify(from), recentRows + 1).n <= recentRows
   }
 
-  hasManyHits(query) {
-    const [hits, ...terms] = termHits([...query])
-    return this.db.prepare(`SELECT count(*) n FROM (${hits} LIMIT ?)`).get(...terms, mostCandidates + 1).n > mostCandidates
+  countMessages(where, args) {
+    return this.db.prepare(`SELECT count(*) n FROM messages m ${where}`).get(...args).n
+  }
+
+  // Counts hits in all chats. A short query can count a message more than once.
+  hasMoreHits(query, count) {
+    const letters = [...query]
+    const [hits, ...terms] = letters.length < 3 ? termHits(letters) : searchCandidates(query)
+    return this.db.prepare(`SELECT count(*) n FROM (${hits} LIMIT ?)`).get(...terms, count + 1).n > count
   }
 
   message({ chat, target }) {
