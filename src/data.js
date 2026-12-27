@@ -294,7 +294,7 @@ function indexRepeats(db) {
 export const failedSms = "CASE WHEN sender='me' AND service='sms' THEN json_extract(content,'$.sms.sent') IS 0 ELSE 0 END"
 export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
 // Live messages have `content`. An edit also gives it to an imported one, which still did not arrive live.
-const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
+export const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
 export const unreadLive = `${unreadRow} AND NOT ${fromImport}`
 // Only what Apple delivered here counts, so this shows that receiving worked. An import or an own send does not.
 export const lastReceived = db => db.prepare(`SELECT time FROM messages WHERE sender<>'me' AND NOT ${fromImport}
@@ -409,6 +409,8 @@ export function openDatabase(mode) {
     CREATE TABLE IF NOT EXISTS uploads (digest TEXT PRIMARY KEY, bytes BLOB);
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
     CREATE TABLE IF NOT EXISTS catch_up (id INTEGER PRIMARY KEY CHECK (id=1), last TEXT, failing_since TEXT);
+    CREATE TABLE IF NOT EXISTS outages (since TEXT PRIMARY KEY, until TEXT, checked TEXT, recovery TEXT);
+    CREATE TABLE IF NOT EXISTS first_import (id INTEGER PRIMARY KEY CHECK (id=1), time TEXT);
   `)
   migrateMessages(db)
   db.exec(`${indexes}; ${unreadIndex}`)

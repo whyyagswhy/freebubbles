@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
+import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
@@ -35,6 +35,7 @@ const checkEveryMs = 15000
 const smsAnswerMs = 15000
 const unclaimedMs = 120000
 const receiverLock = 'receiver.lock'
+const outagesShownMs = 7 * 86400000
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
 export function waitForInterval(ms, signal, ref = false) {
@@ -1143,6 +1144,29 @@ export class OpenBubbles extends Reviewed {
     return row?.problem ? JSON.parse(row.problem) : undefined
   }
 
+  // The outages that ended lately, newest first. `since` is the `problem_since` of each. Nothing notes who was told, so an answer
+  // that gets lost, or another client, takes nothing away.
+  endedOutages() {
+    return this.db.prepare('SELECT since, until, recovery FROM outages WHERE coalesce(checked, until) > ? AND since IS NOT ? ORDER BY since DESC')
+      .all(new Date(Date.now() - outagesShownMs).toISOString(), this.outage()?.since ?? null)
+  }
+
+  // What others sent from `since` on and before `until`, and only an import brought, by chat. A message that also came live, even
+  // later, is not here. One that fits two outages belongs to the one that began last. An import stores each time in the same form.
+  recovered({ since, until }, matching) {
+    const instant = `(SELECT ${messageTime} FROM (SELECT ? time))`
+    const rows = this.db.prepare(`SELECT chat, seq, messages, last_added FROM (
+        SELECT chat, seq, instant, count(*) OVER (PARTITION BY chat) messages, max(seq) OVER (PARTITION BY chat) last_added,
+          row_number() OVER (PARTITION BY chat ORDER BY instant DESC, seq DESC) place
+        FROM (SELECT chat, seq, ${messageTime} instant FROM messages m WHERE ${messageTime} >= ${instant} AND ${messageTime} < ${instant}
+          AND sender<>'me' AND reaction IS NULL AND ${fromImport}
+          AND NOT EXISTS (SELECT 1 FROM outages o WHERE o.since > ? AND o.since <= m.time AND o.until > m.time)))
+      WHERE place=1 ORDER BY instant DESC, seq DESC`).all(since, until, since)
+    const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
+    return rows.filter(({ chat }) => !matching || matching.has(chat))
+      .map(({ chat, seq, ...counts }) => ({ ...counts, seq, row: () => ({ ...this.chat(chat), last: this.decode(message.get(seq)) }) }))
+  }
+
   async observe(engine) {
     if (!engine.child) return
     engine.look()
@@ -1163,6 +1187,8 @@ export class OpenBubbles extends Reviewed {
         if (same(known) || (!this.lock && receiverRunning() && (known || !error))) return
         const row = error ? JSON.stringify({ code: error.code, message: error.message, since: start(known) }) : null
         this.db.prepare('INSERT OR REPLACE INTO receiver VALUES (1,?)').run(row)
+        if (!error && known?.since) this.db.prepare(`INSERT INTO outages (since, until) VALUES (?,?)
+          ON CONFLICT(since) DO UPDATE SET until=excluded.until, checked=NULL, recovery=NULL`).run(known.since, new Date().toISOString())
       })).catch(() => {})
     }
     engine.outageStart = start(known)

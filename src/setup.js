@@ -92,6 +92,9 @@ export function catchUp(provider, { always = true } = {}) {
     ...(missing && { catch_up_next: `Messages that did not arrive live, such as those from while this machine was offline, can be missing.${failing_since ? ' The background service tries again by itself.' : ''}` }) }
 }
 
+// Whether a catch-up can still bring what was sent during an outage. If they fail, or old messages are locked or skipped, nobody can tell.
+export const catchesUp = provider => ['waiting', 'running', 'done'].includes(catchUp(provider).catch_up)
+
 const place = () => `On ${hostname()}, as the user ${username}, run:`
 
 function signInMessage(run, state) {
