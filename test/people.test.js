@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { append, openDatabase } from '../src/data.js'
 import { handleOf, People } from '../src/people.js'
@@ -60,30 +61,44 @@ test('a contact that changes during a lookup by number does not change the choic
 })
 
 test('reading a chat looks up only its people and shows one state of the contacts', async t => {
-  isolate(t)
-  const provider = openProvider('demo')
-  const other = openDatabase('demo')
-  t.after(() => { provider.db.close(); other.close() })
-  const put = other.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
-  for (let i = 0; i < 200; i++) put.run(`tel:+1555020${1000 + i}`, `Person ${i}`)
-  for (const [handle, name] of [[ann, 'Ann'], [bo, 'Bo']]) put.run(handle, name)
-  append(other, { chats: [{ id: team, title: `${ann}, ${bo}`, members: [ann, bo] }],
-    messages: [ann, bo].map((sender, i) => ({ id: `new-${i}`, chat: team, sender, time: `2026-01-01T00:00:0${i}Z`, text: 'hi' })) })
-  let read = 0
-  const { db } = provider
-  provider.db = new Proxy(db, { get: (_, key) => key !== 'prepare' ? db[key].bind?.(db) ?? db[key] : sql => {
-    const query = db.prepare(sql)
-    if (!/ FROM contacts/.test(sql)) return query
-    const seen = result => {
-      read += [result].flat().length
-      for (const handle of [ann, bo]) put.run(handle, 'Renamed')
-      return result
+  for (const journal of ['wal', 'delete']) await t.test(journal, async t => {
+    isolate(t)
+    const provider = openProvider('demo')
+    const { db } = provider
+    assert.equal(db.prepare(`PRAGMA journal_mode=${journal}`).get().journal_mode, journal)
+    const other = new DatabaseSync(db.location(), { timeout: 0 })
+    t.after(() => { db.close(); other.close() })
+    const put = db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
+    for (let i = 0; i < 200; i++) put.run(`tel:+1555020${1000 + i}`, `Person ${i}`)
+    for (const [handle, name] of [[ann, 'Ann'], [bo, 'Bo']]) put.run(handle, name)
+    append(db, { chats: [{ id: team, title: `${ann}, ${bo}`, members: [ann, bo] }],
+      messages: [ann, bo].map((sender, i) => ({ id: `new-${i}`, chat: team, sender, time: `2026-01-01T00:00:0${i}Z`, text: 'hi' })) })
+    other.exec('BEGIN IMMEDIATE')
+    other.prepare("UPDATE contacts SET name='Renamed' WHERE handle IN (?,?)").run(ann, bo)
+    const commit = () => {
+      try { if (other.isTransaction) other.exec('COMMIT') } catch (error) { if (error.errcode !== 5) throw error }
     }
-    return { all: (...args) => seen(query.all(...args)), get: (...args) => seen(query.get(...args)) }
-  } })
-  const page = await invoke(provider, tools.find(tool => tool.name === 'read_chat'), { chat: team }, { local: true })
-  assert.deepEqual([page.name, ...page.messages.map(m => m.from)], ['Ann, Bo', 'Ann', 'Bo'])
-  assert.ok(read < 10, `${read} contacts read`)
+    let read = 0
+    provider.db = new Proxy(db, { get: (_, key) => key !== 'prepare' ? db[key].bind?.(db) ?? db[key] : sql => {
+      const query = db.prepare(sql)
+      if (!/ FROM contacts/.test(sql)) return query
+      const seen = result => {
+        read += [result].flat().length
+        commit()
+        return result
+      }
+      return { all: (...args) => seen(query.all(...args)), get: (...args) => seen(query.get(...args)) }
+    } })
+    const names = async () => {
+      const page = await invoke(provider, tools.find(tool => tool.name === 'read_chat'), { chat: team }, { local: true })
+      return [page.name, ...page.messages.map(m => m.from)]
+    }
+    assert.deepEqual(await names(), ['Ann, Bo', 'Ann', 'Bo'])
+    assert.ok(read < 10, `${read} contacts read`)
+    assert.equal(other.isTransaction, journal === 'delete', 'only without WAL does the change wait for the reader')
+    commit()
+    assert.deepEqual(await names(), ['Renamed, Renamed', 'Renamed', 'Renamed'])
+  })
 })
 
 test('addresses are read as people write them', () => {
