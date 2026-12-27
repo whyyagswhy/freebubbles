@@ -117,8 +117,8 @@ export function transaction(db, change) {
 }
 
 // Locks that end with the process, however it ends. The wait covers other processes that only look.
-export function processLock(name) {
-  const db = new DatabaseSync(join(directory('openbubbles'), name), { timeout: 200 })
+export function processLock(name, timeout = 200) {
+  const db = new DatabaseSync(join(directory('openbubbles'), name), { timeout })
   try {
     db.exec('BEGIN EXCLUSIVE')
     return db

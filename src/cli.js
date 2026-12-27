@@ -209,7 +209,7 @@ async function main() {
     check(engine, 'unsupported_action', 'Run freebubbles setup first. Old messages come from a live session.')
     const since = v.since === undefined ? undefined : new Date(v.since)
     check(since === undefined || !Number.isNaN(since.getTime()), 'usage', 'Use --since with a date such as 2024-01-31.')
-    const { saveHistory, unlockHistory } = await import('./setup.js')
+    const { historyChoice, saveHistory, unlockHistory } = await import('./setup.js')
     if (rest[0] === 'unlock') {
       await requireOwner()
       await connect()
@@ -217,9 +217,10 @@ async function main() {
       saveHistory('wanted')
       return print({ unlocked: true, passcode_file: join(sessionPath(), 'keychain-passcode'), next: 'Run freebubbles history import to download Messages in iCloud.' })
     }
+    const { finish } = historyChoice()
     await connect()
     const imported = await provider.syncHistory({ since: since?.toISOString(), attachments: Boolean(v.attachments) })
-    saveHistory('imported')
+    finish('imported')
     return print({ ...provider.status(), ...imported })
   }
   if (command === 'demo') {
