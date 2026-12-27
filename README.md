@@ -36,6 +36,7 @@ Ask it things like these:
 
 - "What did I miss?"
 - "Find the address Sam sent me."
+- "Find the PDF Jo sent last Saturday. What did she say next?"
 - "Tell Jo I'm ten minutes late."
 - "Tell me when Sam answers."
 
@@ -63,5 +64,7 @@ With each choice, the agent can read all your iMessage chats, and what it reads 
 ## Credits and license
 
 The messaging engine comes from [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app) (Apache-2.0) and its iMessage library, [rustpush](https://github.com/OpenBubbles/rustpush) (SSPL v1). Setup downloads it separately. The code in this repository is [MIT](LICENSE).
+
+The idea of finding a file without a caption and then seeing what came next is from [Blip](https://github.com/nixfred/blip) by Fred Nix. The code here is our own.
 
 freebubbles is unofficial. Apple does not support it. OpenBubbles says that, in extremely rare cases, [an account may be blocked](https://openbubbles.app/docs/faq.html#is-openbubbles-safe-to-use-x20). freebubbles is not affiliated with or endorsed by Apple or OpenBubbles. iMessage is a trademark of Apple Inc.

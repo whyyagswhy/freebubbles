@@ -29,7 +29,7 @@ export function messageView(row, people, { length = 1000, around, chat = true } 
     from: people.name(row.sender), time: isoSeconds(row.time), text, truncated,
     ...(row.reaction ? { [removed ? 'unreacted' : 'reacted']: row.reaction.replace(/^-/, ''), to: row.reply_to }
       : { reply_to: row.reply_to }),
-    files: files(row.files), service: row.service === 'sms' ? 'sms' : null,
+    files: files(row.files), voice: Boolean(row.voice && row.files.length), service: row.service === 'sms' ? 'sms' : null,
     edited: Boolean(row.edited), unsent: Boolean(row.unsent), failed: Boolean(row.failed), ...(row.sender === 'me' && receipts(row))
   })
 }

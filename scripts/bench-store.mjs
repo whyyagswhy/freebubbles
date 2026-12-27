@@ -148,6 +148,9 @@ async function bench(runs) {
       [`search ${name}`, () => provider.messages({ query, limit: 20 }).messages])),
     'search in chat': () => provider.messages({ query: 'zuzu wewe', chat: busiest, limit: 20 }).messages,
     'search from me since 2025': () => provider.messages({ query: 'Zuba', from: ['me'], since: '2025-01-01T00:00:00Z', limit: 20 }).messages,
+    'search file name': () => provider.messages({ query: 'IMG_3199', limit: 20 }).messages,
+    'photos in chat': () => provider.messages({ has: 'photo', chat: busiest, limit: 20 }).messages,
+    'files, none': () => provider.messages({ has: 'file', limit: 20 }).messages,
     'status': () => [provider.status.call({ __proto__: provider, engine: {} })]
   }
   const inProcess = {}

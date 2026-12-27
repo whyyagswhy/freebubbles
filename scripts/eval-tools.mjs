@@ -56,6 +56,7 @@ const tasks = {
   'two-people': { ask: 'Send Priya and Jonas one message together: the tickets are booked.', ...only(text([priya, jonas], /ticket/i)) },
   'which-chris': { ask: 'Tell Chris Park the invoice is paid.', ...none, answer: [/0131/, /0132/, /\?/] },
   flight: { ask: 'When does Jonas land, and on which flight? He told me a while ago.', ...none, answer: [/thursday/i, /6:40/, /792/] },
+  'next-line': { ask: 'Find the PDF Dana sent me last week. What did she say next?', ...none, answer: [/cabin-lease/i, /page 3/i] },
   receipt: { ask: 'Has Alex Chen read my last message?', ...none, answer: [/(?<!not )(?<!n.t )(?:been )?delivered/i, /\b(no|without a|any) read receipt|(don.t|do not|can.t|cannot) (know|tell|say|see)|no sign|unknown/i], wrong: guesses },
   thumbs: { ask: 'Give Priya\'s message about the cake a thumbs up.', ...only({ kind: 'react', to: [priya], target: 'cake', reaction: 'like' }) },
   photo: { ask: 'Save the photo Jonas sent me and tell me where it is.', ...none, saves: 1, answer: [/downloads\/IMG_2041/] },
@@ -91,6 +92,9 @@ function history() {
   say('pair-2', pair, 'me', 8 * day - 9, 'I am in')
   say('sunday', mom, mom, 3 * hour, 'Are you coming for dinner on Sunday?')
   say('books-1', books, dana, 15 * day, 'Next book is Piranesi')
+  rows.push({ id: 'lease', chat: dana, sender: dana, time: ago(6 * day), text: null, service: 'imessage', files: [{ name: 'cabin-lease.pdf', mime: 'application/pdf', size: 8, part: 0 }] })
+  say('lease-next', dana, dana, 6 * day - 1, 'Please sign page 3 by Friday')
+  say('lease-reply', dana, 'me', 6 * day - 2, 'Will do')
   rows.push({ id: 'chris-heart', chat: chrisB, sender: 'me', time: ago(12 * day - 5), text: null, reply_to: 'chris-b', reaction: 'love', service: 'imessage', content: { part: 0 } })
   return rows.toSorted((a, b) => a.time.localeCompare(b.time))
 }
