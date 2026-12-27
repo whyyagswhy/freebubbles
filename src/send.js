@@ -55,10 +55,7 @@ const drafts = {
     const { sms: grouped, named, ...target } = recipient({ provider, people }, to, title, sms)
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
-    const files = loaded?.map(file => {
-      const { digest, name } = provider.keep(file)
-      return { digest, name }
-    })
+    const files = loaded?.map(({ digest, name }) => ({ digest, name }))
     sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
     const sender = sms ? await provider.smsSender?.(target.chat) : undefined
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
@@ -143,6 +140,7 @@ export const fingerprint = (command, args, loaded) =>
   createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
 
 // A file from a card is already loaded, and its recipient was resolved when the card was made: `draft` returns both.
+// It comes without bytes if the card keeps them.
 export async function act(context, command, { request_id, ...args }) {
   const { provider, people, signal } = context
   const { loaded = args.files?.map(path => provider.load(path)), draft = drafts[command] } = context
@@ -171,8 +169,10 @@ export async function act(context, command, { request_id, ...args }) {
           }
         }
         if (repeat) return repeat
+        const request = request_id ?? randomUUID()
+        for (const file of loaded ?? []) if (file.bytes) provider.keepForRequest(request, file)
         const state = provider.mode === 'live' && command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
-        const created = provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
+        const created = provider.propose(kind, { ...params, input, request_id: request }, state)
         checkNamed(named, created.action.destination)
         return created
       })

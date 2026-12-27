@@ -11,6 +11,9 @@ import { heicToJpeg } from './photo.js'
 
 export const sendLimit = 25 * 1024 ** 2
 export const saveLimit = 100 * 1024 ** 2
+// What a card sends or gets in one call. As text, with the rest of the call around it, it stays below what the server takes in a request
+// (128 KiB) and below what Claude takes in an answer (about 150,000 characters).
+export const partSize = 90 * 1024
 
 const types = new Map(Object.entries({
   png: ['image/png', 'public.png'], jpg: ['image/jpeg', 'public.jpeg'], jpeg: ['image/jpeg', 'public.jpeg'],
@@ -51,14 +54,60 @@ export function guardPrivate(path) {
 
 const entry = path => lstatSync(path, { throwIfNoEntry: false })
 
-function* names(name) {
-  const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
-  const { name: stem, ext } = parse(['.', '..'].includes(clean) ? 'file' : clean)
-  yield stem + ext
-  for (let n = 2; ; n++) yield `${stem}-${n}${ext}`
+// iCloud can list a file without a name.
+export function nameOf({ name, mime, uti }) {
+  if (name?.trim()) return name
+  const known = [...types]
+  const [ext] = known.find(([, [type]]) => type === mime?.toLowerCase()) ?? known.find(([, [, type]]) => type === uti) ?? []
+  return ext ? `file.${ext}` : 'file'
 }
 
-export const freeName = (name, root = directory('downloads')) => names(name).find(candidate => !entry(join(root, candidate)))
+// Disks take 255 UTF-16 units in a name on macOS, and 255 bytes on Linux.
+const nameSize = name => process.platform === 'darwin' ? name.length : Buffer.byteLength(name)
+
+function fit(stem, number, ext, most = 255, size = nameSize) {
+  if (size(stem + number + ext) <= most) return stem + number + ext
+  // What follows the last dot of a long sentence is not a file type.
+  if (size(ext) > 32) return fit(stem + ext, number, '', most, size)
+  const room = most - size(number + ext)
+  let short = ''
+  for (const { segment } of new Intl.Segmenter().segment(stem)) {
+    if (size(short + segment) > room) break
+    short += segment
+  }
+  return (short || 'file') + number + ext
+}
+
+function* numbered(stem, number, ext) {
+  yield fit(stem, number, ext)
+  for (let n = 2; ; n++) yield fit(stem, `${number}-${n}`, ext)
+}
+
+function split(name) {
+  const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
+  return parse(['.', '..'].includes(clean) ? 'file' : clean)
+}
+
+function names(name) {
+  const { name: stem, ext } = split(name)
+  return numbered(stem, '', ext)
+}
+
+// For a disk that is not known here. A browser needs room for what it adds during a download: Chromium stops above 244.
+export function portableName(name) {
+  const { name: stem, ext } = split(name)
+  return fit(stem, '', ext, 230, Buffer.byteLength)
+}
+
+// The number of a photo stays in the names beside it, also when they are cut. Otherwise two photos could get the same ones.
+function namesBeside(path, extension) {
+  const [, stem, number = ''] = parse(path).name.match(/^(.*?)(-\d{1,9})?$/s)
+  return numbered(stem, number, extension)
+}
+
+const firstFree = (candidates, folder) => candidates.find(name => !entry(join(folder, name)))
+
+export const freeName = (name, root = directory('downloads')) => firstFree(names(name), root)
 
 export const stagedPath = (mode, id) => join(directory(join(mode, 'transfers')), id)
 
@@ -105,9 +154,9 @@ export function destination(out, name, canResume = () => false) {
 
 export function placeBeside(temp, path, extension, resumed) {
   const folder = dirname(path)
-  const there = join(folder, parse(path).name + extension)
+  const there = join(folder, namesBeside(path, extension).next().value)
   if (resumed && sameBytes(there, temp)) return there
-  const target = join(folder, freeName(parse(path).name + extension, folder))
+  const target = join(folder, firstFree(namesBeside(path, extension), folder))
   place(temp, target)
   return target
 }
@@ -117,7 +166,7 @@ const isHeic = ({ name, mime }) => ['image/heic', 'image/heif'].includes(mime?.t
 export const makeJpeg = async (file, source, temp) => isHeic(file) && heicToJpeg(source, temp)
 
 export function lacksJpeg(file, path) {
-  const jpeg = names(parse(path).name + '.jpg').find(name => name !== basename(path))
+  const jpeg = namesBeside(path, '.jpg').find(name => name !== basename(path))
   return isHeic(file) && Boolean(entry(path)?.isFile()) && !entry(join(dirname(path), jpeg))
 }
 

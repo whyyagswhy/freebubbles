@@ -104,13 +104,20 @@ Claude Code on another machine can sign in: run `claude mcp add --transport http
 
 Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size.
 
+To look at a photo or keep the original, ask "show me the photo Sam sent" or "save the lease from Sam". A card shows a preview of a photo, or the name of another file. Press **Save original** or **Save file**, and the app opens its own save or download window. You get exactly the file that was sent, so an iPhone photo can be HEIC. A missing name becomes `file` with the ending of its type, and a very long one is cut.
+
+- The app must show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and let a card save files. Claude [documents this](https://claude.com/docs/connectors/building/mcp-apps/download-files), but not for every place where a card can appear. In an app without it, the card says so and has no button.
+- Read access is enough. The limit is 25 MiB. A Live Photo is saved without its video.
+- The assistant gets the name, size and sender, never the file or a link to it. freebubbles checks access and the message again for every part of the file, and stops if you pause or remove the app or if the file is unsent.
+- Your machine keeps a private copy for the card and deletes it after 30 minutes without use.
+
 To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
 
 - The app must be able to show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and may not be limited to reading. Without cards, a remote app cannot send files.
-- The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity.
+- The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity. A finished one is deleted once the send went out, was denied or is `unconfirmed`. After a failed or expired try it stays for up to 30 minutes, so that you can try again.
 - **Sent** means that it went out. The card says **Delivered** or **Read** only if [the other person's address reported it](reference.md#delivered-and-read) before the card checked. Ask the app to check again later.
 
-The card is tested in Chromium, WebKit and Firefox with invented chats, not with a live account of an app or on a phone.
+The card to send is tested in Chromium, WebKit and Firefox, and the card to save in Chromium and WebKit. Both were tested with invented chats, not with a live account of an app or on a phone.
 
 ## If it does not work
 

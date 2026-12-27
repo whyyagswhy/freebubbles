@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
+import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
 import { bubbles, hasContent, isWhole, partNumber, replyRange, textPart } from './parts.js'
@@ -484,6 +484,27 @@ class Reviewed extends Archive {
     return { name, digest, size: bytes.length }
   }
 
+  // For a request that the same transaction stores. Only a copy that is new here is marked, and only a marked one is ever dropped.
+  keepForRequest(request, { digest, bytes }) {
+    if (this.db.prepare('INSERT OR IGNORE INTO uploads VALUES (?,?)').run(digest, bytes).changes) {
+      this.db.prepare('INSERT OR IGNORE INTO request_uploads VALUES (?,?)').run(digest, request)
+    }
+  }
+
+  // Drops the copies that no request can use any more. One that is under way or unconfirmed keeps its copy, and so does a demo message,
+  // which opens it from here. A message that was really sent opens from Apple.
+  dropUploads() {
+    if (!this.db.prepare('SELECT 1 FROM request_uploads LIMIT 1').get()) return
+    transaction(this.db, () => {
+      const unused = this.db.prepare(`SELECT digest FROM request_uploads WHERE digest NOT IN (
+        SELECT json_extract(file.value,'$.digest') FROM proposals, json_each(action,'$.files') file
+        WHERE state NOT IN ('denied','failed','accepted') AND NOT (state IN ('pending','preparing') AND expires<=?))`).all(Date.now())
+      for (const { digest } of unused) {
+        for (const table of ['uploads', 'request_uploads']) this.db.prepare(`DELETE FROM ${table} WHERE digest=?`).run(digest)
+      }
+    })
+  }
+
   // The bytes of a local file, or of one that came from a card and is still on its way.
   staged(digest) {
     const stored = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
@@ -603,6 +624,13 @@ class Reviewed extends Archive {
   // The one who asked was told that it failed. An approval now could send it a second time.
   giveUp(id) {
     this.db.prepare("UPDATE proposals SET state='failed' WHERE id=? AND state IN ('pending','preparing')").run(id)
+    this.dropUploads()
+  }
+
+  deny(item) {
+    const denied = this.claim(item, 'denied')
+    try { this.dropUploads() } catch {}
+    return denied
   }
 
   claim(item, state, apply, expected = 'pending') {
@@ -641,12 +669,17 @@ export class Simulator extends Reviewed {
   }
 
   decide(item, accept) {
-    return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.claim(item, 'denied')
+    return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.deny(item)
   }
 
-  async withAttachment({ target, part = 0 }, limit, use) {
+  attachment({ target, part = 0 }, limit) {
     const file = this.message(this.locate(target)).files?.[part]
     checkAttachment(file, limit)
+    return { ...file, part }
+  }
+
+  async withAttachment(ref, limit, use) {
+    const file = this.attachment(ref, limit)
     return inWorkFolder(temp => {
       writeFileSync(temp, this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(file.digest).bytes, { mode: 0o600 })
       return use(temp, file)
@@ -1131,7 +1164,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   async decide(item, accept, { checkSend, expected } = {}) {
-    if (!accept) return this.claim(item, 'denied')
+    if (!accept) return this.deny(item)
     const { destination } = item.action
     check(this.sameDestination(item.action).sender === item.action.sender, 'destination_changed', destinationChanged)
     const action = { ...item.action, uuid: randomUUID().toUpperCase() }
@@ -1182,6 +1215,7 @@ export class OpenBubbles extends Reviewed {
     } finally {
       this.#sending.delete(action.uuid)
       finished.abort()
+      if (action.files) await retryBusy(this.db, () => this.dropUploads()).catch(() => {})
     }
   }
 
@@ -1232,7 +1266,9 @@ export class OpenBubbles extends Reviewed {
     await engine.received
     if (engine.failure) throw engine.failure
     engine.ready = true
-    if (engine.child) this.indexSearch(engine).catch(() => {})
+    if (!engine.child) return
+    this.write(() => this.dropUploads()).catch(() => {})
+    this.indexSearch(engine).catch(() => {})
   }
 
   receiverStarting() {
@@ -1838,7 +1874,8 @@ export class OpenBubbles extends Reviewed {
   async downloadTo({ out, ...ref }, placed) {
     const row = this.attachment(ref, { size: saveLimit })
     const chosen = out && destination(out, undefined, path => lacksJpeg(row, path))
-    return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
+    return this.withAttachment(ref, { size: saveLimit }, async (temp, found, video) => {
+      const file = chosen ? found : { ...found, name: nameOf(row) }
       // Made first, so that the photo and its JPEG get their names right after each other.
       const made = await makeJpeg(file, temp, `${temp}.jpg`)
       const target = chosen ?? destination(out ?? freeName(file.name), file.name)
@@ -1853,7 +1890,7 @@ export class OpenBubbles extends Reviewed {
       const extra = video && await this.saveVideo(video, path, `${temp}.mov`, resumed)
       if (extra?.video) placed(extra.video)
       const problem = [resumed && !jpeg && 'The photo was already saved, but its JPEG could not be made.', extra?.problem].filter(Boolean).join(' ')
-      return { ...file, path, jpeg, ...extra, ...(problem && { problem }) }
+      return { ...found, path, jpeg, ...extra, ...(problem && { problem }) }
     })
   }
 

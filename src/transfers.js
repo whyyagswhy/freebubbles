@@ -1,14 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
-import { stagedPath } from './attachments.js'
+import { partSize, stagedPath } from './attachments.js'
 import { check, retryBusy, transaction } from './data.js'
 import { initialize } from './grants.js'
+import { sweepOriginals } from './originals.js'
 import { bare } from './people.js'
 import { act, checkNamed, draftSend, fingerprint } from './send.js'
 import { requestView } from './view.js'
 
-// A part as text, with the rest of the request around it, stays below the size that the server accepts for any request.
-export const partSize = 90 * 1024
 const bytesLife = 30 * 60000
 const cardLife = 24 * 3600000
 const recordLife = 30 * 24 * 3600000
@@ -146,7 +145,7 @@ function finishedFile(provider, row, digest) {
 async function dispatch(context, row, { digest, people, text, again }) {
   const { provider } = context
   const { target: { kind, params } } = row
-  const file = finishedFile(provider, row, digest)
+  const { bytes, ...file } = finishedFile(provider, row, digest)
   const current = () => {
     const shown = JSON.stringify(destination(provider, row.target))
     provider.db.prepare('UPDATE transfers SET shown=? WHERE id=?').run(shown, row.id)
@@ -158,10 +157,10 @@ async function dispatch(context, row, { digest, people, text, again }) {
   const input = fingerprint('send', args, [file])
   const twin = !again && provider.recent(input)
   if (twin && twin.id !== row.request) return { state: 'repeated', earlier: requestView(twin, context.people, provider).state }
-  const staged = provider.mode === 'demo' ? provider.keep(file) : file
-  const draft = () => [kind, { ...params, text, files: [{ digest, name: staged.name }] }, JSON.parse(shown).members.toSorted()]
+  const loaded = [provider.mode === 'demo' ? { ...file, bytes } : file]
+  const draft = () => [kind, { ...params, text, files: [{ digest, name: file.name }] }, JSON.parse(shown).members.toSorted()]
   try {
-    await act({ ...context, loaded: [file], draft }, 'send', { request_id: row.request, ...args })
+    await act({ ...context, loaded, draft }, 'send', { request_id: row.request, ...args })
   } catch (error) {
     if (error.code === 'destination_changed') current()
     throw error
@@ -222,10 +221,11 @@ export async function sweep(provider) {
       if (record) db.prepare('DELETE FROM transfers WHERE id=?').run(id)
     })
   }
+  await retryBusy(db, () => provider.dropUploads?.())
 }
 
 export function keepSwept(provider) {
-  const run = () => sweep(provider).catch(() => {})
+  const run = () => sweep(provider).then(() => sweepOriginals(provider)).catch(() => {})
   const timer = setInterval(run, 60000).unref()
   run()
   return () => {
