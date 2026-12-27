@@ -48,18 +48,26 @@ Release 0.6.4 does not accept Capy and shows "Not connected" before it asks for 
 
 ## Add it to another app
 
-Release 0.6.4 accepts only the last row of this table. For the others, update as for Capy above. Then add the address as a remote MCP server in the app, choose OAuth or sign in, and type the pairing code.
+Release 0.6.4 accepts only the last row of this table. For the others, update as for Capy above.
+
+1. Add the address as a remote MCP server in the app. Choose OAuth or sign in.
+2. If the page that opens says that freebubbles does not know the app, run the `freebubbles remote approve NUMBER` that it shows, yourself, in a terminal on the Linux machine. Check the address, then answer y. You get a code for this app only. Some apps must connect again before the page asks for it.
+3. Type the code and choose what the app may do.
+
+freebubbles knows these apps, so they need no approval:
 
 | App | freebubbles accepts it when the sign-in returns to |
 | --- | --- |
 | Antigravity | `antigravity.google` or `antigravity.google.com` |
 | Grok Bot, Grok Build (was Cursor) | `www.cursor.com`, or this computer |
 | Grok | `grok.com` or `console.x.ai` |
-| VS Code | This computer. Sign-in through `vscode.dev` is refused |
+| VS Code | This computer. Sign-in through `vscode.dev` needs your approval |
 | Copilot CLI, OpenCode, Zed, goose | This computer |
 | Claude Code, Codex, and apps that register themselves and sign in on this computer, such as Gemini CLI | This computer |
 
 These follow what each app publishes. They are tested with invented chats, not with a live account of each app. The sign-in page shows where you return to. Grok Bot and Grok Build share one identity, so freebubbles cannot tell them apart.
+
+An app that is not in the table must use an HTTPS address or this computer for the way back, authorization code sign-in with PKCE (S256), and either register itself or have its own metadata address. freebubbles does not open an unknown metadata address. It shows the address to you instead. Apps that return through their own link type, such as `cursor://`, cannot sign in that way. If an app only takes a header, [use an API key](#use-an-api-key).
 
 ## The pairing code
 

@@ -77,7 +77,7 @@ The MCP tools appear in the next session of the agents on the Linux machine. Unt
 
 The activation code, Apple ID password, verification code and device passcode go only into the owner's own terminal. A password manager may carry the activation code there. Never ask for them in chat, and never run the Mac command yourself, because it prints the code. If the owner pastes one, do not use or repeat it.
 
-`freebubbles setup` without `--json`, `approve`, `access`, `on-message -- COMMAND` and `history unlock` are also for the owner only. Never answer their prompts.
+`freebubbles setup` without `--json`, `approve`, `access`, `on-message -- COMMAND`, `history unlock`, `remote approve`, `remote key` and `remote resume` are also for the owner only. Never answer their prompts.
 
 ## Old messages
 
@@ -103,4 +103,4 @@ The background service runs it, and so does the `nohup` command from step 4. If 
 
 Before your first send, read https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/skills/freebubbles/SKILL.md
 
-To use iMessage from the Claude or ChatGPT apps too, see https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/docs/remote.md
+To use iMessage from Claude, ChatGPT or another app that takes a remote MCP server, see https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/docs/remote.md

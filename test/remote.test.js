@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { initialize, requestSignIn } from '../src/grants.js'
 import { openProvider } from '../src/provider.js'
 import { cli, connect, isolate, liveFixture } from './support.js'
 
@@ -354,6 +355,21 @@ test('remote key belongs to the owner in a terminal and shows a key once', { tim
   assert.deepEqual(cli('grants').connections.map(item => item.name), ['laptop'])
   assert.match(terminal('y', 'remove', 'laptop').stdout, /Remove laptop\? .*\[y\/N\][^]*laptop: removed/)
   assert.equal(cli('remote', 'remove', 'laptop').error.code, 'unknown_name')
+})
+
+test('only the owner in a terminal approves an app that freebubbles does not know, after seeing its exact address', { timeout: 30000 }, async t => {
+  live(t)
+  const provider = openProvider('live')
+  t.after(() => provider.db.close())
+  initialize(provider.db)
+  const id = await requestSignIn(provider.db, { origin: 'https://here.example.com', client: 'made-up-id', callback: 'https://hub.example.com/callback', name: 'Hub' })
+  assert.equal(cli('remote', 'approve', id).error.code, 'owner_required')
+  assert.equal(cli('remote', 'approve').error.code, 'usage')
+  const refused = terminal('n', 'approve', id).stdout
+  assert.match(refused, /It calls itself: Hub\r?\nYou return to: https:\/\/hub\.example\.com\/callback\r?\n[^]*cancelled/)
+  assert.doesNotMatch(refused, /Pairing code/)
+  assert.match(terminal('y', 'approve', id).stdout, /Pairing code: [A-Z2-9]{4}-[A-Z2-9]{4} {2}\(one app, 10 minutes\)/)
+  assert.match(terminal('y', 'approve', id === '000000' ? '000001' : '000000').stdout, /unknown_request/)
 })
 
 test('Tailscale problems name the one next step and leave remote off', inService, async t => {

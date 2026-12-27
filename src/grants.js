@@ -32,6 +32,10 @@ export function initialize(db) {
       id INTEGER PRIMARY KEY CHECK (id=1), code TEXT NOT NULL, most TEXT NOT NULL,
       expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS sign_ins (
+      id TEXT PRIMARY KEY, origin TEXT NOT NULL, client TEXT NOT NULL, callback TEXT NOT NULL, name TEXT,
+      unlisted INTEGER NOT NULL, expires INTEGER NOT NULL, code TEXT, attempts INTEGER NOT NULL DEFAULT 0, UNIQUE(origin, client, callback)
+    );
     CREATE TABLE IF NOT EXISTS remote_access (
       name TEXT PRIMARY KEY COLLATE NOCASE, type TEXT NOT NULL, secret TEXT UNIQUE NOT NULL, origin TEXT,
       access TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, expires INTEGER, used INTEGER
@@ -223,19 +227,74 @@ export function markUsed(db, { name, used }) {
   atOnce(db, () => db.prepare('UPDATE remote_access SET used=? WHERE name=?').run(now(), name))
 }
 
+const newCode = () => Array.from({ length: 8 }, () => letters[randomInt(letters.length)]).join('')
+const readable = code => `${code.slice(0, 4)}-${code.slice(4)}`
+
 export function createPairing(db, most) {
   initialize(db)
-  const code = Array.from({ length: 8 }, () => letters[randomInt(letters.length)]).join('')
+  const code = newCode()
   const expires = now() + codeLife
   return write(db, () => {
     db.prepare('INSERT OR REPLACE INTO pairing (id, code, most, expires) VALUES (1,?,?,?)').run(sha256(code), most, expires)
-    return { code: `${code.slice(0, 4)}-${code.slice(4)}`, allows: most }
+    return { code: readable(code), allows: most }
   })
 }
 
-export function redeemPairing(db, input, access) {
+const place = uri => uri.replace(/^(http:\/\/(?:[\w.]+|\[::1\])):\d+/, '$1')
+export const samePlace = (one, other) => place(one) === place(other)
+
+export function requestSignIn(db, { origin, client, callback, name, unlisted = false }) {
+  const key = [origin, client, place(callback)]
+  return write(db, () => {
+    db.prepare('DELETE FROM sign_ins WHERE expires<=?').run(now())
+    const waiting = db.prepare('SELECT id FROM sign_ins WHERE origin=? AND client=? AND callback=?').get(...key)
+    if (waiting) {
+      db.prepare('UPDATE sign_ins SET expires=? WHERE id=? AND code IS NULL').run(now() + codeLife, waiting.id)
+      return waiting.id
+    }
+    db.prepare(`DELETE FROM sign_ins WHERE rowid IN (SELECT rowid FROM sign_ins WHERE code IS NULL
+      ORDER BY rowid DESC LIMIT -1 OFFSET ?)`).run(waitingClients)
+    let id
+    do id = String(randomInt(1e6)).padStart(6, '0')
+    while (db.prepare('SELECT 1 FROM sign_ins WHERE id=?').get(id))
+    db.prepare('INSERT INTO sign_ins (id,origin,client,callback,name,unlisted,expires) VALUES (?,?,?,?,?,?,?)').run(id, ...key, name ?? null, Number(unlisted), now() + codeLife)
+    return id
+  })
+}
+
+export function findSignIn(db, id) {
+  initialize(db)
+  const found = db.prepare('SELECT * FROM sign_ins WHERE id=? AND expires>?').get(id, now())
+  check(found, 'unknown_request', 'No app waits under that number. It works for 10 minutes. Connect again in the app and use the new number.')
+  return found
+}
+
+export function approveSignIn(db, id) {
+  const code = newCode()
+  return write(db, () => {
+    const { origin, client, callback, name, unlisted } = findSignIn(db, id)
+    if (unlisted) {
+      const row = db.prepare("SELECT payload FROM oauth_records WHERE context=? AND model='Client' AND id=?").get(origin, client)
+      const redirect_uris = [...new Set([...row ? JSON.parse(row.payload).redirect_uris : [], callback])]
+      const payload = JSON.stringify({ client_id: client, client_name: name, redirect_uris, grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'], token_endpoint_auth_method: 'none', application_type: redirect_uris.some(uri => uri.startsWith('http:')) ? 'native' : 'web' })
+      db.prepare(`INSERT INTO oauth_records (context,model,id,payload,expires) VALUES (?,'Client',?,?,?)
+        ON CONFLICT(context,model,id) DO UPDATE SET payload=excluded.payload, expires=max(expires,excluded.expires)`)
+        .run(origin, client, payload, now() + idleLife)
+    }
+    db.prepare('UPDATE sign_ins SET code=?, attempts=0, expires=? WHERE id=?').run(sha256(code), now() + codeLife, id)
+    return { code: readable(code) }
+  })
+}
+
+export function redeemCode(db, input, access, { origin, client, callback }, known) {
   const code = String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   return write(db, () => {
+    const waiting = db.prepare(`SELECT id, code FROM sign_ins WHERE origin=? AND client=? AND callback=? AND expires>? AND attempts<?`)
+      .get(origin, client, place(callback), now(), codeAttempts)
+    if (waiting?.code === sha256(code)) return void db.prepare('DELETE FROM sign_ins WHERE id=?').run(waiting.id)
+    if (waiting) db.prepare('UPDATE sign_ins SET attempts=attempts+1 WHERE id=?').run(waiting.id)
+    if (!known) return 'That code is wrong, no longer works, or is not for this app. Use the code from the command below.'
     const row = db.prepare('SELECT * FROM pairing WHERE expires>? AND attempts<?').get(now(), codeAttempts)
     if (row?.code !== sha256(code)) {
       db.exec('UPDATE pairing SET attempts=attempts+1')
