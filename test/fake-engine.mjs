@@ -217,6 +217,8 @@ for await (const line of requestLines()) {
     else if (downloads && !downloads[record]?.bytes) emit({ id, error: 'download_failed', reason: downloads[record]?.reason ?? 'no_asset' })
     else {
       writeFileSync(path, downloads ? Buffer.from(downloads[record].bytes, 'base64') : process.env.FAKE_HISTORY_BYTES ?? 'bytes', { mode: 0o644 })
+      // The file is there, but the answer never comes, so a test can end the import at this point.
+      if (downloads?.[record].silent) continue
       emit({ id, result: { downloaded: 1 } })
     }
   } else if (method === 'keychain-status') {
