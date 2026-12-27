@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { append, indexSenders } from '../src/data.js'
-import { openProvider } from '../src/provider.js'
+import { OpenBubbles, openProvider } from '../src/provider.js'
 import { isolate } from './support.js'
 
 function archive(t) {
@@ -128,6 +128,33 @@ test('chats with unread messages are looked up one by one, also when messages ar
   assert.deepEqual(result.chats.map(({ id, unread }) => [id, unread]), [['b', 1]])
   assert.match(plan, /SEARCH messages (EXISTS )?USING (COVERING )?INDEX unread \(chat=\?\)/)
   assert.doesNotMatch(plan, /by_sender|SCAN messages/)
+})
+
+test('the search for an earlier send or tapback like this one skips all other requests', t => {
+  isolate(t)
+  const store = new OpenBubbles()
+  t.after(() => store.db.close())
+  const put = store.db.prepare('INSERT INTO proposals VALUES (?,?,?,?,NULL)')
+  const minutes = n => Date.now() + n * 60000
+  const send = (id, input, expires, state = 'accepted') => put.run(id, JSON.stringify({ kind: 'send', input }), expires, state)
+  const tapback = (id, target, expires, state) => put.run(id, JSON.stringify({ kind: 'tapback', chat: 'a', target, reaction: 'love' }), expires, state)
+  send('old', 'same', minutes(-60))
+  send('older unknown', 'unsure', minutes(-60), 'unknown')
+  send('first', 'same', minutes(2))
+  send('second', 'same', minutes(3))
+  send('failed', 'same', minutes(4), 'failed')
+  send('other', 'other', minutes(5))
+  tapback('uncertain', 'm1', 0, 'unknown')
+  tapback('settled', 'm2', 0, 'accepted')
+  const look = () => [
+    ...['same', 'unsure', 'new'].map(input => store.recent(input)?.id),
+    ...['m1', 'm2'].map(target => store.tapbackRetry({ chat: 'a', target, reaction: 'love' }, { implicit: true })?.id)
+  ]
+  const { plan, result } = explain(t, store, look)
+  assert.deepEqual(result, ['second', 'older unknown', undefined, 'uncertain', undefined])
+  assert.doesNotMatch(plan, /SCAN proposals/)
+  store.db.exec('DROP INDEX repeated_requests; DROP INDEX repeated_tapbacks')
+  assert.deepEqual(look(), result)
 })
 
 test('a second local reader sees committed rows during an exclusive write', t => {

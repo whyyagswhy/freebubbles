@@ -269,6 +269,16 @@ function preserveChatLinks(db) {
     ${searchTriggers}`)
 }
 
+// Each send and tapback looks for an earlier one like it. That works without these indexes, only slower. So on a full disk or in a busy store the next start tries again.
+function indexRepeats(db) {
+  db.exec('PRAGMA busy_timeout = 0')
+  try {
+    db.exec(`CREATE INDEX IF NOT EXISTS repeated_requests ON proposals(json_extract(action,'$.input'));
+      CREATE INDEX IF NOT EXISTS repeated_tapbacks ON proposals(json_extract(action,'$.target')) WHERE json_extract(action,'$.kind')='tapback'`)
+  } catch {}
+  db.exec('PRAGMA busy_timeout = 5000')
+}
+
 export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
 const unreadIndex = `CREATE INDEX IF NOT EXISTS unread ON messages(chat) WHERE ${unreadRow}`
 
@@ -383,6 +393,7 @@ export function openDatabase(mode) {
       db.exec("INSERT INTO contacts VALUES ('sam', 'Sam Rivera'), ('jo', 'Jo Park')")
     })
   }
+  indexRepeats(db)
   return db
 }
 
