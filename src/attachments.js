@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync,
+  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync,
   statSync, writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -50,6 +50,16 @@ export function guardPrivate(path) {
   const folder = dirname(target)
   check(!target.split('/').includes('.freebubbles') && !['store.sqlite', 'account.plist'].some(name => existsSync(join(folder, name))),
     'private_file', 'That folder belongs to another freebubbles account. Choose another file.')
+}
+
+export function loadFile(path, limit) {
+  guardPrivate(path)
+  const mebibytes = limit / 1024 ** 2
+  const file = statSync(path, { throwIfNoEntry: false })
+  check(file?.isFile() && file.size <= limit, 'invalid_file', `Use an existing regular file up to ${mebibytes} MiB.`)
+  const bytes = readFileSync(path)
+  check(bytes.length <= limit, 'invalid_file', `Use a file up to ${mebibytes} MiB.`)
+  return { name: basename(path), digest: createHash('sha256').update(bytes).digest('hex'), bytes }
 }
 
 const entry = path => lstatSync(path, { throwIfNoEntry: false })
