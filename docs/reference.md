@@ -23,6 +23,7 @@
 
 - `chats --unread` returns the unread messages of all chats as `[time, from, text]`, oldest first. A fourth value has the message ID with its files, or `truncated` if the text is cut. `message ID` shows such a message in full.
 - `chats --unread`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`). In a chat, it leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
+- Messages imported from iCloud, such as those from while this machine was offline, are not in `chats --unread`. They leave earlier unread messages unread. `read CHAT` shows both.
 - If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
 - `read` takes a `--limit` of up to 500, the others up to 100.
 

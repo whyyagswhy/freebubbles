@@ -280,6 +280,13 @@ function indexRepeats(db) {
 }
 
 export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
+// Live messages have `content`. An edit also gives it to an imported one, which still did not arrive live.
+const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
+export const unreadLive = `${unreadRow} AND NOT ${fromImport}`
+// Up to version 0.6.3 an imported message also ended the count of unread ones. What such a version imported, which is in no range,
+// still does, so that an update does not bring back old messages as unread.
+export const endsUnread = `(sender='me' OR read IS NOT NULL OR ${fromImport}
+  AND seq > coalesce((SELECT last FROM import_ranges WHERE first <= seq ORDER BY first DESC LIMIT 1), 0))`
 const unreadIndex = `CREATE INDEX IF NOT EXISTS unread ON messages(chat) WHERE ${unreadRow}`
 
 function prepareSearch(db) {
@@ -358,6 +365,7 @@ export function openDatabase(mode) {
       PRIMARY KEY (message, part)
     );
     CREATE TABLE IF NOT EXISTS import_checksums (record TEXT PRIMARY KEY, md5 TEXT);
+    CREATE TABLE IF NOT EXISTS import_ranges (first INTEGER PRIMARY KEY, last INTEGER);
     CREATE TABLE IF NOT EXISTS import_loose (id TEXT PRIMARY KEY, key TEXT, live INTEGER);
     CREATE TABLE IF NOT EXISTS import_links (key TEXT, chat TEXT, PRIMARY KEY (key, chat));
     CREATE TABLE IF NOT EXISTS routes (chat TEXT PRIMARY KEY, group_id TEXT, own TEXT, seen TEXT);

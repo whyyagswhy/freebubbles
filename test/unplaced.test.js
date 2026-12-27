@@ -695,6 +695,93 @@ test('a chat of old messages never counts as unread, because it cannot be marked
   assert.deepEqual([unread({}), unread({ unread: true })], [[], []])
 })
 
+const direct = (id, minutes, data) => live(id, 1, minutes, { members: [ann], isGroup: false, conversation: undefined, ...data })
+const fromCloud = (id, minutes, data) => item(id, 'direct', minutes, { direct: ann, ...data })
+const inDirect = (...messages) => icloud([{ id: ann, keys: ['direct'], members: [ann] }], messages)
+function unreadIn(provider, chat = ann) {
+  const listed = provider.listChats({ unread: true, limit: 9, offset: 0 }).chats.find(({ id }) => id === chat)
+  assert.equal(provider.listChats({ limit: 9, offset: 0 }).chats.find(({ id }) => id === chat).unread, listed?.unread ?? 0)
+  return listed ? [...provider.unreadMessages(listed)].map(({ id }) => id).toReversed() : []
+}
+
+test('a text that a first import or a catch-up brings is not unread, and leaves earlier unread ones unread', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(direct('early', 90))
+  provider.record(direct('answer', 80, { sender: 'me' }))
+  provider.record(direct('waiting', 60))
+  inDirect(fromCloud('years ago', 999999), fromCloud('missed', 50))
+  await provider.syncHistory()
+  assert.deepEqual(unreadIn(provider), ['waiting'])
+  provider.record(direct('next', 40))
+  const store = [fromCloud('years ago', 999999), fromCloud('missed', 50), fromCloud('waiting', 60), fromCloud('late', 70), fromCloud('missed again', 30)]
+  inDirect(...store)
+  const cursor = provider.latest()
+  await update(provider)
+  assert.deepEqual(unreadIn(provider), ['waiting', 'next'])
+  assert.deepEqual(provider.arrivals({ after: cursor, limit: 9 }).messages, [])
+  provider.db.close()
+  const again = await connect(t)
+  await update(again)
+  assert.deepEqual(unreadIn(again), ['waiting', 'next'])
+  again.record(direct('missed again', 30))
+  assert.deepEqual(unreadIn(again), ['waiting', 'next', 'missed again'], 'it also arrived live')
+})
+
+test('an import still shows that the owner read or answered, and marking the chat read covers what it brought', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const imported = []
+  const receive = async (id, minutes, next) => {
+    provider.record(direct(id, minutes))
+    imported.push(next)
+    inDirect(...imported)
+    await update(provider)
+    return unreadIn(provider)
+  }
+  assert.deepEqual(await receive('one', 60, fromCloud('missed', 50)), ['one'])
+  provider.record(direct('missed', 49, { event: 'message_read_on_device', parts: undefined }))
+  assert.deepEqual(unreadIn(provider), [])
+  assert.deepEqual(await receive('two', 45, fromCloud('typed on the phone', 40, { sender: 'me' })), [])
+  assert.deepEqual(await receive('three', 30, fromCloud('missed later', 20)), ['three'])
+  assert.equal((await act(context(provider), 'mark-read', { chat: ann })).state, 'sent')
+  assert.deepEqual([unreadIn(provider), pushes().at(-1).target], [[], 'missed later'])
+})
+
+test('an update keeps the unread messages as they were, and only later imports leave earlier ones unread', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(direct('hidden', 90))
+  const imported = [fromCloud('old import', 80)]
+  inDirect(...imported)
+  await provider.syncHistory()
+  provider.record(direct('waiting', 70))
+  provider.db.exec('DELETE FROM import_ranges') // An earlier version does not save these.
+  provider.db.close()
+  const updated = await connect(t)
+  assert.deepEqual(unreadIn(updated), ['waiting'])
+  imported.push(fromCloud('new import', 60), fromCloud('late', 85))
+  inDirect(...imported)
+  await update(updated)
+  assert.deepEqual(unreadIn(updated), ['waiting'])
+  for (const n of [1, 2]) updated.record(direct(`edit ${n}`, 50 - n, { event: 'edit', target: 'old import', part: 0 }))
+  await updated.syncHistory()
+  assert.deepEqual(unreadIn(updated), ['waiting'])
+  updated.record(direct('next', 1))
+  assert.deepEqual(unreadIn(updated), ['waiting', 'next'])
+})
+
+test('an imported text that is edited or unsent stays out of the unread ones until it arrives live', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  provider.record(direct('waiting', 60))
+  inDirect(fromCloud('edited', 50), fromCloud('unsent', 45), fromCloud('last', 30))
+  await provider.syncHistory()
+  provider.record(direct('edit', 49, { event: 'edit', target: 'edited', part: 0 }))
+  provider.record(direct('unsend', 44, { event: 'unsend', target: 'unsent', part: 0, parts: undefined }))
+  provider.record(direct('edit waiting', 43, { event: 'edit', target: 'waiting', part: 0 }))
+  assert.deepEqual(unreadIn(provider), ['waiting'])
+  assert.equal(provider.message(provider.locate('edited')).from_import, undefined)
+  provider.record(direct('edited', 50))
+  assert.deepEqual(unreadIn(provider), ['waiting', 'edited'])
+})
+
 test('a leave that came before the chat record does not let an old record bring back who left', { timeout: 40000 }, async t => {
   const provider = await open(t)
   const dan = 'tel:+15550100004'

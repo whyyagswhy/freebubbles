@@ -112,6 +112,19 @@ test('an unread count starts after the last message seen instead of reading all 
   assert.match(plan, /SEARCH messages USING INDEX by_chat_time \(chat=\? AND <expr>>\?\)/)
 })
 
+test('an unread count reads no imported history from before the first live message, and still finds what came late', t => {
+  const store = archive(t)
+  const minute = (n, chat, extra) => ({ id: `${chat}${n}`, chat, sender: 'peer', time: `2026-03-01T00:0${n}:00Z`, text: 'x', content: {}, ...extra })
+  append(store.db, { chats: [], messages: [
+    minute(1, 'a', { content: null }), minute(4, 'a'), minute(5, 'a', { content: null }), minute(2, 'a'),
+    minute(4, 'b'), minute(3, 'b', { sender: 'me', content: null }), minute(2, 'b'), minute(1, 'c', { id: 'c only', content: null })
+  ] })
+  store.db.exec('INSERT INTO import_ranges SELECT 1, max(seq) FROM messages')
+  const { plan, result } = explain(t, store, () => ['a', 'b', 'c', 'z'].map(store.unreadCounter()))
+  assert.deepEqual(result, [2, 1, 0, 0])
+  assert.doesNotMatch(plan, /SCAN messages|by_chat_time \(chat=\?\)/)
+})
+
 test('status uses a fast count for each table and a sequence lookup', t => {
   const store = archive(t)
   const { opcodes, result } = explain(t, store, () => store.status())

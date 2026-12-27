@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { append, cannotStore, check, dataPath, directory, effects, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadRow } from './data.js'
+import { append, cannotStore, check, dataPath, directory, effects, endsUnread, frame, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, reactionLabel, reactions, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
 import { destination, freeName, guardPrivate, jpegBeside, place, placeBeside, saveLimit, sendLimit, typeOf } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -152,21 +152,30 @@ export class Archive {
       ORDER BY m.seq IS NULL, ${messageTime} DESC, m.seq DESC, c.id`).all(...(ids ? [JSON.stringify(ids)] : []), ...(before === undefined ? [] : [before]))
   }
 
+  // An own message or a read receipt says that the ones before it were read. A message from iCloud does not.
+  // The search for it starts at the first message that came live, so it does not read years of imported history.
   unreadCounter() {
+    const first = this.db.prepare(`SELECT ${messageTime} instant FROM messages
+      WHERE seq=(SELECT min(seq) FROM messages INDEXED BY unread WHERE chat=? AND ${unreadRow})`)
+    const total = this.db.prepare(`SELECT count(*) unread FROM messages INDEXED BY unread WHERE chat=? AND ${unreadRow}`)
     const lastSeen = this.db.prepare(`SELECT ${messageTime} instant, seq FROM messages
-      WHERE chat=? AND (sender='me' OR read IS NOT NULL OR content IS NULL) ${newestFirst} LIMIT 1`)
-    const newer = this.db.prepare(`SELECT count(*) unread FROM messages WHERE chat=? AND ${unreadRow}
+      WHERE chat=? AND ${endsUnread} AND ${messageTime} >= ? ${newestFirst} LIMIT 1`)
+    const newer = this.db.prepare(`SELECT count(*) unread FROM messages WHERE chat=? AND ${unreadLive}
       AND ${messageTime} >= ? AND (${messageTime}, seq) > (?,?)`)
+    const after = (chat, { instant, seq = 0 }) => newer.get(chat, instant, instant, seq).unread
     return chat => {
-      if (isUnplaced(chat)) return 0
-      const seen = lastSeen.get(chat)
-      const instant = seen?.instant ?? ''
-      return newer.get(chat, instant, instant, seen?.seq ?? 0).unread
+      const start = first.get(chat)
+      if (!start || isUnplaced(chat)) return 0
+      const seen = lastSeen.get(chat, start.instant)
+      const unread = after(chat, seen ?? start)
+      if (seen || unread === total.get(chat).unread) return unread
+      // Something came late and is older than the first one.
+      return after(chat, lastSeen.get(chat, '') ?? { instant: '' })
     }
   }
 
   unreadMessages({ id, unread }) {
-    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadRow} ${newestFirst} LIMIT ?`)
+    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.chat=? AND ${unreadLive} ${newestFirst} LIMIT ?`)
       .iterate(id, unread).map(decode)
   }
 
@@ -284,7 +293,7 @@ export class Archive {
     }
     const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
       .all(target).map(decodeEvent)
-    const { imported, ...details } = JSON.parse(content) ?? {}
+    const { imported, from_import, ...details } = JSON.parse(content) ?? {}
     return { ...decode(fields), ...details, reactions: [...active.values()], events }
   }
 
@@ -690,7 +699,7 @@ function recordReaction(db, event, chat) {
 function replaceParts(db, target, part, replacement, time, field) {
   const row = db.prepare('SELECT text,files,content FROM messages WHERE id=?').get(target)
   if (!row) return null
-  const content = JSON.parse(row.content) ?? {}
+  const content = JSON.parse(row.content) ?? { from_import: true }
   const parts = content.parts ?? (row.text === null ? [] : [{ type: 'text', idx: 0, text: row.text }])
   const previous = parts.filter(item => item.idx === part)
   const start = parts.findIndex(item => item.idx === part)
@@ -1146,6 +1155,7 @@ export class OpenBubbles extends Reviewed {
       const loose = known && looseItem(this.db, id, table)
       const waiting = loose && !loose.live
       const imported = known && table === 'messages' && this.takeImported(id)
+      if (known && !imported && table === 'messages') this.db.prepare("UPDATE messages SET content=json_remove(content,'$.from_import') WHERE id=? AND json_extract(content,'$.from_import')").run(id)
       if (known && !imported && !waiting) return false
       const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
       if (waiting && !imported && (table === 'messages' || isHash(found.id))) return this.settleWaiting(event, table, apply, loose, found)
