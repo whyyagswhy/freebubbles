@@ -368,6 +368,26 @@ async function thenLive(t, event) {
   process.env.FAKE_MISSING = 'gone'
 }
 
+test('a live copy can use a download that replaced an interrupted file while it arrived', async t => {
+  const { home, cloud, save, offline } = box(t)
+  cloud({ messages: [photo], files: [old], downloads: { old: has(heic) } })
+  const folder = join(home, 'openbubbles/attachments')
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  writeFileSync(savedFile(folder, 'old'), heic.subarray(0, 100))
+  const provider = await receiver(t)
+  const call = provider.engine.call.bind(provider.engine)
+  provider.engine.call = async (method, ...args) => {
+    if (method === 'history-download') await provider.receive(expired(variant))
+    return call(method, ...args)
+  }
+  const result = await provider.syncHistory({ attachments: true })
+  assert.deepEqual([result.downloaded_attachments, result.failed_attachments], [0, 0])
+  provider.engine.close()
+  offline()
+  process.env.FAKE_MISSING = 'gone'
+  assert.deepEqual(save(), heic)
+})
+
 test('a saved photo still opens after a live copy of the same file that cannot be downloaded', { timeout: 60000 }, async t => {
   const { imports, save, asked, offline } = box(t)
   imports({ messages: [photo], files: [old], downloads: { old: has(heic) } }, '--attachments')

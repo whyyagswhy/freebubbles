@@ -165,8 +165,9 @@ async function download(db, directory) {
     const count = rows.reduce((marked, row) => marked + mark.run(state, path, digest, source, size, row.message, row.part, row.source).changes, 0)
     if (transfer) {
       const { target, record, entry } = transfer
-      if (target !== path && count) renameSync(target, path)
-      if (target === path && !count && !referenced.get(path, record, record, record)) discardTransfer(path, entry)
+      const needed = count || referenced.get(path, record, record, record)
+      if (target !== path && needed) renameSync(target, path)
+      if (target === path && !needed) discardTransfer(path, entry)
     }
     return count
   }), { worker: true })
