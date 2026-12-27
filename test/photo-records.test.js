@@ -410,7 +410,8 @@ test('a card saves the photo that an import kept, also when a live copy that can
   const before = asked().length
   const call = (name, args) => invoke(provider, tools.find(tool => tool.name === name), args, { access: 'read', connection: 'app' })
   const { card: { draft } } = await call('show_file', { message: 'photo' })
-  const first = await call('file_card_read', { draft, length: 100 })
+  const { version } = await call('file_card_show', { draft })
+  const first = await call('file_card_read', { draft, version, length: 100 })
   await provider.receive(expired(variant))
   const rest = await call('file_card_read', { draft, offset: 100, digest: first.digest })
   assert.deepEqual(Buffer.concat([first, rest].map(({ card }) => Buffer.from(card.data, 'base64'))), heic)

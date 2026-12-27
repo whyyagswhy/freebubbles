@@ -4,11 +4,12 @@ import { once } from 'node:events'
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { changeAccess, createKey, findConnection } from '../src/grants.js'
-import { sweepOriginals } from '../src/originals.js'
+import { readOriginal, sweepOriginals } from '../src/originals.js'
 import { openProvider } from '../src/provider.js'
 import { remoteApplication } from '../src/server.js'
 import { cli, isolate, liveFixture } from './support.js'
@@ -78,9 +79,11 @@ async function remote(t, mode = 'live') {
     }
     const read = async (draft, { from = 0, until = Infinity, digest } = {}) => {
       const found = []
+      const { version, error } = await call('file_card_show', { draft })
+      if (error) return { error }
       let at = from
       for (let size = Infinity; at < Math.min(size, until);) {
-        const part = await call('file_card_read', { draft, offset: at, digest })
+        const part = await call('file_card_read', { draft, offset: at, digest, version })
         if (part.error) return part
         if (part.state) continue
         assert.ok(part.text.length < 300, 'the model part of an answer has no bytes')
@@ -198,6 +201,71 @@ test('a file that is unsent or replaced halfway gives no more bytes, and its cop
   assert.equal(box.files().length, 1)
 })
 
+// Another program that writes to the store, so that everything here that writes has to wait.
+function busy(t, box) {
+  const other = new DatabaseSync(box.provider.db.location())
+  t.after(() => other.close())
+  other.exec('BEGIN IMMEDIATE')
+  return other
+}
+
+const reader = ({ provider }) => {
+  const { connection } = provider.db.prepare('SELECT connection FROM originals').get()
+  return args => readOriginal({ provider, connection }, { offset: 0, length: 1000, ...args })
+}
+
+test('a file that changes during the last step of an answer gives nothing', slow, async t => {
+  const box = await remote(t)
+  const app = await box.app(await box.key())
+  const photo = await app.open(4)
+  const read = reader(box)
+  const { version } = await app.call('file_card_show', { draft: photo })
+  await app.read(photo)
+  const preview = read({ draft: photo, preview: true, version })
+  await nextTurn()
+  box.provider.record(unsend(4))
+  await assert.rejects(preview, { code: 'file_gone' })
+
+  const draft = await app.open(1)
+  const { digest } = await app.read(draft)
+  box.provider.db.prepare('UPDATE originals SET touched=touched-120000').run()
+  const other = busy(t, box)
+  const part = read({ draft, digest })
+  await sleep(50)
+  other.prepare("UPDATE attachments SET source=? WHERE message='files' AND part=1").run(JSON.stringify({ inline: Buffer.from('new').toString('base64') }))
+  other.exec('COMMIT')
+  await assert.rejects(part, { code: 'file_changed' })
+})
+
+test('a card never saves a file that was replaced after the card showed it', slow, async t => {
+  const box = await remote(t)
+  const app = await box.app(await box.key())
+  const draft = await app.open(1)
+  const read = reader(box)
+  const { version } = await app.call('file_card_show', { draft })
+  box.provider.db.prepare("UPDATE attachments SET name='other.txt', source=? WHERE message='files' AND part=1").run(JSON.stringify({ inline: Buffer.from('new').toString('base64') }))
+  await assert.rejects(read({ draft, version }), { code: 'file_changed' })
+  await assert.rejects(read({ draft }), { code: 'file_changed' })
+  assert.deepEqual(box.files(), [])
+  const now = await app.call('file_card_show', { draft })
+  assert.deepEqual([now.name, (await app.read(draft)).bytes.toString()], ['other.txt', 'new'])
+})
+
+test('cleanup keeps a copy that is used while the cleanup waits', slow, async t => {
+  const box = await remote(t)
+  const app = await box.app(await box.key())
+  for (const part of [1, 4]) await app.read(await app.open(part))
+  box.provider.db.prepare('UPDATE originals SET touched=touched-?').run(31 * 60000)
+  const other = busy(t, box)
+  const swept = sweepOriginals(box.provider)
+  await sleep(50)
+  other.prepare('UPDATE originals SET touched=? WHERE part=4').run(Date.now())
+  other.exec('COMMIT')
+  await swept
+  assert.deepEqual(box.provider.db.prepare('SELECT part FROM originals WHERE digest IS NOT NULL').all().map(({ part }) => part), [4])
+  assert.equal(box.files().length, 1)
+})
+
 test('a pause or removal halfway stops the file, and after a resume it goes on', slow, async t => {
   const box = await remote(t)
   const app = await box.app(await box.key())
@@ -279,7 +347,8 @@ test('a download that takes longer than one answer goes on, and a file that is u
     return withAttachment.apply(this, args)
   }
   const draft = await app.open(1)
-  assert.equal((await app.call('file_card_read', { draft })).state, 'downloading')
+  const { version } = await app.call('file_card_show', { draft })
+  assert.equal((await app.call('file_card_read', { draft, version })).state, 'downloading')
   const waiting = app.read(draft)
   await sleep(50)
   box.provider.record(unsend(1))
@@ -298,7 +367,8 @@ test('a card that ends during its download leaves no copy', slow, async t => {
     return withAttachment.apply(this, args)
   }
   const draft = await app.open(1)
-  assert.equal((await app.call('file_card_read', { draft })).state, 'downloading')
+  const { version } = await app.call('file_card_show', { draft })
+  assert.equal((await app.call('file_card_read', { draft, version })).state, 'downloading')
   const waiting = app.read(draft)
   await sleep(50)
   await box.end('remove')
@@ -313,12 +383,14 @@ test('a photo has a small preview, also in HEIC, and the original stays HEIC', s
   const box = await remote(t)
   const app = await box.app(await box.key())
   const draft = await app.open(4)
-  const { card: { image }, text } = await app.call('file_card_read', { draft, preview: true })
+  const { version } = await app.call('file_card_show', { draft })
+  const { card: { image }, text } = await app.call('file_card_read', { draft, preview: true, version })
   assert.equal(image.mimeType, 'image/jpeg')
   assert.equal(Buffer.from(image.data, 'base64').readUInt16BE(), 0xffd8)
   assert.ok(image.data.length < 140000 && text.length < 100)
   assert.ok((await app.read(draft)).bytes.equals(heic))
-  assert.equal((await app.call('file_card_read', { draft: await app.open(1), preview: true })).error.code, 'not_a_photo')
+  const lease = await app.open(1)
+  assert.equal((await app.call('file_card_read', { draft: lease, preview: true, version: (await app.call('file_card_show', { draft: lease })).version })).error.code, 'not_a_photo')
 })
 
 test('a file that a search finds, and one that was just sent from a card, can be shown and saved', slow, async t => {

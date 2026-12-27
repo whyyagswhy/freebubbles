@@ -162,8 +162,8 @@ async function cardSaves(t) {
   return async message => {
     const call = (name, args) => invoke(provider, tools.find(tool => tool.name === name), args, { access: 'read', connection: 'app' })
     const { name: told, card: { draft } } = await call('show_file', { message })
-    const { name, type } = await call('file_card_show', { draft })
-    const { card } = await call('file_card_read', { draft })
+    const { name, type, version } = await call('file_card_show', { draft })
+    const { card } = await call('file_card_read', { draft, version })
     assert.equal(told, name)
     assert.equal(Buffer.from(card.data, 'base64').toString(), message)
     return { name, type }

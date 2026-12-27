@@ -85,7 +85,7 @@ async function load() {
 
 async function read(args, stopped = () => false) {
   for (;;) {
-    const answer = await tool('file_card_read', args)
+    const answer = await tool('file_card_read', { ...args, version: file.version })
     if (answer.state !== 'downloading' || stopped()) return answer
   }
 }
@@ -99,6 +99,7 @@ async function showPhoto() {
     $('photo').replaceChildren(image)
   } catch (error) {
     if (error.code === 'file_gone') return refuse('Not available', error)
+    if (error.code === 'file_changed') return load()
     plain()
   }
 }

@@ -67,7 +67,7 @@ export async function describeOriginal({ provider, people, connection }, { draft
   const { sender, time, files } = provider.message({ chat: row.chat, target: row.message })
   return { name: nameFor(file), type: typeFor(file), size: file.size, photo: kindOf(file) === 'photo' || undefined,
     live_photo: files.find(item => item.part === file.part)?.live_photo, from: sender === 'me' ? undefined : people.name(sender), time: isoSeconds(time),
-    most, part_size: partSize }
+    version: version(file), most, part_size: partSize }
 }
 
 function isStaged(provider, row, file) {
@@ -125,24 +125,31 @@ function readPart(path, offset, length) {
   }
 }
 
-export async function readOriginal(context, { draft, preview, offset, length, digest }) {
+export async function readOriginal(context, { draft, preview, offset, length, digest, version: shown }) {
   const { provider } = context
-  let row = find(context, draft)
-  let file = await current(provider, row)
-  check(!(file.size > most), 'too_large', `The limit is ${most / 1024 ** 2} MiB.`)
-  if (!isStaged(provider, row, file)) {
-    if (!await waitForBytes(provider, row)) return { state: 'downloading' }
-    row = find(context, draft)
-    file = await current(provider, row)
-    if (!isStaged(provider, row, file)) return { state: 'downloading' }
+  // The message can change during every wait, so this comes again after each one. The first answer must be for the file that the card shows,
+  // and the later ones for the same bytes.
+  const look = async () => {
+    const row = find(context, draft)
+    const file = await current(provider, row)
+    check(!(file.size > most), 'too_large', `The limit is ${most / 1024 ** 2} MiB.`)
+    const staged = isStaged(provider, row, file)
+    check(digest ? !staged || digest === row.digest : shown === version(file), 'file_changed', 'This file changed in the message. Look at it again before you save it.')
+    return { row, file, staged }
   }
-  if (row.touched < Date.now() - 60000) await change(provider, () => provider.db.prepare('UPDATE originals SET touched=? WHERE id=?').run(Date.now(), row.id))
-  const path = stagedPath(provider.storage, row.id)
+  const { id, touched } = find(context, draft)
+  if (touched < Date.now() - 60000) await change(provider, () => provider.db.prepare('UPDATE originals SET touched=? WHERE id=?').run(Date.now(), id))
+  let seen = await look()
+  if (!seen.staged && await waitForBytes(provider, seen.row)) seen = await look()
+  const { row, file, staged } = seen
+  if (!staged) return { state: 'downloading' }
+  const path = stagedPath(provider.storage, id)
   if (preview) {
     check(kindOf(file) === 'photo', 'not_a_photo', 'Only a photo has a preview.')
-    return { card: { image: await shrink(path) } }
+    const image = await shrink(path)
+    await look()
+    return { card: { image } }
   }
-  check(!digest || digest === row.digest, 'file_changed', 'This file changed in the message. Look at it again before you save it.')
   return { digest: row.digest, size: row.size, offset, card: { data: readPart(path, offset, length).toString('base64') } }
 }
 
@@ -150,17 +157,23 @@ export async function readOriginal(context, { draft, preview, offset, length, di
 export async function sweepOriginals(provider) {
   const { db } = provider
   initialize(db)
-  const rows = db.prepare('SELECT o.*, o.connection IN (SELECT secret FROM remote_access) connected FROM originals o')
-  for (const row of rows.all()) {
-    const ended = !row.connected || row.created < Date.now() - cardLife
-    if (ended) {
-      await change(provider, () => {
-        forgetBytes(provider, row)
-        db.prepare('DELETE FROM originals WHERE id=?').run(row.id)
-      })
-    } else if (!downloading.has(row.id) && (row.digest || existsSync(stagedPath(provider.storage, row.id)))) {
-      if (row.touched < Date.now() - bytesLife) await change(provider, () => forgetBytes(provider, row))
-      else await current(provider, row).catch(() => {})
+  const find = db.prepare('SELECT o.*, o.connection IN (SELECT secret FROM remote_access) connected FROM originals o WHERE id=?')
+  const plan = id => {
+    const row = find.get(id)
+    if (!row) return {}
+    const staged = !downloading.has(id) && (row.digest || existsSync(stagedPath(provider.storage, id)))
+    return { row, staged, ended: !row.connected || row.created < Date.now() - cardLife, idle: staged && row.touched < Date.now() - bytesLife }
+  }
+  for (const { id } of db.prepare('SELECT id FROM originals').all()) {
+    const { row, staged, ended, idle } = plan(id)
+    if (!ended && !idle) {
+      if (staged) await current(provider, row).catch(() => {})
+      continue
     }
+    await change(provider, () => {
+      const { ended, idle } = plan(id)
+      if (ended || idle) forgetBytes(provider, { id })
+      if (ended) db.prepare('DELETE FROM originals WHERE id=?').run(id)
+    })
   }
 }

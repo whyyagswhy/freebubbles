@@ -375,7 +375,7 @@ export const tools = [
     name: 'file_card_read', card: 'app', page: 'show-file', reviewed: true, engine: true,
     title: 'File card: get the original',
     description: 'For the file card only. Returns the next part of the original after the owner chooses to save it, or a small preview of a photo.',
-    schema: { draft, preview: z.boolean().optional(), offset: cursor.default(0), length: z.int().min(1).max(partSize).default(partSize), digest: digest.optional() },
+    schema: { draft, preview: z.boolean().optional(), offset: cursor.default(0), length: z.int().min(1).max(partSize).default(partSize), digest: digest.optional(), version: digest.optional() },
     call: readOriginal
   },
   {
