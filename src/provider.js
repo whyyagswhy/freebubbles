@@ -27,6 +27,7 @@ const unindexed = /[\u0130\u0307\0]/ // Lower case turns İ into two characters,
 const sendLimitMs = 120000
 const checkEveryMs = 15000
 const smsAnswerMs = 15000
+const unclaimedMs = 120000
 const receiverLock = 'receiver.lock'
 const decodeEvent = row => ({ ...row, data: JSON.parse(row.data) })
 
@@ -476,6 +477,13 @@ async function copySaved(db, { state, digest, size }, record, limit, temp) {
   return false
 }
 
+const stamp = path => {
+  const { ino, size, mtimeMs } = lstatSync(path, { throwIfNoEntry: false }) ?? {}
+  return [path, ino, size, mtimeMs].join()
+}
+const fileStamps = ({ path, jpeg, video }) => new Map([path, jpeg, video].filter(Boolean).map(file => [file, stamp(file)]))
+const unchanged = files => [...files].every(([path, known]) => stamp(path) === known)
+
 async function inWorkFolder(use) {
   const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
   try {
@@ -816,6 +824,7 @@ export class OpenBubbles extends Reviewed {
   get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
   #stopping = new AbortController()
   #sending = new Map()
+  #saves = new Map()
   engine = new Engine()
 
   tapbackRetry(action, { implicit = false, claiming = false } = {}) {
@@ -1378,10 +1387,15 @@ export class OpenBubbles extends Reviewed {
     return this.db.prepare('SELECT min(part) part FROM attachments WHERE message=?').get(message).part
   }
 
-  async withAttachment({ chat, target, part = this.firstPart(target) }, limit, use) {
+  attachment({ chat, target, part = this.firstPart(target) }, limit) {
     const row = this.db.prepare(`SELECT a.* FROM attachments a
       JOIN messages m ON m.id=a.message WHERE m.chat=? AND a.message=? AND a.part=?`).get(chat, target, part)
     checkAttachment(row, limit)
+    return row
+  }
+
+  async withAttachment(ref, limit, use) {
+    const row = this.attachment(ref, limit)
     return inWorkFolder(async temp => {
       const { video, ...source } = JSON.parse(row.source)
       const reused = source.cloud && await copySaved(this.db, row, source.cloud, limit, temp)
@@ -1396,7 +1410,35 @@ export class OpenBubbles extends Reviewed {
     })
   }
 
-  async saveAttachment({ out, ...ref }) {
+  // A client can stop waiting for a large file and ask again. That call takes over the save that nobody waits for any more.
+  // A finished one is only kept for a short time, so that a later request saves a new copy.
+  async saveAttachment({ signal, ...ref }) {
+    const { message, part, source } = this.attachment(ref, { size: saveLimit })
+    const key = createHash('sha256').update(JSON.stringify([message, part, source, ref.out])).digest('hex')
+    let save = this.#saves.get(key)
+    if (!save?.signal?.aborted || (save.files && !unchanged(save.files))) {
+      save = { result: this.downloadTo(ref) }
+      this.#saves.set(key, save)
+    }
+    save.signal = signal
+    const forget = () => {
+      clearTimeout(save.timer)
+      if (this.#saves.get(key) === save) this.#saves.delete(key)
+    }
+    let result
+    try {
+      result = await save.result
+      return result
+    } finally {
+      if (!save.signal?.aborted || !result || result.problem) forget()
+      else if (!save.files) {
+        save.files = fileStamps(result)
+        save.timer = setTimeout(forget, unclaimedMs).unref()
+      }
+    }
+  }
+
+  async downloadTo({ out, ...ref }) {
     const chosen = out && destination(out)
     return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
       const path = chosen ?? destination(out ?? freeName(file.name), file.name)

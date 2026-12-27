@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { check } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
 import { invoke, tools } from '../src/tools.js'
 import { cli, connect, liveFixture, service, stored } from './support.js'
@@ -277,4 +278,102 @@ test('a Live Photo is one file that saves its photo, a JPEG and its video side b
   assert.match(half.problem, /video could not be downloaded/)
   assert.equal(half.jpeg, undefined)
   assert.deepEqual(cli('message', 'mms').files, [{ part: 1, name: 'cat.jpg', mime: 'image/jpeg', size: 3 }])
+})
+
+test('asking again for a file after a client stopped waiting takes over the first save', { timeout: 30000 }, async t => {
+  fixture(t)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const send = provider.engine.call.bind(provider.engine)
+  let gate = Promise.withResolvers()
+  let downloads = 0
+  let refused = false
+  provider.engine.call = async (method, params) => {
+    if (method === 'download') {
+      downloads++
+      await gate.promise
+      check(!refused, 'download_failed', 'No.')
+    }
+    return send(method, params)
+  }
+  const tool = tools.find(tool => tool.name === 'save_attachment')
+  function ask(input = {}) {
+    const client = new AbortController()
+    const saved = invoke(provider, tool, { message: 'files', part: 2, ...input }, { local: true, signal: client.signal })
+    saved.catch(() => {})
+    return { leave: () => client.abort(), saved }
+  }
+  const release = () => gate.resolve()
+  const hold = () => { gate = Promise.withResolvers(); downloads = 0 }
+
+  const [first, second, third] = [ask(), ask(), ask({ part: 4 })]
+  release()
+  const names = (await Promise.all([first.saved, second.saved, third.saved])).map(({ path }) => path)
+  assert.equal(new Set(names).size, 3, 'clients that still wait each get their own file')
+  assert.equal(downloads, 3)
+
+  hold()
+  const slow = ask()
+  slow.leave()
+  const joined = ask()
+  joined.leave()
+  const last = ask()
+  release()
+  const { path } = await last.saved
+  assert.equal(downloads, 1)
+  assert.equal(readFileSync(path, 'utf8'), 'largelarg')
+  assert.deepEqual(await slow.saved, await last.saved)
+  assert.notEqual((await ask().saved).path, path, 'a new request after an answer saves a new copy')
+
+  hold()
+  const gone = ask({ out: 'gone.png' })
+  gone.leave()
+  release()
+  const left = await gone.saved
+  assert.deepEqual(await ask({ out: 'gone.png' }).saved, left, 'a save that finished for nobody is handed over')
+  assert.equal(downloads, 1)
+  assert.equal((await ask({ out: 'gone.png' }).saved.catch(error => error)).code, 'file_exists')
+
+  for (const change of [path => rmSync(path), path => writeFileSync(path, 'something else')]) {
+    const lost = ask()
+    lost.leave()
+    const old = await lost.saved
+    change(old.path)
+    downloads = 0
+    assert.equal(readFileSync((await ask().saved).path, 'utf8'), 'largelarg')
+    assert.equal(downloads, 1, 'a file that was removed or changed is saved again')
+  }
+
+  hold()
+  refused = true
+  const failing = ask()
+  failing.leave()
+  const waiting = ask()
+  release()
+  assert.equal((await waiting.saved.catch(error => error)).code, 'download_failed')
+  refused = false
+  assert.equal((await ask().saved).size, 9, 'a failed save is not handed over')
+  assert.equal(downloads, 2)
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const abandoned = ask()
+  abandoned.leave()
+  const { path: early } = await abandoned.saved
+  t.mock.timers.tick(119000)
+  const claimed = await ask().saved
+  assert.equal(claimed.path, early, 'a retry soon after the save gets it')
+  const forgotten = ask()
+  forgotten.leave()
+  const { path: old } = await forgotten.saved
+  t.mock.timers.tick(121000)
+  assert.notEqual((await ask().saved).path, old, 'a much later request saves a new copy')
+  assert.equal(readFileSync(old, 'utf8'), 'largelarg')
+  t.mock.timers.reset()
+
+  const unsent = ask({ part: 4 })
+  unsent.leave()
+  await unsent.saved
+  provider.db.prepare("DELETE FROM attachments WHERE message='files' AND part=4").run()
+  assert.equal((await ask({ part: 4 }).saved.catch(error => error)).code, 'unknown_attachment')
 })
