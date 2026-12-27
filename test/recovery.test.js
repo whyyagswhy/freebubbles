@@ -424,6 +424,63 @@ test('during an import a file goes out on the first try and an approval waits fo
   await pages
 })
 
+test('an import goes on while an agent keeps asking for the status', { timeout: 30000 }, async t => {
+  box(t)
+  const owner = open(t)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.ready && owner.engine.server)
+  const agent = open(t)
+  await agent.connect()
+  await agent.sms()
+  let imported = false
+  const running = owner.syncHistory().then(() => { imported = true })
+  for (let i = 0; i < 12 && !imported; i++) {
+    await sleep(500)
+    await agent.sms()
+  }
+  assert.ok(imported, 'twelve status checks held the import back')
+  await running
+})
+
+test('an import still waits for each step of an SMS with a photo', { timeout: 30000 }, async t => {
+  const home = box(t)
+  process.env.FAKE_PHONE = 'tel:+15550100008,tel:+15550100009'
+  const owner = open(t)
+  owner.stayOnline({ owner: true })
+  await until(() => owner.engine.ready && owner.engine.server)
+  const agent = open(t)
+  await agent.connect()
+  const { call } = agent.engine
+  agent.engine.call = async (...args) => {
+    const result = await call.apply(agent.engine, args)
+    await sleep(200)
+    return result
+  }
+  const { engine } = owner
+  const order = []
+  const { write } = engine.output
+  engine.output.write = (line, ...rest) => {
+    order.push(JSON.parse(line).method)
+    return write.call(engine.output, line, ...rest)
+  }
+  let importing = true
+  const pages = (async () => {
+    while (importing) await engine.call('history-chats')
+  })()
+  t.after(() => { importing = false })
+  await agent.sms()
+  await until(() => order.includes('history-chats'))
+  const path = join(home, 'a.png')
+  writeFileSync(path, 'x')
+  order.length = 0
+  const context = { provider: agent, people: new People(agent.db, agent.handles), level: () => 'send' }
+  assert.equal((await act(context, 'send', { to: '+15550100001', files: [path], sms: true })).state, 'sent')
+  importing = false
+  await pages
+  assert.deepEqual(order.slice(order.indexOf('sms-status'), order.indexOf('push') + 1), ['sms-status', 'sms-status', 'upload', 'push'])
+  assert.equal(pushes().length, 1)
+})
+
 test('a send that gave up cannot be approved later, and the same text can be sent again', { timeout: 40000 }, async t => {
   box(t)
   const provider = open(t)

@@ -485,6 +485,7 @@ export class Engine {
   }
 
   // A send takes several calls. An import leaves the engine free for a moment, so that it does not get in between.
+  // A status check asks for the same phone numbers, but no send follows. It says so, or repeated checks would hold an import back.
   expectSend() {
     this.sendDue = performance.now() + 2000
   }
@@ -524,7 +525,7 @@ export class Engine {
         this.reported = result?.problem
       }
       if (pending.ack) this.ack(pending.ack)
-      if (['upload', 'sms-status'].includes(method)) this.expectSend()
+      if (method === 'upload' || (method === 'sms-status' && !params.only_status)) this.expectSend()
       return result
     } finally {
       this.pending.delete(id)
