@@ -82,12 +82,14 @@ function signInMessage(run, state) {
   const code = existsSync(codePath(state))
   const mac = `On a Mac, open Terminal and run:
    ${macCommand}
-   It copies a long code for the next step. Any real Mac works, and only this once. Apple will see this Linux machine as that Mac.`
+   It copies a private code for step 2. Use a real Mac, not a virtual machine. You need it only this once. Apple will see this Linux machine as that Mac.
+   To move the code, connect from the Mac to this machine with ssh and paste it there, or use a password manager.`
   const linux = `${place()}
    ${run} setup
-   If setup asks about access, choose send to let your agent send without asking you.
-   Enter ${code ? 'your' : 'the activation code, then your'} Apple ID, password and the six-digit code Apple shows on your other device.`
-  return `To connect iMessage, ${code ? 'one step is' : 'two steps are'} left. Use your own terminal, and never put a code or password in a chat.
+   If it asks what your agent may do, type send (read, and send without asking you), ask (read, and send after you approve each text in a terminal) or read (only read).
+   Enter ${code ? 'your' : 'the code from the Mac, then your'} Apple ID, password and the six-digit code Apple shows on your other device.
+   It may ask for the passcode of one of your Apple devices, to open old messages. Press Enter to go without them.`
+  return `To connect iMessage, ${code ? 'one step is' : 'two steps are'} left. Use your own terminal, and never put a code, password or passcode in a chat.
 
 ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n')}
 
@@ -97,7 +99,7 @@ If setup stops, run it again. It continues from there. This Linux machine has to
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()
   const state = sessionPath()
-  const send = message => ({ tell_owner: message, next: `${connected ? 'iMessage works. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
+  const send = message => ({ tell_owner: message, next: `${connected ? 'This machine is signed in to iMessage. ' : ''}Send the owner the tell_owner message, word for word, and wait for the answer. Then run ${run} status.` })
   if (!connected && !signedIn(state)) return send(signInMessage(run, state))
   if (!connected && ['not_signed_in', 'signed_out'].includes(error?.code)) {
     const { tell_owner, next } = send(signInMessage(run, state))
