@@ -292,6 +292,76 @@ function catchUp() {
   return JSON.parse(child.stdout)
 }
 
+test('an engine that closes before the request does not spend a saved-page try', async t => {
+  const chat = 'mailto:history@example.invalid'
+  const messages = Array.from({ length: 3000 }, (_, i) => ({
+    id: `sample-${String(i).padStart(4, '0')}`, chat: 'history', sender: chat,
+    time: '2025-01-01T00:00:00.000Z', text: `Sample ${i}`
+  }))
+  for (const fault of ['none', 'after dispatch', 'refusal', 'refusal then close', 'busy store', 'before dispatch']) {
+    await t.test(fault, { timeout: 30000 }, async t => {
+      const home = fixture(t)
+      process.env.FAKE_ICLOUD = join(home, 'cloud.json')
+      process.env.FAKE_LOG = join(home, 'requests')
+      const cloud = fault => writeFileSync(process.env.FAKE_ICLOUD, JSON.stringify({
+        chats: [{ id: chat, keys: ['history'], members: [chat] }], messages, page_size: 100, ...fault
+      }))
+      const historyRequests = () => requests(home).filter(line => line.startsWith('history-')).map(line => line.trim())
+      assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
+      const provider = openProvider('live')
+      t.after(async () => {
+        provider.engine.close()
+        await provider.engine.exited()
+        provider.db.close()
+      })
+      await provider.connect()
+      const run = (changes = true, patience = 0) => provider.syncHistory({ changes, patience })
+      cloud({ fail_at: '2900' })
+      await assert.rejects(run(false), { code: 'history_failed' })
+      assert.equal(historyRequests().at(-1), 'history-messages 2900')
+
+      if (fault !== 'none') {
+        const refused = fault.startsWith('refusal')
+        const lateClose = fault === 'refusal then close'
+        const busy = fault === 'busy store' ? openDatabase('openbubbles') : undefined
+        if (busy) t.after(() => busy.close())
+        cloud(refused ? { fail_at: '2900' } : fault === 'after dispatch' ? { exit_at: '2900' } : {})
+        if (fault === 'before dispatch' || busy || lateClose) {
+          const { engine } = provider
+          const call = engine.call.bind(engine)
+          let attempts = 0
+          t.mock.method(engine, 'call', async (method, ...args) => {
+            if (method === 'history-messages' && ++attempts >= (lateClose ? 2 : 1)) {
+              busy?.exec('BEGIN IMMEDIATE')
+              engine.child.kill('SIGKILL')
+              await engine.exited()
+            }
+            return call(method, ...args)
+          })
+        }
+        const before = historyRequests().length
+        await assert.rejects(run(true, lateClose ? 2000 : 0), { code: fault === 'refusal' ? 'history_failed' : 'engine_closed' })
+        busy?.exec('ROLLBACK')
+        assert.deepEqual(historyRequests().slice(before), fault === 'before dispatch' || busy ? [] : ['history-messages 2900'])
+        if (fault !== 'refusal') await provider.online()
+      }
+
+      cloud({})
+      const before = historyRequests().length
+      assert.equal((await run()).imported_messages, messages.length)
+      const recovered = historyRequests().slice(before)
+      assert.deepEqual(provider.db.prepare('SELECT id, chat, sender, time, text FROM messages WHERE chat=? ORDER BY id').all(chat)
+        .map(row => ({ ...row })), messages.map(row => ({ ...row, chat })))
+      assert.equal((await run()).imported_messages, 0)
+      t.diagnostic(`${recovered.length} successful page requests after recovery`)
+      const replay = !['none', 'before dispatch'].includes(fault)
+      assert.deepEqual(recovered, replay ? ['history-chats', 'history-messages',
+        ...Array.from({ length: 29 }, (_, i) => `history-messages ${(i + 1) * 100}`), 'history-attachments']
+        : ['history-messages 2900', 'history-attachments'])
+    })
+  }
+})
+
 for (const [scenario, since, previous] of [
   ['first dated import', ['--since', '2024-06-01']],
   ['earlier dated reimport', ['--since', '2024-06-01'], ['--since', '2025-06-01']],

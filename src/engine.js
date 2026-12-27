@@ -489,7 +489,7 @@ export class Engine {
     this.sendDue = performance.now() + 2000
   }
 
-  async call(method, params = {}) {
+  async call(method, params = {}, onDispatch) {
     const history = method.startsWith('history-')
     const deadline = performance.now() + 20000
     while (!this.failure && (this.pending.size || (history && (this.queued || performance.now() < this.sendDue)))) {
@@ -515,6 +515,7 @@ export class Engine {
       else this.close(error)
     }, method === 'history-download' ? 1800000 : slow ? 300000 : params.service === 'sms' ? 120000 : 60000)
     try {
+      onDispatch?.()
       this.output.write(JSON.stringify({ id, method, ...params }) + '\n')
       const result = await pending.promise
       if (method === 'status') {

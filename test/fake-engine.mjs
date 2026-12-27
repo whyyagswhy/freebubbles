@@ -156,8 +156,9 @@ for await (const line of requestLines()) {
       emit({ id, result: { items, next: null } })
     }
   } else if (method === 'history-messages' && process.env.FAKE_ICLOUD) {
-    const { messages, page_size = Infinity } = icloud()
-    if (!messages || (token && process.env.FAKE_FAILURE === 'history_failed')) emit({ id, error: 'history_failed' })
+    const { messages, page_size = Infinity, fail_at, exit_at } = icloud()
+    if (token && token === exit_at) process.exit(1)
+    if (!messages || (token && (token === fail_at || process.env.FAKE_FAILURE === 'history_failed'))) emit({ id, error: 'history_failed' })
     else {
       const start = Number(token ?? 0)
       const end = start + page_size
