@@ -22,8 +22,8 @@ const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.
   json_extract(m.content,'$.voice') voice`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 // The echo of a send has the message ID that its request stored before it went out. The same words count only in the chat of the request,
-// and only if it has no ID, as before 0.6.0, or is an SMS: nobody has seen which ID the iPhone gives one that it reports back.
-const mayBeEcho = `(json_extract(result,'$.message') IS NULL OR json_extract(action,'$.service')='sms')
+// and only if it has no ID, as before 0.6.0, or the message could be an SMS that the iPhone reported back with a different ID.
+const mayBeEcho = `(json_extract(result,'$.message') IS NULL OR (json_extract(action,'$.service')='sms' AND m.service IS NOT 'imessage'))
   AND m.chat=coalesce(json_extract(result,'$.chat'), json_extract(action,'$.chat'), json_extract(action,'$.destination.members[0]'), m.chat)`
 const newestFirst = `ORDER BY ${messageTime} DESC, seq DESC`
 const reactionSequence = "coalesce(json_extract(content,'$.reaction_seq'),seq)"
