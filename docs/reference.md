@@ -31,6 +31,8 @@ freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
 
+By default, `wait` starts from now. The terminal shows `Cursor: N` even if no messages arrive. Run `freebubbles wait --after N` with that number to include messages that arrived between waits.
+
 ## Connection
 
 `status`, an empty `wait` and `chats --unread` tell a quiet time from an outage:
