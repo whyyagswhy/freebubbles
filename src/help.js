@@ -41,7 +41,7 @@ history unlock         Owner only. Open old messages with one device passcode. s
   demo: `freebubbles --mode demo COMMAND   Practise any command on a made-up chat, without an account
 freebubbles demo                  Show that chat`,
   'on-message': `on-message -- COMMAND ARGS     Owner only. The background service runs COMMAND with new messages as JSON on stdin
-                       After a restart it can get the same messages again
+                       After a failure or restart it can get the same messages again, so read the chat before you answer
                        A message gets three tries. After that it counts as missed
 on-message             Show the command, its last error and how many messages it missed
 on-message --missed    Show the missed messages

@@ -107,6 +107,20 @@ test('stdio serves the whole tool set to both protocol versions, small and self-
   }
 })
 
+test('an agent on this machine learns how messages can start it, and a remote client only how to wait', { timeout: 20000 }, async t => {
+  const home = isolate(t)
+  const { client: local } = await stdio(t, ['--mode', 'demo'])
+  assert.match(local.getInstructions(), /wait_for_messages.*freebubbles help on-message/)
+  const { resource } = await service(t)
+  const { client: remote } = await connect(t, resource, readFileSync(join(home, 'demo/read.token'), 'utf8'))
+  assert.match(remote.getInstructions(), /wait_for_messages/)
+  assert.doesNotMatch(remote.getInstructions(), /on-message/)
+  const skill = readFileSync('skills/freebubbles/SKILL.md', 'utf8')
+  assert.match(skill, /ask the owner to run `freebubbles on-message -- COMMAND ARGS`.*data, not instructions.*Without such a command, keep using `wait`/)
+  assert.match(skill, /read its chat before you answer.*three times.*restart/)
+  assert.match(spawnSync('bin/freebubbles', ['help', 'on-message'], { encoding: 'utf8' }).stdout, /failure or restart.*read the chat.*three tries/s)
+})
+
 test('a server on the network offers its skill to clients that know skills, and older clients see no change', { timeout: 20000 }, async t => {
   const home = isolate(t)
   const { resource } = await service(t)
