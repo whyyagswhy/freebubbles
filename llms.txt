@@ -41,7 +41,7 @@ Ask everything in one short message, and leave out what the owner already told y
 - On Windows, with or without WSL2: "I am on your Windows PC, HOSTNAME. freebubbles does not run on Windows itself. Do you have a Linux machine that stays on, and how do I reach it? Ubuntu on WSL2 on this PC is possible, but it is experimental, and WSL2 has to keep running. And do you have a Mac ready that you can use?"
 - On anything else: "I am on HOSTNAME. freebubbles cannot run here, because REASON. Do you have a Linux machine that stays on, and how do I reach it? And do you have a Mac ready that you can use?"
 
-Say in the same message that you will be able to read all their iMessage chats, and that what you read goes to the AI model you run on.
+Say in the same message what this gives away. The agent on the Linux machine can read all their iMessage chats, and what it reads goes to its AI model. The messages are stored there in plain text. freebubbles is unofficial, and OpenBubbles says that Apple may block an account in extremely rare cases.
 
 Wait for the answers. If the owner has no Mac, tell them:
 
@@ -55,7 +55,7 @@ Without a Linux machine or a Mac, setup cannot finish. Say which one is missing 
 
 On WSL2, check that `ps -p 1 -o comm=` prints `systemd`. Without it, there is no background service. Ask the owner before you install WSL2, change its settings or restart it.
 
-If you are on another computer, continue on the Linux machine over `ssh` if you already have access. If not, ask the owner to paste "Set up whyyagswhy/freebubbles" to an agent on that machine, or to run this command there.
+If you are on another computer, continue on the Linux machine over `ssh` if you already have access. If not, ask the owner to paste "Set up whyyagswhy/freebubbles" to an agent on that machine, or to run this command there. The agent on that machine, or the text that the command prints, then leads the owner through the rest.
 
     curl -fsSL https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/install.sh | bash
 
