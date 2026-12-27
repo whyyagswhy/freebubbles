@@ -171,16 +171,16 @@ export function formatOutput(command, result) {
     case 'read':
     case 'search':
     case 'wait': {
-      const lines = result.messages.map(formatMessage)
-      if (!lines.length) {
-        lines.push(`${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`)
-      } else {
-        if (command === 'read') lines.unshift(label(result.name, result.chat))
-        if (result.older) lines.push(`Older: --before ${result.older}`)
-        if (result.newer) lines.push(`Newer: --around ${clean(result.newer)}`)
+      const cursor = result.cursor !== undefined ? [`Cursor: ${result.cursor}`] : []
+      if (!result.messages.length) {
+        const empty = `${command === 'search' ? 'No matching messages' : 'No messages'}${result.name ? ` in ${clean(result.name)}` : ''}.`
+        return [empty, ...formatProblem(result), ...(command === 'wait' ? cursor : [])].join('\n')
       }
-      if (result.cursor !== undefined && (command === 'wait' || result.messages.length)) lines.push(`Cursor: ${result.cursor}`)
-      lines.push(...formatProblem(result))
+      const lines = result.messages.map(formatMessage)
+      if (command === 'read') lines.unshift(label(result.name, result.chat))
+      if (result.older) lines.push(`Older: --before ${result.older}`)
+      if (result.newer) lines.push(`Newer: --around ${clean(result.newer)}`)
+      lines.push(...cursor, ...formatProblem(result))
       return lines.join('\n')
     }
     case 'send':
