@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, cloudRecords, handles, indexSenders, intact, memberGroup, messageTime, reactionLabel, recordFailed, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { check, cloudRecords, handles, indexSenders, intact, memberGroup, messageTime, provenWhole, reactionLabel, recordFailed, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, isEvent, noteLoose, oldSenders, placeHistory, readAhead } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -116,9 +116,22 @@ async function fetchFile(db, record, path) {
   }
 }
 
+async function leftFile(db, listed, path) {
+  try {
+    const digest = await savedDigest(path)
+    if (!digest || !await provenWhole(db, listed, path)) return
+    chmodSync(path, 0o600)
+    return digest
+  } catch {}
+}
+
 async function fetchAny(db, directory, row) {
-  for (const { record, source, size } of cloudRecords(db, row)) {
-    const path = savedFile(directory, record)
+  const records = cloudRecords(db, JSON.parse(row.source)).map(listed => ({ ...listed, path: savedFile(directory, listed.record) }))
+  for (const { path, source, size, ...listed } of records) {
+    const digest = await leftFile(db, listed, path)
+    if (digest) return { state: 'downloaded', path, digest, source, size }
+  }
+  for (const { record, path, source, size } of records) {
     const { digest, retry } = await fetchFile(db, record, path)
     if (digest) return { state: 'downloaded', path, digest, source, size }
     if (!retry) return
