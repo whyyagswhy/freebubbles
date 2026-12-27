@@ -93,7 +93,7 @@ const uploads = new Map()
 let joined = false
 
 // Holds a request until the test lets it go on. Meanwhile the test can deliver events.
-async function hold(gate) {
+async function passGate(gate) {
   if (!gate) return
   // The file exists for a moment before its content does.
   const answer = () => existsSync(gate) && readFileSync(gate, 'utf8')
@@ -231,7 +231,7 @@ for await (const line of requestLines()) {
     ], next: null } })
     else emit({ id, error: 'invalid_request' })
   } else if (method === 'upload') {
-    await hold(process.env.FAKE_UPLOAD_GATE)
+    await passGate(process.env.FAKE_UPLOAD_GATE)
     const { path, name, mime, uti } = request
     if (process.env.FAKE_FAILURE === 'upload_failed' || name === process.env.FAKE_MISSING) {
       emit({ id, error: 'upload_failed' })
@@ -269,7 +269,7 @@ for await (const line of requestLines()) {
     writeFileSync(path, bytes)
     emit({ id, result: { size: bytes.length } })
   } else if (method === 'push') {
-    await hold(process.env.FAKE_PUSH_GATE)
+    await passGate(process.env.FAKE_PUSH_GATE)
     const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject, sender, group_name, group_id } = request
     const sent = request.parts
     const sms = service === 'sms'
