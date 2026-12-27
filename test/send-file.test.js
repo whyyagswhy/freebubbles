@@ -19,6 +19,7 @@ const cardType = 'text/html;profile=mcp-app'
 const cards = { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [cardType] } } }
 const modern = { pin: '2026-07-28' }
 const cardTools = ['attach_file', 'file_card_status', 'file_card_upload', 'file_card_send']
+const showTools = ['show_file', 'file_card_show', 'file_card_read']
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const slow = { timeout: 120000 }
 
@@ -105,7 +106,11 @@ test('only a remote app that shows cards and may send gets the file card, and ev
     const { client } = await box.app(writer, { version })
     const { tools } = await client.listTools()
     assert.deepEqual(tools.map(tool => tool.name).filter(name => cardTools.includes(name)), cardTools)
-    assert.deepEqual(tools.filter(tool => !cardTools.includes(tool.name)), (await before.client.listTools()).tools)
+    const usual = (await before.client.listTools()).tools
+    assert.ok(usual.every(tool => tool.title && tool.annotations.title === tool.title))
+    assert.ok(tools.every(tool => tool.title && !tool.annotations.title))
+    assert.deepEqual(tools.filter(tool => ![...cardTools, ...showTools].includes(tool.name)),
+      usual.map(({ annotations: { title, ...annotations }, ...tool }) => ({ ...tool, annotations })))
     const byName = Object.fromEntries(tools.map(tool => [tool.name, tool]))
     const { ui } = byName.attach_file._meta
     assert.deepEqual(ui.visibility, ['model'])

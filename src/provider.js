@@ -613,9 +613,14 @@ export class Simulator extends Reviewed {
     return accept ? this.claim(item, 'simulated', action => this.simulate(action)) : this.deny(item)
   }
 
-  async withAttachment({ target, part = 0 }, limit, use) {
+  attachment({ target, part = 0 }, limit) {
     const file = this.message(this.locate(target)).files?.[part]
     checkAttachment(file, limit)
+    return { ...file, part }
+  }
+
+  async withAttachment(ref, limit, use) {
+    const file = this.attachment(ref, limit)
     return inWorkFolder(temp => {
       writeFileSync(temp, this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(file.digest).bytes, { mode: 0o600 })
       return use(temp, file)

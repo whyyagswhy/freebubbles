@@ -84,6 +84,7 @@ export function owner(command, id, answer = command === 'deny' ? 'n' : 'y') {
 export async function service(t, { mode = 'demo', write = true, shared } = {}) {
   const provider = shared ?? openProvider(mode)
   const listener = createServer()
+  listener.keepAliveTimeout = 120000
   listener.listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const port = listener.address().port

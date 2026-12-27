@@ -437,6 +437,10 @@ export function openDatabase(mode) {
       id TEXT PRIMARY KEY, connection TEXT NOT NULL, first TEXT UNIQUE NOT NULL, request TEXT NOT NULL, target TEXT NOT NULL, shown TEXT NOT NULL,
       digest TEXT, name TEXT, size INTEGER, received INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, touched INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS originals (
+      id TEXT PRIMARY KEY, connection TEXT NOT NULL, chat TEXT NOT NULL, message TEXT NOT NULL, part INTEGER NOT NULL,
+      version TEXT, digest TEXT, size INTEGER, created INTEGER NOT NULL, touched INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS receiver (id INTEGER PRIMARY KEY CHECK (id=1), problem TEXT);
     CREATE TABLE IF NOT EXISTS catch_up (id INTEGER PRIMARY KEY CHECK (id=1), last TEXT, failing_since TEXT);
     CREATE TABLE IF NOT EXISTS outages (since TEXT PRIMARY KEY, until TEXT, checked TEXT, recovery TEXT);

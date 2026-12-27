@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { openDatabase, savedFile } from '../src/data.js'
 import { openProvider } from '../src/provider.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -398,4 +399,22 @@ test('a saved photo that was changed, unsent or edited does not open for a live 
   assert.equal(save().code, 'download_failed')
   await thenLive(t, unsend)
   assert.equal(cli('download', 'photo').error.code, 'unknown_attachment')
+})
+
+test('a card saves the photo that an import kept, also when a live copy that cannot be downloaded comes halfway', { timeout: 60000 }, async t => {
+  const { imports, asked, offline } = box(t)
+  imports({ messages: [photo], files: [old], downloads: { old: has(heic) } }, '--attachments')
+  offline()
+  const provider = await receiver(t)
+  process.env.FAKE_MISSING = 'gone'
+  const before = asked().length
+  const call = (name, args) => invoke(provider, tools.find(tool => tool.name === name), args, { access: 'read', connection: 'app' })
+  const { card: { draft } } = await call('show_file', { message: 'photo' })
+  const { version } = await call('file_card_show', { draft })
+  const first = await call('file_card_read', { draft, version, length: 100 })
+  await provider.receive(expired(variant))
+  const rest = await call('file_card_read', { draft, offset: 100, digest: first.digest })
+  assert.deepEqual(Buffer.concat([first, rest].map(({ card }) => Buffer.from(card.data, 'base64'))), heic)
+  assert.equal(asked().length, before)
+  assert.equal(first.digest, createHash('sha256').update(heic).digest('hex'))
 })

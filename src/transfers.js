@@ -1,14 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
-import { stagedPath } from './attachments.js'
+import { partSize, stagedPath } from './attachments.js'
 import { check, retryBusy, transaction } from './data.js'
 import { initialize } from './grants.js'
+import { sweepOriginals } from './originals.js'
 import { bare } from './people.js'
 import { act, checkNamed, draftSend, fingerprint } from './send.js'
 import { requestView } from './view.js'
 
-// A part as text, with the rest of the request around it, stays below the size that the server accepts for any request.
-export const partSize = 90 * 1024
 const bytesLife = 30 * 60000
 const cardLife = 24 * 3600000
 const recordLife = 30 * 24 * 3600000
@@ -226,7 +225,7 @@ export async function sweep(provider) {
 }
 
 export function keepSwept(provider) {
-  const run = () => sweep(provider).catch(() => {})
+  const run = () => sweep(provider).then(() => sweepOriginals(provider)).catch(() => {})
   const timer = setInterval(run, 60000).unref()
   run()
   return () => {
