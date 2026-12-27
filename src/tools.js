@@ -1,12 +1,14 @@
 import { z } from 'zod'
 import { check, id, lastReceived, Problem } from './data.js'
 import { configured } from './engine.js'
+import { partSize } from './attachments.js'
+import { describeOriginal, openOriginal, readOriginal } from './originals.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
 import { countMissed } from './on-message.js'
 import { catchesUp, catchUp, nextStep, offlineStep } from './setup.js'
 import { shrink } from './photo.js'
-import { cardStatus, followCard, openCard, partSize, sendStaged, takePart } from './transfers.js'
+import { cardStatus, followCard, openCard, sendStaged, takePart } from './transfers.js'
 import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView, unreadView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
@@ -289,24 +291,23 @@ export const tools = [
     call: (context, input) => act(context, 'send', input)
   },
   {
-    name: 'attach_file', write: true, engine: true, card: 'model',
+    name: 'attach_file', write: true, engine: true, card: 'model', page: 'send-file',
     title: 'Send a photo or file',
     hints: { destructiveHint: false },
-    description: `Show the owner a card to send one photo or file to one person or a group. The owner chooses the file there and presses Send: this call sends nothing. Never ask for a link, a path or file contents.`,
-    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('As in send_message'), text: text.optional().describe('Only if the owner wants words with it'),
-      reply_to: id.optional().describe('As in send_message'),
-      sms: z.boolean().optional().describe('As in send_message'), title: id.optional().describe('As in send_message') },
+    description: `Show the owner a card to choose and send one photo or file. The owner presses Send there: this call sends nothing. Never ask for a link, a path or file contents. Fields work as in send_message.`,
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]), text: text.optional().describe('Only if the owner wants words with it'),
+      reply_to: id.optional(), sms: z.boolean().optional(), title: id.optional() },
     call: openCard
   },
   {
-    name: 'file_card_status', card: 'app', reviewed: true,
+    name: 'file_card_status', card: 'app', page: 'send-file', reviewed: true,
     title: 'File card: show its state',
     description: 'For the file card only.',
     schema: { draft },
     call: cardStatus
   },
   {
-    name: 'file_card_upload', card: 'app', write: true,
+    name: 'file_card_upload', card: 'app', page: 'send-file', write: true,
     title: 'File card: upload the chosen file',
     hints: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'For the file card only. Takes the next part of the file that the owner chose.',
@@ -315,7 +316,7 @@ export const tools = [
     call: takePart
   },
   {
-    name: 'file_card_send', card: 'app', write: true, engine: true,
+    name: 'file_card_send', card: 'app', page: 'send-file', write: true, engine: true,
     title: 'File card: send the uploaded file',
     hints: { destructiveHint: true, idempotentHint: true },
     description: 'For the file card only. Sends the uploaded file once, after the owner presses Send.',
@@ -355,6 +356,27 @@ export const tools = [
     call: ({ provider, signal }, { message, part }) =>
       provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
         async (path, { name }) => ({ name, image: await shrink(path) }), signal)
+  },
+  {
+    name: 'show_file', reviewed: true, card: 'model', page: 'show-file',
+    title: 'Show a photo or file',
+    description: `Show the owner a photo or file from a message in a card that can save the original. You get only its name and size.`,
+    schema: { message, part: cursor.optional() },
+    call: openOriginal
+  },
+  {
+    name: 'file_card_show', card: 'app', page: 'show-file', reviewed: true,
+    title: 'File card: show a file from a message',
+    description: 'For the file card only.',
+    schema: { draft },
+    call: describeOriginal
+  },
+  {
+    name: 'file_card_read', card: 'app', page: 'show-file', reviewed: true, engine: true,
+    title: 'File card: get the original',
+    description: 'For the file card only. Returns the next part of the original after the owner chooses to save it, or a small preview of a photo.',
+    schema: { draft, preview: z.boolean().optional(), offset: cursor.default(0), length: z.int().min(1).max(partSize).default(partSize), digest: digest.optional() },
+    call: readOriginal
   },
   {
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,

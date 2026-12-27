@@ -4,6 +4,8 @@ import { basename, join } from 'node:path'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import { openProvider } from '../src/provider.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -150,6 +152,38 @@ test('a name without one character that fits, or with only spaces, gets the plai
   const { photos } = received(t, { marks: { name: 'e' + '\u0301'.repeat(400) + '.txt' }, spaces: { name: '  ' }, empty: { name: '' }, dots: { name: '..' } })
   const saved = message => basename(cli('download', message, '--out', photos).path)
   assert.deepEqual(['marks', 'spaces', 'empty', 'dots'].map(saved), ['file.txt', 'file-2.txt', 'file-3.txt', 'file'])
+})
+
+// What the card hands to the app: a name for a disk that is not known here, and the bytes.
+async function cardSaves(t) {
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  return async message => {
+    const call = (name, args) => invoke(provider, tools.find(tool => tool.name === name), args, { access: 'read', connection: 'app' })
+    const { name: told, card: { draft } } = await call('show_file', { message })
+    const { name, type } = await call('file_card_show', { draft })
+    const { card } = await call('file_card_read', { draft })
+    assert.equal(told, name)
+    assert.equal(Buffer.from(card.data, 'base64').toString(), message)
+    return { name, type }
+  }
+}
+
+test('a card saves an unnamed file under a plain name with the ending of its type', { timeout: 30000 }, async t => {
+  imported(t, { jpeg: { mime: 'image/jpeg' }, movie: { uti: 'com.apple.quicktime-movie' }, bare: {}, marks: { name: '\u202E\n', mime: 'application/pdf' } })
+  const save = await cardSaves(t)
+  for (const [message, name, type] of [['jpeg', 'file.jpg', 'image/jpeg'], ['movie', 'file.mov', 'video/quicktime'], ['bare', 'file', 'application/octet-stream'], ['marks', 'file.pdf', 'application/pdf']])
+    assert.deepEqual(await save(message), { name, type })
+})
+
+test('a card cuts a long name so that it fits on every disk with what a browser adds', { timeout: 30000 }, async t => {
+  const names = { ascii: 'a'.repeat(300) + '.txt', chinese: '漢'.repeat(200) + '.txt', joined: family.repeat(60) + '.txt', sentence: 'Mr. ' + 'c'.repeat(400),
+    folders: '../../' + 'd'.repeat(300) + '/../' + 'f'.repeat(300) + '.txt', fits: '漢'.repeat(75) + '.txt' }
+  received(t, Object.fromEntries(Object.entries(names).map(([id, name]) => [id, { name }])))
+  const save = await cardSaves(t)
+  for (const [message, wanted] of [['ascii', 'a'.repeat(226) + '.txt'], ['chinese', '漢'.repeat(75) + '.txt'], ['joined', family.repeat(9) + '.txt'],
+    ['sentence', 'Mr. ' + 'c'.repeat(226)], ['folders', 'f'.repeat(226) + '.txt'], ['fits', names.fits]]) assert.equal((await save(message)).name, wanted)
 })
 
 test('the JPEG and the video of a photo with a long name are saved next to it', { timeout: 60000 }, t => {

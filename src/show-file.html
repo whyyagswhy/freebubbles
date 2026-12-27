@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A photo or file from a message</title>
+<!--card-->
+<style>
+#photo{display:grid;place-content:center;min-height:200px;border-radius:12px;background:var(--tint);color:var(--link);font-size:.882rem;font-weight:600}
+#photo:has(img){display:block;min-height:0;background:none}
+#photo img{display:block;max-width:100%;max-height:320px;border-radius:12px}
+</style>
+<main>
+  <h1>A photo or file from a message</h1>
+  <div id="photo" hidden></div>
+  <div class="row" id="file" hidden>
+    <span id="preview" aria-hidden="true"></span>
+    <div><b id="filename"></b><small id="about"></small></div>
+  </div>
+  <div id="progress" tabindex="-1" hidden><progress id="bar" max="1" aria-label="Getting the original"></progress><small id="amount"></small></div>
+  <div id="status" role="status" tabindex="-1"><strong>Getting ready</strong></div>
+  <div id="actions" hidden></div>
+</main>
+<script>
+'use strict'
+// A new run of save() makes the last one stop.
+let file, job = 0
+
+const refusals = {
+  access_ended: 'This app is no longer connected to freebubbles.',
+  card_expired: 'This card has expired. Ask for a new one in the chat.',
+  file_gone: 'The file is no longer in the message. It was unsent or replaced.',
+  too_large: 'It is too large to save from an app.'
+}
+
+function show(part) {
+  const focused = document.activeElement
+  $('file').hidden = !file
+  $('progress').hidden = part !== 'progress'
+  refocus(focused, part === 'progress' ? $('progress') : $('status').hasChildNodes() ? $('status') : $('actions').querySelector('button') ?? $('status'))
+}
+
+function refuse(title, error, again) {
+  if (error.code === 'file_gone') plain()
+  const message = refusals[error.code]
+  end(title, message ?? error.message, { bad: true }, ...(message ? [] : [['Try again', again]]))
+}
+
+function plain() {
+  $('photo').hidden = true
+  $('preview').hidden = false
+}
+
+const day = time => new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(new Date(time).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) })
+
+function describe() {
+  $('filename').textContent = file.name
+  $('about').textContent = [file.size && megabytes(file.size), file.from ? `From ${file.from}` : 'From you', day(file.time)].filter(Boolean).join(' · ')
+  $('preview').textContent = /\.(\w{1,4})$/.exec(file.name)?.[1].toUpperCase() ?? 'FILE'
+  $('preview').hidden = Boolean(file.photo)
+  $('photo').hidden = !file.photo
+}
+
+function offer(title, detail, options) {
+  job++
+  if (!host.downloadFile) return end('This app cannot save files', 'It has no save function for cards. The original stays in your messages.')
+  if (file.size > file.most) return end('Too large to save from an app', `The limit is ${megabytes(file.most)}.`)
+  end(title, detail ?? (file.live_photo && 'Saves the photo of this Live Photo, without its video.'), options, [file.photo ? 'Save original' : 'Save file', save])
+}
+
+async function load() {
+  job++
+  say('Getting ready')
+  buttons()
+  show('result')
+  try {
+    file = await insist(() => tool('file_card_show'))
+  } catch (error) {
+    return error.code ? refuse('Not available', error, load) : end('No connection', 'Your machine does not answer.', { bad: true }, ['Try again', load])
+  }
+  describe()
+  offer()
+  if (!host.downloadFile) tellModel('cannot be saved from this card, because this app has no save function for cards')
+  if (file.photo) showPhoto()
+}
+
+async function read(args, stopped = () => false) {
+  for (;;) {
+    const answer = await tool('file_card_read', args)
+    if (answer.state !== 'downloading' || stopped()) return answer
+  }
+}
+
+async function showPhoto() {
+  $('photo').textContent = 'Loading'
+  try {
+    const { card } = await read({ preview: true })
+    const image = Object.assign(new Image(), { src: `data:${card.image.mimeType};base64,${card.image.data}`, alt: `Preview of ${file.name}` })
+    await image.decode()
+    $('photo').replaceChildren(image)
+  } catch (error) {
+    if (error.code === 'file_gone') return refuse('Not available', error)
+    plain()
+  }
+}
+
+// Several parts at a time, because each one waits for an answer from another machine. After a failure they go one by one.
+async function original(stopped) {
+  const sizes = partSizes(file.part_size)
+  let lanes = 4
+  let bytes, digest
+  let at = 0
+  const paint = text => {
+    if (bytes) $('bar').value = at / bytes.length
+    else $('bar').removeAttribute('value')
+    $('amount').textContent = text ?? (bytes ? `${megabytes(at)} of ${megabytes(bytes.length)}` : 'Getting it from Messages')
+  }
+  paint()
+  while (!bytes || at < bytes.length) {
+    const parts = await insist(async () => {
+      const length = sizes.size
+      const offsets = Array.from({ length: bytes ? lanes : 1 }, (_, i) => at + i * length).filter(offset => !bytes || offset < bytes.length)
+      try {
+        const answers = await Promise.all(offsets.map(offset => read({ offset, length, digest }, stopped)))
+        sizes.ok(length)
+        return answers
+      } catch (error) {
+        lanes = 1
+        if (!error.code) sizes.failed()
+        throw error
+      }
+    }, { stopped, onPause: () => paint('Reconnecting') })
+    if (stopped()) return
+    for (const { card, ...part } of parts) {
+      if (!card?.data && part.size) throw Object.assign(new Error('This app did not pass on the file.'), { code: 'no_data' })
+      bytes ??= new Uint8Array(part.size)
+      digest ??= part.digest
+      const found = Uint8Array.from(atob(card.data), letter => letter.charCodeAt(0))
+      bytes.set(found, part.offset)
+      at = part.offset + found.length
+    }
+    paint()
+  }
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('')
+  if (hash !== digest) throw Object.assign(new Error('The file did not arrive intact.'), { code: 'damaged' })
+  return bytes
+}
+
+async function save() {
+  const mine = ++job
+  const stopped = () => mine !== job
+  say()
+  buttons(['Cancel', () => offer()])
+  $('actions').firstChild.className = 'quiet'
+  show('progress')
+  let bytes
+  try {
+    bytes = await original(stopped)
+  } catch (error) {
+    if (stopped()) return
+    if (error.code) return refuse('Not saved', error, error.code === 'file_changed' ? load : save)
+    return end('Not saved', error.refused ? 'This app did not allow it.' : 'Your machine does not answer. Check that it is on and that this app is still connected.', { bad: true }, ['Try again', save])
+  }
+  if (stopped()) return
+  end('Confirm in the app', 'The app asks where to save it, or whether to download it.')
+  const resource = { uri: `file:///${file.name}`, mimeType: file.type, blob: encode(bytes) }
+  try {
+    const { isError } = await call('ui/download-file', { contents: [{ type: 'resource', resource }] }, 600000)
+    if (stopped()) return
+    if (isError) return offer('Not saved', 'The app stopped it. You may have canceled, or it does not allow this kind of file.', { bad: true })
+  } catch (error) {
+    if (stopped()) return
+    if (error.rpc === -32601) {
+      host.downloadFile = undefined
+      return offer()
+    }
+    if (error.rpc) return offer('Not saved', 'The app refused it.', { bad: true })
+    return offer('Not confirmed', 'The app did not say whether it saved the file. Look in your downloads first.', { bad: true })
+  }
+  offer('Download started', 'Look in your downloads.')
+  tellModel('was handed to the app to save')
+}
+
+function tellModel(what) {
+  if (!host.updateModelContext) return
+  call('ui/update-model-context', { content: [{ type: 'text', text: `File card: the original of ${JSON.stringify(file.name)} ${what}.` }] }).catch(() => {})
+}
+
+function start({ isError, content, _meta }) {
+  if (draft) return
+  let answer
+  try { answer = JSON.parse(content.find(item => item.type === 'text').text) } catch {}
+  if (isError || answer?.error) return end('Not available', answer?.error?.message ?? 'The card could not be prepared. Ask again in the chat.', { bad: true })
+  draft = _meta?.['freebubbles/card']?.draft
+  if (!draft) return end('This app cannot show files in a card', 'It did not pass on what the card needs.', { bad: true })
+  load()
+}
+
+connect('Nothing was saved')
+</script>
+</html>

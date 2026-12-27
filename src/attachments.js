@@ -11,6 +11,9 @@ import { heicToJpeg } from './photo.js'
 
 export const sendLimit = 25 * 1024 ** 2
 export const saveLimit = 100 * 1024 ** 2
+// What a card sends or gets in one call. As text, with the rest of the call around it, it stays below what the server takes in a request
+// (128 KiB) and below what Claude takes in an answer (about 150,000 characters).
+export const partSize = 90 * 1024
 
 const types = new Map(Object.entries({
   png: ['image/png', 'public.png'], jpg: ['image/jpeg', 'public.jpeg'], jpeg: ['image/jpeg', 'public.jpeg'],
@@ -62,14 +65,14 @@ export function nameOf({ name, mime, uti }) {
 // Disks take 255 UTF-16 units in a name on macOS, and 255 bytes on Linux.
 const nameSize = name => process.platform === 'darwin' ? name.length : Buffer.byteLength(name)
 
-function fit(stem, number, ext) {
-  if (nameSize(stem + number + ext) <= 255) return stem + number + ext
+function fit(stem, number, ext, most = 255, size = nameSize) {
+  if (size(stem + number + ext) <= most) return stem + number + ext
   // What follows the last dot of a long sentence is not a file type.
-  if (nameSize(ext) > 32) return fit(stem + ext, number, '')
-  const room = 255 - nameSize(number + ext)
+  if (size(ext) > 32) return fit(stem + ext, number, '', most, size)
+  const room = most - size(number + ext)
   let short = ''
   for (const { segment } of new Intl.Segmenter().segment(stem)) {
-    if (nameSize(short + segment) > room) break
+    if (size(short + segment) > room) break
     short += segment
   }
   return (short || 'file') + number + ext
@@ -80,10 +83,20 @@ function* numbered(stem, number, ext) {
   for (let n = 2; ; n++) yield fit(stem, `${number}-${n}`, ext)
 }
 
-function names(name) {
+function split(name) {
   const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
-  const { name: stem, ext } = parse(['.', '..'].includes(clean) ? 'file' : clean)
+  return parse(['.', '..'].includes(clean) ? 'file' : clean)
+}
+
+function names(name) {
+  const { name: stem, ext } = split(name)
   return numbered(stem, '', ext)
+}
+
+// For a disk that is not known here. A browser needs room for what it adds during a download: Chromium stops above 244.
+export function portableName(name) {
+  const { name: stem, ext } = split(name)
+  return fit(stem, '', ext, 230, Buffer.byteLength)
 }
 
 // The number of a photo stays in the names beside it, also when they are cut. Otherwise two photos could get the same ones.
