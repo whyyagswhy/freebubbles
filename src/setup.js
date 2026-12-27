@@ -18,7 +18,7 @@ const codePath = state => join(state, 'activation-code')
 const { username } = userInfo()
 const signedIn = state => existsSync(join(state, 'account.plist'))
 
-function self() {
+export function self() {
   const found = (process.env.PATH ?? '').split(delimiter).some(dir => dir && existsSync(join(dir, 'freebubbles')))
   const link = join(homedir(), '.local/bin/freebubbles')
   return found || !existsSync(link) ? 'freebubbles' : link

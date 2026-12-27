@@ -8,7 +8,7 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { saveAccess } from '../src/access.js'
 import { append, lockHeld, Problem, processLock } from '../src/data.js'
-import { setOnMessage } from '../src/on-message.js'
+import { setOnMessage, showOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { People } from '../src/people.js'
 import { act, sendNow } from '../src/send.js'
@@ -340,6 +340,32 @@ test('stopping the receiver lets a command finish, so it does not run twice', { 
   await until(() => has(store, 'next') && lines(log).length === 4)
   await sleep(500)
   assert.equal(lines(log).length, 4)
+})
+
+test('a message that takes the receiver down is tried three times and does not hold up later ones', { timeout: 60000 }, async t => {
+  const home = box(t)
+  const store = open(t)
+  const log = join(home, 'runs')
+  setOnMessage(store.db, ['sh', '-c', 'b=$(cat); case "$b" in *poison*) echo poison >> "$0"; kill -9 $PPID;; *) echo good >> "$0";; esac', log])
+  arrive('poison')
+  for (let n = 1; n <= 3; n++) {
+    assert.deepEqual(await once(receiver(t), 'exit'), [null, 'SIGKILL'])
+    assert.equal(lines(log).length, n)
+  }
+  arrive('poison', 'later')
+  receiver(t)
+  await until(() => lines(log).length === 4)
+  assert.equal(lines(log)[3], 'good')
+  await until(() => showOnMessage(store.db).last_error === null)
+  assert.equal(cli('status').missed, 1)
+  const { messages, cursor, next } = cli('on-message', '--missed')
+  assert.deepEqual(messages.map(m => [m.id, m.text, m.tries, m.error]), [['poison', 'poison', 3, 'unfinished']])
+  assert.match(next, new RegExp(`on-message --done ${cursor}\\.`))
+  for (const wrong of ['x', '-1', '1.5', '']) assert.equal(cli('on-message', `--done=${wrong}`).error.code, 'usage')
+  assert.equal(cli('on-message', '--missed', '--off').error.code, 'usage')
+  assert.equal(cli('on-message').missed, 1)
+  assert.equal(cli('on-message', '--done', String(cursor)).missed, undefined)
+  assert.equal(cli('status').missed, undefined)
 })
 
 test('a receiver repairs the engine that a stopped update left behind', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {

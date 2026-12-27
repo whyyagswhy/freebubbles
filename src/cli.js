@@ -10,11 +10,11 @@ import { askLine, askYes } from './prompt.js'
 
 process.umask(0o077)
 const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'since', 'until', 'before', 'after',
-  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access', 'expires']
+  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access', 'expires', 'done']
 const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'foreground',
   'history', 'no-history', 'contacts', 'no-contacts', 'auto', 'no-auto', 'scheduled', 'attachments',
-  'unread', 'sms', 'remove', 'stop', 'off', 'print']
+  'unread', 'sms', 'remove', 'stop', 'off', 'missed', 'print']
 const options = {
   ...Object.fromEntries(strings.map(k => [k, { type: 'string' }])),
   ...Object.fromEntries(flags.map(k => [k, { type: 'boolean' }])),
@@ -136,27 +136,33 @@ async function main() {
     if (['wait', 'serve', 'remote'].includes(command)) await engine.share(provider.handles)
     if (command === 'serve' && engine.child) receive()
   }
-  async function receive(stop) {
-    const { runOnMessage } = await import('./on-message.js')
+  async function viewer() {
     const { People } = await import('./people.js')
     const { messageView } = await import('./view.js')
-    const view = messages => provider.snapshot(() => {
+    return messages => provider.snapshot(() => {
       const people = new People(db, [], { few: true })
       return messages.map(message => messageView(message, people))
     })
-    const running = runOnMessage(provider, { view, stop }).catch(() => {})
+  }
+  async function receive(stop) {
+    const { runOnMessage } = await import('./on-message.js')
+    const running = runOnMessage(provider, { view: await viewer(), stop }).catch(() => {})
     const { followHistory } = await import('./setup.js')
     provider.repairContacts().catch(() => {}).then(() => followHistory(provider)).catch(() => {})
     return running
   }
   if (command === 'on-message') {
-    expect(rest.length, rest.length ? [] : ['off'])
+    expect(rest.length, rest.length ? [] : ['off', 'missed', 'done'])
+    check(fields.length <= 1, 'usage', 'Choose one of --off, --missed or --done.')
     check(engine, 'unsupported_action', 'Run freebubbles setup first. The service runs this command for live messages.')
-    const { clearOnMessage, setOnMessage, showOnMessage } = await import('./on-message.js')
-    if (v.off) return print(clearOnMessage(db))
+    const { clearOnMessage, forgetMissed, setOnMessage, showMissed, showOnMessage } = await import('./on-message.js')
+    const waiting = after => provider.arrivals({ after, limit: -1 }).messages
+    if (v.off) return print(clearOnMessage(db, waiting))
+    if (v.missed) return print(showMissed(provider, await viewer()))
+    if (v.done !== undefined) return print(forgetMissed(db, parseNumberOption(v.done)))
     if (!rest.length) return print(showOnMessage(db))
     await requireOwner()
-    return print(setOnMessage(db, rest))
+    return print(setOnMessage(db, rest, waiting))
   }
   if (command === 'history') {
     expect(1, rest[0] === 'import' ? ['attachments', 'since'] : [])

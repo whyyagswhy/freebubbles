@@ -302,6 +302,11 @@ export class Archive {
     return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : last }
   }
 
+  numbered(seqs) {
+    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq IN (SELECT value FROM json_each(?)) ORDER BY m.seq`)
+      .all(JSON.stringify(seqs)).map(decode)
+  }
+
   async waitForMessages({ chat, after, timeout = 30000, signal, limit = 100 }) {
     if (chat) this.chat(chat)
     after ??= this.db.prepare('SELECT coalesce(max(seq),0) last FROM messages').get().last
