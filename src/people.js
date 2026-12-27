@@ -23,11 +23,37 @@ export function handleOf(value) {
 const localPhone = value => /^[\d\s().-]+$/.test(value) && digits(value).length >= 7
 
 export class People {
-  constructor(db, me = []) {
+  // With `few`, only a search by name or number reads all contacts. The people in a few messages are looked up one by one.
+  constructor(db, me = [], { few = false } = {}) {
     this.db = db
     this.me = me
-    this.contacts = db.prepare('SELECT handle, name FROM contacts').all()
-    this.names = new Map(this.contacts.filter(c => c.name && c.name !== c.handle).map(c => [c.handle, c.name]))
+    if (few) this.found = new Map()
+    else this.load()
+  }
+
+  load() {
+    this.allContacts = this.db.prepare('SELECT handle, name FROM contacts').all()
+    this.allNames = new Map(this.allContacts.filter(c => c.name && c.name !== c.handle).map(c => [c.handle, c.name]))
+  }
+
+  get contacts() {
+    if (!this.allContacts) this.load()
+    return this.allContacts
+  }
+
+  get names() {
+    if (!this.allNames) this.load()
+    return this.allNames
+  }
+
+  saved(handle) {
+    if (this.allNames) return this.allNames.get(handle)
+    if (!this.found.has(handle)) {
+      this.nameOf ??= this.db.prepare('SELECT name FROM contacts WHERE handle=?')
+      const name = this.nameOf.get(handle)?.name
+      this.found.set(handle, name && name !== handle ? name : undefined)
+    }
+    return this.found.get(handle)
   }
 
   get chats() {
@@ -42,7 +68,7 @@ export class People {
   }
 
   name(handle) {
-    return handle === 'me' ? 'me' : this.names.get(handle) ?? bare(handle)
+    return handle === 'me' ? 'me' : this.saved(handle) ?? bare(handle)
   }
 
   isGroup({ id, members }) {
@@ -52,13 +78,13 @@ export class People {
   title(chat) {
     if (isUnplaced(chat.id)) return `${chat.title || this.list(writersOf(this.db, chat.id)) || 'Old group'} (old messages, members unknown)`
     const named = chat.title && ![chat.id, chat.members.join(', ')].includes(chat.title)
-    if (named && (this.isGroup(chat) || !this.names.has(chat.members[0]))) return chat.title
+    if (named && (this.isGroup(chat) || !this.saved(chat.members[0]))) return chat.title
     return this.list(chat.members) || (chat.id?.startsWith('group:') ? 'Group, members unknown' : chat.id)
   }
 
   list(handles) {
-    const names = handles.map(handle => this.name(handle))
-    return names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ')
+    const names = handles.slice(0, 4).map(handle => this.name(handle)).join(', ')
+    return handles.length > 4 ? `${names} and ${handles.length - 4} more` : names
   }
 
   chat(id) {
