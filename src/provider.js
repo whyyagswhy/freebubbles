@@ -1390,21 +1390,63 @@ export class OpenBubbles extends Reviewed {
   // Earlier versions stored contact numbers without their country code.
   async repairContacts() {
     if (this.db.prepare('PRAGMA user_version').get().user_version) return
-    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts({ repair: true })
+    if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
   }
 
-  async syncContacts({ repair = false } = {}) {
-    const result = await this.engine.call('contacts-sync')
-    const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
-    if (repair && !contacts.length) return 0
+  // Only the owner turns this on. Names that came once with setup are no permission to read them again.
+  setContactRefresh(auto) {
+    return this.write(() => auto
+      ? this.db.prepare('INSERT INTO contact_refresh (id,auto,tried) VALUES (1,1,?) ON CONFLICT(id) DO UPDATE SET auto=1, tried=excluded.tried').run(new Date().toISOString())
+      : this.db.exec('UPDATE contact_refresh SET auto=0'))
+  }
+
+  contactRefresh() {
+    return this.db.prepare('SELECT auto, revision, last FROM contact_refresh').get() ?? { auto: 0, revision: 0 }
+  }
+
+  contactRefreshFields() {
+    const { auto, last } = this.contactRefresh()
+    return auto ? { contact_refresh: 'daily', last_contact_refresh: last } : {}
+  }
+
+  // The time of a try is stored before it starts, so a restart or a failure does not repeat it at once.
+  async refreshContacts() {
+    if (!this.contactRefresh().auto) return
+    const now = Date.now()
+    const at = age => new Date(now - age).toISOString()
+    const { changes } = await this.write(() => this.db.prepare(`UPDATE contact_refresh SET tried=$now WHERE auto=1
+      AND coalesce(last BETWEEN $day AND $now, 0)=0 AND coalesce(tried BETWEEN $pause AND $now, 0)=0`)
+      .run({ $now: at(0), $day: at(86400000), $pause: at(4 * 3600000) }))
+    if (changes) await this.syncContacts({ daily: true })
+  }
+
+  // Each list from iCloud is complete, so the one that was asked for last counts. If another process saved one since this one asked,
+  // nobody knows which is newer, so it asks again. An empty list removes the names only if the owner asked for exactly this import.
+  async syncContacts({ daily = false, clear = false } = {}) {
+    for (;;) {
+      const { auto, revision } = this.contactRefresh()
+      if (daily && !auto) return 0
+      const result = await this.engine.call('contacts-sync')
+      const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
+      if (!contacts.length && !clear) return 0
+      const saved = await this.write(() => this.saveContacts(contacts, revision, daily))
+      if (saved) return contacts.length
+    }
+  }
+
+  saveContacts(contacts, revision, daily) {
     return transaction(this.db, () => {
+      const now = this.contactRefresh()
+      if (now.revision !== revision || (daily && !now.auto)) return false
       this.db.exec(`DELETE FROM contacts;
         INSERT OR IGNORE INTO contacts SELECT value, value FROM chats, json_each(chats.members);
         INSERT OR IGNORE INTO contacts SELECT sender, sender FROM messages WHERE sender <> 'me'`)
       const put = this.db.prepare('INSERT OR REPLACE INTO contacts VALUES (?,?)')
       for (const { handle, name } of contacts) put.run(handle, name)
+      this.db.prepare(`INSERT INTO contact_refresh (id,revision,last) VALUES (1,1,?)
+        ON CONFLICT(id) DO UPDATE SET revision=revision+1, last=excluded.last`).run(new Date().toISOString())
       this.db.exec('PRAGMA user_version=1')
-      return contacts.length
+      return true
     })
   }
 

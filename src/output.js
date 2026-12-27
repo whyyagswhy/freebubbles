@@ -56,7 +56,7 @@ function formatStatus(command, result) {
   if (result.skipped_events) lines.push(`Messages not saved: ${result.skipped_events}`)
   if (result.missed) lines.push(`Missed: ${result.missed}. ${clean(result.missed_next)}`)
   if (result.handles) lines.push(`Addresses: ${result.handles.map(clean).join(', ')}`)
-  lines.push(...formatHistory(result), ...formatCatchUp(result), ...formatSms(result))
+  lines.push(...formatHistory(result), ...formatCatchUp(result), ...formatContactRefresh(result), ...formatSms(result))
   if (command === 'doctor') {
     lines.push(`Database: ${result.database}  Version: ${result.version}  Node: ${result.node}`,
       `System: ${result.platform} ${result.arch}${result.wsl2 ? ' (WSL2)' : ''}`)
@@ -76,6 +76,8 @@ function formatHistory({ keychain, keychain_reason, history, history_next, unpla
 function formatLeft({ tell_owner, next }) {
   return [...(next ? [`Next: ${next}`] : []), ...(tell_owner ? ['', 'tell_owner:', ...tell_owner.split('\n').map(line => line && `  ${line}`)] : [])]
 }
+
+const formatContactRefresh = ({ contact_refresh, last_contact_refresh }) => contact_refresh ? [`Contact refresh: ${clean(contact_refresh)}, last one that worked: ${clean(last_contact_refresh ?? 'none yet')}`] : []
 
 const formatSms = ({ sms, sms_next }) => sms ? [`SMS: ${clean(sms)}${sms_next ? `. ${clean(sms_next)}` : ''}`] : []
 
@@ -145,6 +147,7 @@ export function formatOutput(command, result) {
     case 'connect':
       return result.clients.map(formatClient).join('\n')
     case 'contacts':
+      if (!result.contacts) return [clean(result.message), ...formatLeft(result)].join('\n')
       return result.contacts.map(c => `${clean(c.name)}  ${clean(c.handle)}`).join('\n') || 'No contacts.'
     case 'message':
       return result.id && [formatMessage(result),

@@ -19,6 +19,7 @@ Owner, in a terminal:
   access read|ask|send               What agents on this machine may do
   remote on|status|off               Claude, ChatGPT and other machines. See help remote
   on-message -- COMMAND              Run a command when a message arrives
+  contacts --auto | --no-auto        Refresh names from iCloud Contacts every day, or stop
 
 connect [CLIENT], update, demo. More: freebubbles help COMMAND, help archive`
 
@@ -104,5 +105,6 @@ export async function help(name) {
   if (!tool) return overview
   const { line, notes } = await usage(tool)
   if (name === 'wait') notes.push('  follow       Keep receiving and print each message, instead of waiting once')
+  if (name === 'contacts') notes.push('  auto         Owner only, in a terminal, without QUERY. Read your iCloud Contacts now, and then about once a day', '  no-auto      Stop that. The names on this machine stay')
   return [line, tool.description, ...(notes.length ? ['', ...notes] : [])].join('\n')
 }

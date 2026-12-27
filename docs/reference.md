@@ -48,7 +48,6 @@ freebubbles sends no warning by itself, and does not start the `on-message` comm
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
 - `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again. If iCloud lists a checksum, the file must match it. Older imports get their checksums with the next `freebubbles history import`. A saved file opens from disk later, unless it was changed. If iCloud lists the same file again as a new record, `download` and the next import with `--attachments` also try that one, and keep the record that worked.
-- `freebubbles setup --contacts` imports your iCloud Contacts again, for example after you add someone. It replaces the local contact list. Do not add `--no-history`: it also stops the import of old and missed messages.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
 
@@ -59,6 +58,17 @@ freebubbles sends no warning by itself, and does not start the `on-message` comm
 | `keychain_unavailable` | Turn on iCloud Keychain (Passwords) on the iPhone. |
 | `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
 | `history_empty` | Turn on Messages in iCloud on the iPhone. |
+
+## Contact names
+
+Setup imports the names from iCloud Contacts once. After that, freebubbles does not read them again unless you ask for it.
+
+- `freebubbles contacts --auto` keeps the names current, so your agent knows someone you saved on your phone. It reads your iCloud Contacts at once, and then the background service does so about once a day. That is the whole list with names, phone numbers and emails. It is off until you run this yourself in a terminal. Run it again to refresh at once.
+- `freebubbles contacts --no-auto` stops it. The names on this machine stay. `freebubbles setup --no-contacts` stops it too.
+- `freebubbles setup --contacts` imports the names one time. Do not add `--no-history`: it also stops the import of old and missed messages.
+- Each refresh replaces the local contact list, so a person you renamed or deleted also changes here. If the daily refresh fails or returns no names, the list stays as it is, and the background service tries again after four hours or more. Only `setup --contacts` accepts an empty list, and then removes the names.
+- While it is on, `freebubbles status` has `contact_refresh: daily`, and `last_contact_refresh` is when names last came.
+- During a refresh, a send waits for it. If the refresh takes longer than 20 seconds, the send can stop with `engine_busy`, and nothing goes out.
 
 ## Who is still waiting
 

@@ -26,7 +26,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment` |
 | Wait for a message | `freebubbles wait --timeout 45` | `wait_for_messages` |
 
-**Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
+**Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. Names that the owner just saved on a phone are here only after a refresh, and the error says how the owner starts one. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
 
 **Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`. Each message is `[time, from, text, details]`. `details` has the `id` to react or reply to, and `quote` if it replies to something. You need no other lookup.
 

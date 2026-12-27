@@ -67,6 +67,7 @@ export async function followHistory(provider) {
       if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
       waited = error.waited ?? 0
     }
+    try { await provider.refreshContacts() } catch {}
     // The time spent on asking again for a page counts, so it never puts the next attempt off.
     for (; waited >= retry; retry = Math.min(retry * 2, 3600000)) waited -= retry
     if (synced) await waitForInterval(pause, engine.closeSignal)
@@ -330,6 +331,28 @@ function startService(interactive) {
   }
 }
 
+// Reads the names from iCloud at once, so the owner sees that it works. The loop above does the later ones.
+export async function startContactRefresh(provider, connect) {
+  await provider.setContactRefresh(true)
+  let first
+  try {
+    await connect()
+    const imported = await provider.syncContacts()
+    first = imported ? `${entries(imported)} imported now.` : 'iCloud returned no names now, so the names on this machine stay.'
+  } catch (error) {
+    first = `The first refresh failed, so the names on this machine stay. ${error instanceof Problem ? error.message : 'iCloud sent an answer that freebubbles cannot read.'} The next try is in a few hours.`
+  }
+  return { ...provider.contactRefreshFields(), message: `freebubbles now reads the names, phone numbers and emails in your iCloud Contacts about once a day. ${first}`,
+    next: `${receiverRunning() ? '' : 'Nothing receives messages on this machine right now, so nothing refreshes the names either. freebubbles status says how to start it. '}To stop the refresh: freebubbles contacts --no-auto` }
+}
+
+export async function stopContactRefresh(provider) {
+  await provider.setContactRefresh(false)
+  return { contact_refresh: 'off', message: 'freebubbles no longer reads your iCloud Contacts by itself. The names on this machine stay.' }
+}
+
+const entries = count => `${count} contact ${count === 1 ? 'entry' : 'entries'}`
+
 export async function setup(v, { json, track }) {
   const path = v.state ?? sessionPath()
   const interactive = Boolean(process.stdin.isTTY) && !json
@@ -341,6 +364,11 @@ export async function setup(v, { json, track }) {
   }
   if (v.access) saveAccess(live, v.access)
   if (v.history || v['no-history']) saveHistory(v.history ? 'wanted' : 'skipped')
+  if (v['no-contacts'] && configured()) {
+    const store = new OpenBubbles()
+    await store.setContactRefresh(false)
+    store.db.close()
+  }
   mkdirSync(path, { recursive: true, mode: 0o700 })
   if (!engineReady()) console.error('Downloading the messaging engine (about 230 MB). This happens once.')
   const download = install(path, { allowEmpty: !enrolled })
@@ -400,7 +428,7 @@ export async function setup(v, { json, track }) {
   const known = provider.db.prepare('SELECT 1 FROM contacts WHERE name <> handle LIMIT 1').get()
   if (v.contacts || (interactive && !v['no-contacts'] && !known)) {
     try {
-      imported_contacts = await provider.syncContacts()
+      imported_contacts = await provider.syncContacts({ clear: Boolean(v.contacts) })
       contactStatus = imported_contacts ? 'imported' : 'empty'
     } catch (error) {
       if (v.contacts || provider.engine.failure) throw error
@@ -411,7 +439,7 @@ export async function setup(v, { json, track }) {
     skipped: 'not attempted.',
     empty: 'iCloud returned no contact names.',
     failed: 'could not import contact names.',
-    imported: `${imported_contacts} contact ${imported_contacts === 1 ? 'entry' : 'entries'} imported.`
+    imported: `${entries(imported_contacts)} imported. ${provider.contactRefresh().auto ? 'They refresh about once a day.' : 'To refresh them every day, run freebubbles contacts --auto in a terminal.'}`
   }
   const contactsMissing = contactStatus !== 'imported' && (!known || contactStatus === 'empty')
   const contact_import = { status: contactStatus, message: contactMessages[contactStatus] + (contactsMissing
