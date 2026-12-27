@@ -26,7 +26,10 @@ function wholeBubbles(items) {
     const same = found.get(item.idx)
     const length = isText(item) ? item.text.length : 1
     if (item.type === 'unsent') at = NaN
-    else if (same && isText(item)) same.text += item.text
+    else if (same && isText(item)) {
+      same.text += item.text
+      same.end = at + length
+    }
     else found.set(item.idx, { part: item.idx, start: at, end: at + length, ...(isText(item) ? { text: item.text } : item.type === 'attachment' && { file: item }) })
     at += length
   }

@@ -263,7 +263,7 @@ export const tools = [
     schema: { message, before: cursor.optional().describe('older_replies from the last result') },
     call: ({ provider, people }, { message, before }) => provider.snapshot(() => {
       const row = provider.message(provider.locate(message))
-      const { found, older } = fill(provider.replies(row, before, repliesShown), reply => bounded(replyView(reply, row, people)), { room: repliesRoom, limit: repliesShown })
+      const { found, older } = fill(provider.replies(row, before, repliesShown), reply => bounded(replyView(reply, row, people), repliesRoom), { room: repliesRoom, limit: repliesShown })
       return messageDetail(row, people, { parent: provider.parentOf(row), replies: found.map(item => item.view).toReversed(), older_replies: older })
     })
   },

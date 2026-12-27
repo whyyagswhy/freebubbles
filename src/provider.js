@@ -1935,7 +1935,7 @@ export class OpenBubbles extends Reviewed {
     const reply_to = kind === 'reply' ? action.target : action.reply_to
     const request = {
       kind: 'message', uuid: action.uuid, ...(service !== 'imessage' && { service }),
-      ...(reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to, this.partOf(action)) })
+      ...(reply_to && { reply_to, reply_part: action.reply_part?.includes(':') ? action.reply_part : this.replyPart(action.chat, reply_to, this.partOf(action)) })
     }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     const parts = []

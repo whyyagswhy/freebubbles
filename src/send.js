@@ -57,11 +57,11 @@ const drafts = {
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
     sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
-    const range = reply_to && !sms ? provider.replyPart(target.chat, reply_to, provider.choosePart(target.chat, reply_to, reply_part)) : undefined
+    const part = reply_to && !sms ? String(provider.choosePart(target.chat, reply_to, reply_part)) : undefined
     const files = loaded?.map(({ digest, name }) => ({ digest, name }))
     const sender = sms ? await provider.smsSender?.(target.chat) : undefined
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
-      { ...target, text, files, reply_to, reply_part: range, ...(sms && { service: 'sms', sender }) }, named]
+      { ...target, text, files, reply_to, reply_part: part, ...(sms && { service: 'sms', sender }) }, named]
   },
   react({ provider }, { message, part, reaction, remove }) {
     const named = /^[a-z]+$/.test(reaction)

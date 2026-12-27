@@ -139,6 +139,26 @@ test('older replies come page by page, each one once, and a page stays small', {
   assert.deepEqual(seen, ids)
 })
 
+test('one reply with many long file names does not break the page', { timeout: 60000 }, async t => {
+  const files = Array.from({ length: 40 }, (_, i) => photo(i, `${String(i).padStart(3, '0')}${'x'.repeat(251)}`))
+  await session(t, [message('question', 1, [text('Lunch?')]), message('many', 2, files, { reply_to: 'question', reply_part: '0:0:6' })])
+  const { replies } = cli('message', 'question')
+  assert.deepEqual([replies.length, replies[0].id, replies[0].truncated], [1, 'many', true])
+  assert.ok(Buffer.byteLength(JSON.stringify(replies)) <= 12000)
+})
+
+test('the range of a reply covers a mention, and follows an edit before the owner approves', { timeout: 60000 }, async t => {
+  const { live } = await session(t, [
+    message('mention', 1, [text('First'), text('Hi ', 1), { type: 'mention', idx: 1, handle: phone, text: 'Jo' }, text('!', 1)]),
+    message('edited', 2, [text('Hello')])
+  ])
+  approve(cli('send', friend, 'Hi', '--reply-to', 'mention', '--reply-part', '1').request_id)
+  const { request_id } = cli('send', friend, 'Yes', '--reply-to', 'edited')
+  live.record(frame('edit', 'edit', 3, { target: 'edited', part: 0, parts: [text('Much longer text')] }))
+  assert.match(approve(request_id), /as a reply to "Much longer text"\?/)
+  assert.deepEqual(pushes().map(({ reply_part }) => reply_part), ['1:5:11', '0:0:16'])
+})
+
 test('a part that is taken back before the owner approves is not sent to', { timeout: 60000 }, async t => {
   const { live } = await session(t, [album, message('gone', 2, [text('Never mind')])])
   const { request_id } = cli('react', 'album', 'love', '--part', '1')
