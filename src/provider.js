@@ -1219,7 +1219,7 @@ export class OpenBubbles extends Reviewed {
 
   async sms() {
     try {
-      const { numbers } = await this.engine.call('sms-status')
+      const { numbers } = await this.engine.call('sms-status', { only_status: true })
       if (!numbers.length) return smsFields('no_phone')
       return smsFields(this.db.prepare('SELECT 1 FROM sms_forwarding WHERE enabled=1').get() ? 'on' : 'off')
     } catch (error) {
