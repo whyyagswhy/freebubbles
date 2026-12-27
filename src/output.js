@@ -18,6 +18,8 @@ function formatContent(m) {
   if (m.files) parts.push(`[files: ${m.files.map(file => clean(file.name)).join(', ')}]`)
   if (m.edited) parts.push('[edited]')
   if (m.unsent) parts.push('[unsent]')
+  if (m.delivered) parts.push(`[delivered ${clean(m.delivered)}]`)
+  if (m.read) parts.push(`[read ${clean(m.read)}]`)
   if (m.truncated) parts.push(`[cut, all of it: message ${clean(m.id)}]`)
   return parts.join(' ') || '[no text]'
 }
@@ -153,7 +155,9 @@ export function formatOutput(command, result) {
     case 'approve':
     case 'deny':
       return [`${clean(result.state)}${result.to ? `: ${clean(result.to)}` : ''}`, `request_id: ${clean(result.request_id)}`,
-        ...(result.message ? [`message: ${clean(result.message)}`] : []), ...(result.next ? [clean(result.next)] : [])].join('\n')
+        ...(result.message ? [`message: ${clean(result.message)}`] : []),
+        ...(result.delivered ? [`delivered: ${clean(result.delivered)}`] : []), ...(result.read ? [`read: ${clean(result.read)}`] : []),
+        ...(result.next ? [clean(result.next)] : [])].join('\n')
     case 'remote':
       return formatRemote(result)
     case 'access':

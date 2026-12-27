@@ -11,7 +11,7 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
   react ID love|like|dislike|laugh|emphasize|question|EMOJI [--remove]
   mark-read CHAT | typing CHAT [--stop]
   download ID [--out PATH]           Save a file from a message, to a file name or folder
-  request ID                         Was a send approved, did it go out
+  request ID                         Did a send go out, was it delivered or read
 
 Owner, in a terminal:
   setup                              Connect to iMessage. Run it again to continue or repair

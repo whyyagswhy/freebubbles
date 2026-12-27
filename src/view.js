@@ -13,6 +13,8 @@ function clip(text, length, around = '') {
   return { text: (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : ''), truncated: true }
 }
 
+const receipts = ({ delivered, read }) => compact({ delivered: isoSeconds(delivered), read: isoSeconds(read) })
+
 const files = list => list.map((file, i) => typeof file === 'string' ? { part: i, name: file } :
   compact({ part: file.part ?? i, name: file.name, mime: file.mime, size: file.size, live_photo: file.live_photo }))
 
@@ -26,7 +28,7 @@ export function messageView(row, people, { length = 1000, around, chat = true } 
     ...(row.reaction ? { [removed ? 'unreacted' : 'reacted']: row.reaction.replace(/^-/, ''), to: row.reply_to }
       : { reply_to: row.reply_to }),
     files: files(row.files), service: row.service === 'sms' ? 'sms' : null,
-    edited: Boolean(row.edited), unsent: Boolean(row.unsent)
+    edited: Boolean(row.edited), unsent: Boolean(row.unsent), ...(row.sender === 'me' && receipts(row))
   })
 }
 
@@ -37,7 +39,7 @@ export function chatView(row, people) {
     chat: row.id, name: people.title(row),
     members: group && row.members.slice(0, 20).map(member => people.name(member)),
     history_only: isUnplaced(row.id), unread: row.unread || null,
-    last: last && { from: last.from, time: last.time, text: last.text ?? (last.reacted ? `reacted ${last.reacted}`
+    last: last && { from: last.from, time: last.time, ...receipts(last), text: last.text ?? (last.reacted ? `reacted ${last.reacted}`
       : last.files ? `[${last.files.map(file => file.name).join(', ')}]` : '') }
   })
 }
@@ -48,7 +50,7 @@ export function messageDetail(row, people) {
   return compact({
     ...messageView(row, people, { length: Infinity }), effect: row.effect, subject: row.subject,
     reactions: row.reactions.map(({ sender, reaction }) => ({ from: people.name(sender), reaction })), edits,
-    delivered: isoSeconds(row.delivered), read: isoSeconds(row.read)
+    ...receipts(row)
   })
 }
 
@@ -59,6 +61,7 @@ export function contactView({ handle }, people) {
 
 const unconfirmed = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'
 const unconfirmedSms = `${unconfirmed} The iPhone has not confirmed this SMS. Check get_status: if sms is not on, pass sms_next to the owner.`
+const arrived = 'It arrived: the address of the other person reported it. Do not send it again.'
 export const unconfirmedTapback = 'The tapback may have gone out. Check get_request with the same request_id and get_message for the target. Absence does not prove non-delivery. Do not send it again while uncertain.'
 
 const states = {
@@ -72,15 +75,17 @@ const states = {
   failed: ['failed', () => 'It was not delivered. Send it again with a new request_id, or tell the owner.']
 }
 
-export function requestView(item, people, mode) {
+export function requestView(item, people, provider) {
   const { chat, message, sms } = item.result ?? {}
   const [state, next] = item.state === 'accepted' && sms === 'pending' ? ['unconfirmed', () => unconfirmedSms] : states[item.state]
   const { destination } = item.action
+  const reported = provider.requestReceipts(item)
+  const advice = state === 'unconfirmed' && (reported.delivered || reported.read) ? () => arrived : next
   const where = chat && people.chat(chat)
   return compact({
     state, request_id: item.id, to: where ? people.title(where) :
       destination?.id ? people.title(destination) : destination?.members.map(member => people.name(member)).join(', '),
-    chat, message, sms, expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
-    next: item.action.kind === 'tapback' && state === 'unconfirmed' ? unconfirmedTapback : next?.(item.id, mode === 'demo')
+    chat, message, sms, ...receipts(reported), expires: item.state === 'pending' && isoSeconds(new Date(item.expires).toISOString()),
+    next: item.action.kind === 'tapback' && state === 'unconfirmed' ? unconfirmedTapback : advice?.(item.id, provider.mode === 'demo')
   })
 }

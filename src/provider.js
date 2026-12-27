@@ -97,8 +97,22 @@ export class Archive {
 
   locate(id) {
     const row = this.db.prepare('SELECT chat FROM messages WHERE id=? ORDER BY seq DESC LIMIT 1').get(id)
-    check(row, 'unknown_message', 'No message has that ID. Take IDs from read_chat or search_messages.')
+    check(row, 'unknown_message', 'No message has that ID. Take IDs from read_chat or search_messages. A request_id goes to get_request.')
     return { chat: row.chat, target: id }
+  }
+
+  // `delivered` and `read` of a message from the owner are what the other person reported. The columns do not say who reported it.
+  decode(row) {
+    if (row.sender !== 'me') return decode(row)
+    const { delivered = null, read = null } = row.service === 'imessage' && row.reaction === null ? this.receipts(row.id, row.chat) : {}
+    return { ...decode(row), delivered, read }
+  }
+
+  // The ID of a one-to-one chat is the address of the other person, and no group has one. A report from another address does not count,
+  // even if a contact has both, because only this address got the message.
+  receipts(message, chat) {
+    this.reported ??= this.db.prepare('SELECT kind, time FROM receipts WHERE message=? AND sender=?')
+    return Object.fromEntries(this.reported.all(message, chat.toLowerCase()).map(({ kind, time }) => [kind, time]))
   }
 
   // Several reads that belong together see one state, while the receiver writes from another process.
@@ -118,7 +132,7 @@ export class Archive {
       .slice(offset, offset + limit)
     const message = this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq=?`)
     return { chats: page.map(({ id, seq }) => ({
-      ...this.chat(id), last: seq === null ? null : decode(message.get(seq)), unread: countUnread(id)
+      ...this.chat(id), last: seq === null ? null : this.decode(message.get(seq)), unread: countUnread(id)
     })) }
   }
 
@@ -197,7 +211,7 @@ export class Archive {
     const rows = query
       ? this.search(query, from, limit, where, args, order, filter.after === undefined, filter.chat)
       : this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ${order} LIMIT ?`).all(...args, limit)
-    return { messages: rows.map(decode), cursor: rows.at(-1)?.seq ?? null }
+    return { messages: rows.map(row => this.decode(row)), cursor: rows.at(-1)?.seq ?? null }
   }
 
   filterMessages({ chat, from, since, until, before, after }) {
@@ -294,7 +308,7 @@ export class Archive {
     const events = this.db.prepare('SELECT seq,id,kind,sender,time,data FROM events WHERE target=? ORDER BY seq')
       .all(target).map(decodeEvent)
     const { imported, from_import, ...details } = JSON.parse(content) ?? {}
-    return { ...decode(fields), ...details, reactions: [...active.values()], events }
+    return { ...this.decode(fields), ...details, reactions: [...active.values()], events }
   }
 
   get arrived() { return 'TRUE' }
@@ -307,13 +321,13 @@ export class Archive {
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=+m.id)
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
           AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
-      ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(decode)
+      ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(row => this.decode(row))
     return { messages: rows, cursor: rows.length === limit ? rows.at(-1).seq : last }
   }
 
   numbered(seqs) {
     return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq IN (SELECT value FROM json_each(?)) ORDER BY m.seq`)
-      .all(JSON.stringify(seqs)).map(decode)
+      .all(JSON.stringify(seqs)).map(row => this.decode(row))
   }
 
   async waitForMessages({ chat, after, timeout = 30000, signal, limit = 100 }) {
@@ -385,9 +399,15 @@ class Reviewed extends Archive {
 
   proposal(id) {
     const row = this.db.prepare('SELECT * FROM proposals WHERE id=?').get(id)
-    check(row, 'unknown_request', 'No matching request in this mode.')
+    check(row, 'unknown_request', 'No matching request in this mode. A message ID goes to get_message.')
     const state = ['pending', 'preparing'].includes(row.state) && row.expires <= Date.now() ? 'expired' : row.state
     return { ...row, state, action: JSON.parse(row.action), result: JSON.parse(row.result) }
+  }
+
+  // Works without a stored message, so also for a send that nothing confirmed.
+  requestReceipts({ action: { kind, service = 'imessage', destination }, result }) {
+    const chat = destination && chatOf(kind, destination)
+    return result?.message && chat && kind !== 'tapback' && service === 'imessage' ? this.receipts(result.message, chat) : {}
   }
 
   queue(request_id, action, state = 'pending') {
@@ -781,9 +801,22 @@ function recordParticipants(db, event, chat, handles) {
     removed: previous.filter(handle => !members.includes(handle)), group_version }
 }
 
-function receipt(field) {
+function mark(field) {
   return (db, { id, time }) => Boolean(db.prepare(`UPDATE messages SET ${field}=coalesce(${field},?)
     WHERE id=? AND ${field} IS NULL`).run(time, id).changes)
+}
+
+// Who reported what stays, also before the message is here. The first report of each counts.
+const isOwn = (handles, sender) => handles.some(handle => handle.toLowerCase() === sender)
+function receipt(field) {
+  const update = mark(field)
+  return (db, event, chat, handles) => {
+    const { id, time, data } = event
+    const sender = event.sender.toLowerCase()
+    const kept = !data.verification_failed && db.prepare('INSERT OR IGNORE INTO receipts VALUES (?,?,?,?)')
+      .run(id, isOwn(handles, sender) ? 'me' : sender, field, time).changes
+    return update(db, event) || Boolean(kept)
+  }
 }
 
 const wrongSender = `sender='me' AND service='sms' AND content GLOB '*"from_handle":"[^"]*'`
@@ -854,7 +887,7 @@ const intake = {
   unsend: [recordUnsend, 'events'],
   delivered: [receipt('delivered')],
   read: [receipt('read')],
-  message_read_on_device: [receipt('read')],
+  message_read_on_device: [mark('read')],
   mark_unread: [(db, { id }) => Boolean(db.prepare('UPDATE messages SET read=NULL WHERE id=? AND read IS NOT NULL').run(id).changes)],
   rename_message: [recordRename, 'events'],
   change_participants: [recordParticipants, 'events'],
@@ -1159,7 +1192,7 @@ export class OpenBubbles extends Reviewed {
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
 
-  // A receipt that comes before its message changes nothing. After a crash both could come again, and then it would.
+  // A receipt that comes before its message changes no message. After a crash both could come again, and then it would.
   recordAll(events) {
     const message = this.db.prepare('SELECT 1 FROM messages WHERE id=?')
     const early = []
@@ -1178,7 +1211,7 @@ export class OpenBubbles extends Reviewed {
       id, sender, time, echo: sender === 'me' && !ack, target: target ?? null, data }
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return within(this.db, () => {
-      if (!table) return apply(this.db, event)
+      if (!table) return apply(this.db, event, null, this.handles ?? [])
       const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
       const loose = known && looseItem(this.db, id, table)
       const waiting = loose && !loose.live

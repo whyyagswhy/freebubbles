@@ -16,6 +16,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Find something | `freebubbles search "pears" --from "Sam Lee"` | `search_messages` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
 | See one message in full | `freebubbles message ID` | `get_message` |
+| See if a send was delivered or read | `freebubbles request ID` | `get_request` |
 | Send | `freebubbles send "Sam Lee" "On my way"` | `send_message` |
 | Reply to a message | `freebubbles send "Sam Lee" "Yes" --reply-to ID` | `send_message` |
 | Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message` |
@@ -41,6 +42,8 @@ Read `state` in the result. `react` returns the same states:
 - `access_denied` as an error: the owner allows reading only.
 
 If an error has a `request_id`, check that request before you consider retrying. If the outcome is uncertain, follow the `unconfirmed` guidance above. A refusal or a confirmed failure is different from an unknown outcome.
+
+**Delivered and read.** To answer "did they get it?" or "have they read it?", use `get_request` with the `request_id`, or `get_message` with the message ID. The times are what the other person's address reported, only in one-to-one iMessage chats. `sent` alone is not delivered. With `delivered` and no `read`, say "Delivered. No read receipt." Do not say that it is unread or that the person has read receipts off, because nobody knows. Never send again because a time is missing.
 
 **Reactions and typing** work in iMessage chats, not SMS. In a one-to-one chat, `mark-read` shows the sender a read receipt, so use it only when the owner wants that.
 

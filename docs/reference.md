@@ -18,7 +18,7 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 | `mark-read CHAT` | `mark_read` | Read receipt |
 | `typing CHAT` | `set_typing` | Typing indicator |
 | `download MESSAGE` | `save_attachment` | Saves a file |
-| `request ID` | `get_request` | State of a send, including an interrupted attempt |
+| `request ID` | `get_request` | State of a send, including an interrupted attempt, and when it was delivered and read |
 
 For example:
 
@@ -78,6 +78,14 @@ SMS and MMS go through your iPhone, with text, photos and files.
 A chat whose last message was SMS is answered as SMS. So is a list of numbers that already has an SMS group. Add `--sms` to start one with a phone number, or a list of numbers, without iMessage. SMS has no reactions, typing or replies. If the iPhone has not confirmed a text, its state is `unconfirmed` with `sms: pending`. The same request changes to `sent` or `failed` when the iPhone answers. Check `freebubbles request ID` instead of sending it again.
 
 For any uncertain send, check `get_request` with the same `request_id` or `freebubbles request ID`, and check the right chat with `read_chat` or `freebubbles read CHAT`. The message may be missing from the chat even if it went out. Do not send again while the outcome is uncertain. A refusal or a confirmed failure is different from an unknown outcome.
+
+## Delivered and read
+
+- `delivered` and `read` on a message that you sent are the times that the other person's address reported. `request ID`, `message ID`, `read`, `search`, `chats` and a repeated `send` show them, only in one-to-one iMessage chats.
+- If one is missing, it is unknown. It does not mean that the message is unread or failed, or that the person has read receipts off. Do not send again because of it.
+- `state` stays separate. An `unconfirmed` send with `delivered` or `read` did arrive.
+- Reports from your own devices, from another address of the same person, and for groups, SMS or a message to yourself do not count. Version 0.6.5 and earlier did not store who reported a receipt, so receipts from then are not shown.
+- On a message from someone else, `read` is when you read it.
 
 ## Photos and files
 
