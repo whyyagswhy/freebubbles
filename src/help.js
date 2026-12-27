@@ -2,8 +2,8 @@ const overview = `freebubbles COMMAND [--json]   iMessage for agents. CHAT and T
 
   status                             Connected? What to do next
   chats [QUERY] [--unread]           Recent chats, or all unread messages
-  read CHAT [--since 2d]             Messages in a chat
-  search TEXT [--chat CHAT] [--from WHO] [--since DATE] [--until DATE]
+  read CHAT [--since 2d | --around ID]   Messages in a chat, or near one message
+  search [TEXT] [--has photo|file] [--chat CHAT] [--from WHO] [--since DATE] [--until DATE]
   contacts NAME                      Find a person
   message ID                         One message in full
   wait [--chat CHAT] [--after N] [--timeout 30 | --follow]   Wait for new messages

@@ -360,6 +360,13 @@ function indexReactions(db) {
   } catch {}
 }
 
+// And for a search for files. Few messages have one, so it does not read the others.
+function indexFiles(db) {
+  try {
+    db.exec(`CREATE INDEX IF NOT EXISTS with_files ON messages(${messageTime}, seq, chat, sender, files) WHERE files<>'[]'`)
+  } catch {}
+}
+
 export const searchBacklog = db => db.prepare('SELECT last FROM search_backlog').get().last
 
 export function indexSearchChunk(db, rows = 2000) {
@@ -438,6 +445,7 @@ export function openDatabase(mode) {
   db.exec('PRAGMA busy_timeout = 5000')
   indexUnsettled(db)
   indexReactions(db)
+  indexFiles(db)
   if (mode !== 'openbubbles') while (searchBacklog(db)) indexSearchChunk(db)
   if (mode === 'demo') {
     transaction(db, () => {

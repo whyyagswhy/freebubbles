@@ -14,6 +14,8 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | See recent chats, and who still waits for an answer | `freebubbles chats` | `list_chats` |
 | Read a chat | `freebubbles read "Sam Lee" --limit 30` | `read_chat` |
 | Find something | `freebubbles search "pears" --from "Sam Lee"` | `search_messages` |
+| Find a photo or file | `freebubbles search --has file --from "Sam Lee" --since 7d` | `search_messages` |
+| See what came before and after a message | `freebubbles read CHAT --around ID` | `read_chat` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
 | See one message in full | `freebubbles message ID` | `get_message` |
 | See if a send was delivered or read | `freebubbles request ID` | `get_request` |
@@ -29,6 +31,8 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 **Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. Names that the owner just saved on a phone are here only after a refresh, and the error says how the owner starts one. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
 
 **Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`. Each message is `[time, from, text, details]`. `details` has the `id` to react or reply to, and `quote` if it replies to something. You need no other lookup.
+
+**"Find the PDF Jo sent last Saturday. What did she say next?"** Search with `has` (`photo`, or `file` for anything else), `from` and the dates, without words, because a file often has no caption. Words also match file names. Then use `read_chat` with the `chat` of the result and its `id` as `around`. The next message can be from someone else, so look at `from`. Only names and types are searched, not the content. `voice` marks a voice message. Without it, an audio file can still be one.
 
 **"Who did I leave hanging?"** Use `chats` without `--unread`, because an opened message is no longer unread. Look at `last` in each chat:
 

@@ -26,6 +26,12 @@ export function typeOf(name) {
   return { mime, uti }
 }
 
+// iCloud can list a file before its details, and an old export can lack its name. Then nobody knows what it is.
+export function kindOf({ name, mime }) {
+  const type = mime || (name && name !== '[attachment]' ? typeOf(name).mime : null)
+  return type && (type.toLowerCase().startsWith('image/') ? 'photo' : 'file')
+}
+
 function inside(root, path) {
   const from = relative(root, path)
   return from !== '' && from !== '..' && !from.startsWith('../') && !isAbsolute(from)

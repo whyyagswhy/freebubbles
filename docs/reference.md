@@ -8,8 +8,8 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 | --- | --- | --- |
 | `status` | `get_status` | Connection, last live message, history, send access and the next step |
 | `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
-| `read CHAT` | `read_chat` | Messages in one chat |
-| `search QUERY` | `search_messages` | Full-text search |
+| `read CHAT` | `read_chat` | Messages in one chat. `--around ID` shows what came before and after one |
+| `search [QUERY]` | `search_messages` | Search in texts and file names. `--has photo` or `--has file` needs no words |
 | `contacts QUERY` | `find_contact` | Phone numbers and emails for a name. Letter case and accents do not matter, as in `send` |
 | `message ID` | `get_message` | One message in full |
 | `wait` | `wait_for_messages` | Returns when a message arrives |
@@ -26,6 +26,7 @@ For example:
 freebubbles chats --unread
 freebubbles read "Sam Lee" --since 2d
 freebubbles search "flight number" --from "Sam Lee"
+freebubbles search --has file --from "Jo Park" --since 2026-01-03 --until 2026-01-03
 freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
@@ -104,6 +105,19 @@ Setup imports the names from iCloud Contacts once. After that, freebubbles does 
 - What you do on another device counts once this machine gets it. An archive from `import-db` does not connect reactions to messages, so `my_reaction` is missing there.
 - Looking does not mark anything read. `mark-read` does, and `freebubbles approve` says who will see it. In a one-to-one iMessage chat, the other person gets a read receipt. In groups, SMS chats and messages to yourself, only your own devices change. If a new message arrives while you decide, that does not change who sees it. With `send` access, there is no question before it goes out.
 
+## Find a photo or file
+
+"Find the PDF Jo sent last Saturday. What did she say next?" takes two commands. The idea is from [Blip](https://github.com/nixfred/blip) by Fred Nix.
+
+1. `freebubbles search --has file --from "Jo Park" --since 2026-01-03 --until 2026-01-03` lists the messages with a file, also without a caption. `--chat` and words such as `pdf` narrow it down.
+2. `freebubbles read CHAT --around ID` shows the messages before and after one of them, with the `chat` and `id` from the result. Only messages of that chat count. To go on, pass `newer` as the next `--around`, or `older` as `--before`.
+
+- Words match the text of a message or the name of a file. With `--has`, the name must be of a file of that kind.
+- `--has photo` means images. `--has file` means everything else, such as PDFs, videos and audio. A message with both is in both. A photo sent as `application/octet-stream` counts as a file.
+- Only names and types are searched, not what is in a file or photo. Nothing is downloaded or marked read.
+- If iCloud has not sent the details of a file yet, it has no name and is in neither. A file that its sender took back is not found.
+- `voice` marks a voice message that arrived live. iCloud does not give this mark to freebubbles, so an old one looks like any audio file. No mark does not mean that it is not a voice message.
+
 ## Large results
 
 - `chats --unread` returns the unread messages of all chats as `[time, from, text, details]`, oldest first. `details` has the message ID, its files, and `reply_to` with a short `quote` if it replies to a message in that chat. It has `truncated` if the text is cut. `message ID` shows such a message in full.
@@ -156,6 +170,7 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 - Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices, and nobody else sees it.
 - A send to a group goes to the people named in its newest live message, or to the people iCloud names if no live message came yet. If the known joins and leaves do not fit that list, or iCloud names other people and nothing says why, the send stops with `members_unknown` until the next message arrives in that group.
 - If this machine learns that a group changed after you asked for the send, or while its files upload, the send stops with `destination_changed` and nothing goes out. A list of people never reaches anyone else. freebubbles looks right before the message goes out. It cannot see a change that did not reach this machine yet.
+- `to` in `request ID` says whom the request was for: the name that the group had when you asked, or its people then if it had none. For a group that the request started, it names the people. It stays the same when the group changes later. It does not say who got the message. `chat` is the group as it is now. If a request has no record of its people, `to` is left out. Apps that connect over the network never get `to` from `get_request`.
 - If a name moved to another person while a request for it waits, the same call stops with `destination_changed` too. That also goes for `mark-read` and `typing`.
 
 ## Archives

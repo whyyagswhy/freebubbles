@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
+import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -17,7 +17,8 @@ function decode(row) {
 }
 
 const messageFields = `m.seq, m.id, m.chat, m.sender, c.name contact, m.time, m.text, m.service,
-  m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read, ${failedSms} failed`
+  m.reply_to, m.reaction, m.files, m.edited, m.unsent, m.delivered, m.read, ${failedSms} failed,
+  json_extract(m.content,'$.voice') voice`
 const fromMessages = 'FROM messages m LEFT JOIN contacts c ON c.handle=m.sender'
 // The echo of a send has the message ID that its request stored before it went out. The same words count only in the chat of the request,
 // and only if it has no ID, as before 0.6.0, or is an SMS: nobody has seen which ID the iPhone gives one that it reports back.
@@ -48,6 +49,9 @@ function containing(query) {
   const needle = query.toLowerCase()
   return text => text !== null && text.toLowerCase().includes(needle)
 }
+
+// A Mac stores é in a file name as two characters, and puts a special space into the name of a screenshot.
+const plainName = name => name.normalize('NFKC').toLowerCase()
 
 function caseForms(letter) {
   if (letter === 'İ') return [letter]
@@ -230,15 +234,53 @@ export class Archive {
     return { ...row, members: JSON.parse(row.members) }
   }
 
-  messages({ query, limit, from, ...filter }) {
-    const { where, args, order } = this.filterMessages({ ...filter, from: query ? undefined : from })
-    const rows = query
-      ? this.search(query, from, limit, where, args, order, filter.after === undefined, filter.chat)
-      : this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ${order} LIMIT ?`).all(...args, limit)
+  messages({ query, has, limit, from, ...filter }) {
+    const { where, args, order } = this.filterMessages({ ...filter, from: query && !has ? undefined : from })
+    const rows = has ? this.rows(this.searchFiles({ query, has, limit, from, ...filter }))
+      : query ? this.withNamed(this.search(query, from, limit, where, args, order, filter.after === undefined, filter.chat), { query, limit, from, ...filter })
+        : this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ${order} LIMIT ?`).all(...args, limit)
     return { messages: rows.map(row => this.decode(row)), cursor: rows.at(-1)?.seq ?? null }
   }
 
-  filterMessages({ chat, from, since, until, before, after }) {
+  // Adds the messages with a file of that name. When the page is full already, only newer ones than its last message can matter.
+  withNamed(rows, { limit, ...filter }) {
+    const named = this.searchFiles({ ...filter, limit, ...(rows.length === limit && filter.after === undefined && { beyond: rows.at(-1).seq }) })
+    if (!named.length) return rows
+    const { order } = this.filterMessages({ after: filter.after })
+    return this.db.prepare(`SELECT ${messageFields} ${fromMessages} WHERE m.seq IN (SELECT value FROM json_each(?)) ${order} LIMIT ?`)
+      .all(JSON.stringify([...rows.map(({ seq }) => seq), ...named]), limit)
+  }
+
+  // Finds words in the names of files. With `has`, only files of that kind count, and the words can also be in the text that came with one.
+  searchFiles({ query, has, limit, ...filter }) {
+    const { where, args, order } = this.filterMessages(filter)
+    const inText = query && containing(query)
+    const needle = query && plainName(query)
+    const inName = ({ name }) => Boolean(name) && plainName(name).includes(needle)
+    const rows = this.db.prepare(`SELECT m.seq, m.files${has && query ? ', m.text' : ''} FROM messages m ${this.hasIndex('with_files') ? 'INDEXED BY with_files' : ''}
+      ${where ? `${where} AND` : 'WHERE'} m.files<>'[]' ${order}`).iterate(...args)
+    const found = []
+    for (const { seq, files, text } of rows) {
+      const listed = JSON.parse(files).map(file => typeof file === 'string' ? { name: file } : file).filter(file => !has || kindOf(file) === has)
+      if (listed.length && (!query || listed.some(inName) || (has && inText(text))) && found.push(seq) === limit) break
+    }
+    return found
+  }
+
+  // A message with its neighbors in the same chat, oldest first. A side that has too few leaves its room to the other one.
+  around({ chat, target, limit }) {
+    const { seq } = this.db.prepare('SELECT seq FROM messages WHERE chat=? AND id=?').get(chat, target) ?? {}
+    check(seq !== undefined, 'unknown_message', 'This chat has no message with that ID. Take both from the same result of search_messages.')
+    const older = this.messages({ chat, before: seq, limit }).messages
+    const { where, args } = this.filterMessages({ chat, beyond: seq })
+    const newer = this.db.prepare(`SELECT ${messageFields} ${fromMessages} ${where} ORDER BY ${messageTime}, seq LIMIT ?`).all(...args, limit).map(row => this.decode(row))
+    const next = Math.min(newer.length, Math.max(Math.ceil((limit - 1) / 2), limit - 1 - older.length))
+    const previous = Math.min(older.length, limit - 1 - next)
+    return { messages: [...older.slice(0, previous).toReversed(), ...this.rows([seq]).map(row => this.decode(row)), ...newer.slice(0, next)],
+      at: previous, older: older.length > previous, newer: newer.length > next }
+  }
+
+  filterMessages({ chat, from, since, until, before, beyond, after }) {
     const conditions = []
     const args = []
     const add = (condition, ...values) => { conditions.push(condition); args.push(...values) }
@@ -254,6 +296,10 @@ export class Archive {
       const row = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(before)
       if (row) add(`${messageTime} <= ? AND (${messageTime},seq) < (?,?)`, row.instant, row.instant, before)
       else add('m.seq<?', before)
+    }
+    if (beyond !== undefined) {
+      const { instant } = this.db.prepare(`SELECT ${messageTime} instant FROM messages WHERE seq=?`).get(beyond)
+      add(`${messageTime} >= ? AND (${messageTime},seq) > (?,?)`, instant, instant, beyond)
     }
     if (after !== undefined) add('m.seq>?', after)
     return { args, where: conditions.length ? 'WHERE ' + conditions.join(' AND ') : '',
@@ -298,8 +344,12 @@ export class Archive {
     return found.map(seq => row.get(seq))
   }
 
+  hasIndex(name) {
+    return Boolean(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(name))
+  }
+
   wroteLittle(from) {
-    if (from.includes('me') || !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='by_sender'").get()) return false
+    if (from.includes('me') || !this.hasIndex('by_sender')) return false
     return this.db.prepare(`SELECT count(*) n FROM (SELECT 1 FROM messages m INDEXED BY by_sender WHERE ${fromOthers} LIMIT ?)`)
       .get(JSON.stringify(from), recentRows + 1).n <= recentRows
   }
@@ -549,7 +599,7 @@ export class Simulator extends Reviewed {
 
 function checkAttachment(row, { size, photo }) {
   check(row, 'unknown_attachment', 'Use a part number from the files list of this message.')
-  check(!photo || (row.mime ?? typeOf(row.name).mime)?.startsWith('image/'), 'not_a_photo', `${row.name} is not a photo.`)
+  check(!photo || kindOf(row) === 'photo', 'not_a_photo', `${row.name} is not a photo.`)
   check(row.size <= size, 'too_large', `The attachment is larger than ${size / 1024 ** 2} MiB.`)
 }
 
