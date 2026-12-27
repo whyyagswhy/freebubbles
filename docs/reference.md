@@ -81,7 +81,7 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 
 ## Photos and files
 
-- `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one.
+- `send` takes up to 10 files of 25 MiB each. `download` saves files up to 100 MiB and never overwrites one. A file gets its name when it is complete. A save that is killed can leave a hidden `.freebubbles-….part` file in that folder. You can delete it when no save is running.
 - An iPhone HEIC photo is saved with a JPEG copy next to it (`jpeg` in the result). A Live Photo is saved with its video (`video`), unless it came from the iCloud import.
 
 ## Groups

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { check } from '../src/data.js'
@@ -97,6 +98,59 @@ test('download into an existing folder keeps the name of the file and never repl
   assert.equal(save(2, join(home, '.hidden')).error.code, 'unsafe_path')
   assert.equal(save(2, join(home, 'openbubbles')).error.code, 'private_file')
   assert.deepEqual(readdirSync(folder), ['map-2.png', 'map.png'])
+})
+
+test('a save that is killed halfway leaves nothing under the name of the file, and the same command then saves it', t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const killer = `import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    fs.copyFileSync = (from, to) => {
+      const bytes = fs.readFileSync(from)
+      fs.writeFileSync(to, bytes.subarray(0, bytes.length >> 1), { flag: 'wx' })
+      process.kill(process.pid, 'SIGKILL')
+    }
+    syncBuiltinESMExports()`
+  const out = join(folder, 'map.png')
+  const killed = spawnSync('bin/freebubbles', ['--json', 'download', 'files', '--part', '2', '--out', out], {
+    timeout: 10000, env: { ...process.env, NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(killer)}` } })
+  assert.equal(killed.signal, 'SIGKILL')
+  assert.deepEqual(readdirSync(folder).filter(name => !name.startsWith('.')), [])
+  assert.equal(save(2, out).path, out)
+  assert.equal(readFileSync(out, 'utf8'), 'largelarg')
+})
+
+test('a save never replaces a file that appears during the download, also on a disk without hard links', { timeout: 15000 }, async t => {
+  const home = fixture(t)
+  const folder = join(realpathSync(home), 'photos')
+  mkdirSync(folder)
+  const provider = openProvider('live')
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  await provider.connect()
+  const save = out => invoke(provider, tools.find(tool => tool.name === 'save_attachment'), { message: 'files', part: 2, out }, { local: true })
+  const call = provider.engine.call.bind(provider.engine)
+  t.after(syncBuiltinESMExports)
+  for (const disk of ['usual', 'plain']) {
+    if (disk === 'plain') {
+      t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('No hard links.'), { code: 'ENOTSUP' }) })
+      syncBuiltinESMExports()
+    }
+    const free = join(folder, `${disk}.png`)
+    assert.equal((await save(free)).path, free)
+    assert.equal(readFileSync(free, 'utf8'), 'largelarg')
+    assert.equal(lstatSync(free).mode & 0o777, 0o600)
+    const taken = join(folder, `${disk}-taken.png`)
+    provider.engine.call = async (...args) => {
+      const result = await call(...args)
+      writeFileSync(taken, 'keep')
+      return result
+    }
+    await assert.rejects(save(taken), { code: 'file_exists' })
+    provider.engine.call = call
+    assert.equal(readFileSync(taken, 'utf8'), 'keep')
+  }
+  assert.deepEqual(readdirSync(folder).sort(), ['plain-taken.png', 'plain.png', 'usual-taken.png', 'usual.png'])
 })
 
 test('files never travel over HTTP, and local saves stay inside the downloads folder and return no pointers', { timeout: 15000 }, async t => {

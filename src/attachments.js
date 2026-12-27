@@ -1,4 +1,7 @@
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+  chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
 import { check, dataPath, directory } from './data.js'
@@ -102,12 +105,33 @@ export async function jpegBeside(file, path, temp) {
   return isHeic(file) && await heicToJpeg(path, temp) ? placeBeside(temp, path, '.jpg') : undefined
 }
 
-export function place(temp, target) {
+function publish(ready, target) {
   try {
-    copyFileSync(temp, target, constants.COPYFILE_EXCL)
+    return linkSync(ready, target)
+  } catch (error) {
+    if (error.code === 'EEXIST') throw error
+  }
+  // Some disks, such as exFAT, have no hard links. An empty file takes the name first, because a rename replaces what is there.
+  writeFileSync(target, '', { flag: 'wx', mode: 0o600 })
+  try {
+    renameSync(ready, target)
+  } catch (error) {
+    rmSync(target, { force: true })
+    throw error
+  }
+}
+
+// The copy can end halfway, so the file only gets its name once it is complete.
+export function place(temp, target) {
+  const ready = join(dirname(target), `.freebubbles-${randomUUID()}.part`)
+  chmodSync(temp, 0o600)
+  try {
+    copyFileSync(temp, ready, constants.COPYFILE_EXCL)
+    publish(ready, target)
   } catch (error) {
     check(error.code !== 'EEXIST', 'file_exists', 'That file already exists. Choose a new name.')
     throw error
+  } finally {
+    rmSync(ready, { force: true })
   }
-  chmodSync(target, 0o600)
 }
