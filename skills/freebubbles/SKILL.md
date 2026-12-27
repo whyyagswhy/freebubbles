@@ -25,7 +25,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | React | `freebubbles react ID love` | `react` |
 | Mark read | `freebubbles mark-read "Sam Lee"` | `mark_read` |
 | Show typing | `freebubbles typing "Sam Lee"` | `set_typing` |
-| Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment` |
+| Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment`. In a remote app that shows cards, `show_file`: the owner saves it from the card |
 | Wait for a message | `freebubbles wait --timeout 45` | `wait_for_messages` |
 
 **Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.

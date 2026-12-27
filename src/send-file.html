@@ -3,35 +3,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Send a photo or file</title>
+<!--card-->
 <style>
-:root{color-scheme:light dark;--text:light-dark(#1c1c1e,#f2f2f7);--dim:light-dark(#5b5b60,#aeaeb2);--line:light-dark(#85858a,#8e8e93);--fill:light-dark(#fff,#1c1c1e);
---blue:light-dark(#0067d6,#0a6cdb);--link:light-dark(#0058b8,#7cbcff);--tint:light-dark(#e6f0fc,#17304c);--bad:light-dark(#b3261e,#ff8a80);--track:light-dark(#d8d8dd,#48484a)}
-html{font:106.25%/1.4 var(--font-sans,system-ui),system-ui,sans-serif}
-@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}
-*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
-body{color:var(--text);background:transparent}
-main{display:flex;flex-direction:column;gap:16px;max-width:720px;padding:16px;overflow-wrap:anywhere}main:has(#actions:not([hidden])>.quiet:last-child){padding-bottom:8px}
-h1,.away{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-small,.dim,#caption label,code{font-size:.882rem;color:var(--dim)}
-b,strong{font-weight:600}
+.away{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #to b{display:block}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.row>div{flex:1 1 6rem;min-width:0}.row b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-#preview{flex:none;width:64px;height:64px;border-radius:8px;object-fit:cover;background:var(--tint);color:var(--link);display:grid;place-content:center;font-size:.882rem;font-weight:600;margin-right:8px}
-.button,button{display:flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:8px 16px;border:0;border-radius:12px;font:inherit;font-weight:600;text-align:center;background:var(--blue);color:#fff;cursor:pointer}
-button.quiet,.change{background:none;color:var(--link)}
-.change{width:auto;flex:none;padding:8px;margin-right:-8px}
-#caption{display:flex;flex-direction:column;gap:4px}
+.change{width:auto;flex:none;padding:8px;margin-right:-8px;background:none;color:var(--link)}
+#caption{display:flex;flex-direction:column;gap:4px}#caption label{font-size:.882rem;color:var(--dim)}
 textarea{width:100%;min-height:48px;max-height:12rem;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--fill);color:inherit;font:inherit;resize:none;field-sizing:content}
-progress{appearance:none;display:block;width:100%;height:8px;border:0;border-radius:4px;overflow:hidden;background:var(--track)}
-progress::-webkit-progress-bar{background:var(--track)}progress::-webkit-progress-value{background:var(--blue);border-radius:4px;transition:width .2s}progress::-moz-progress-bar{background:var(--blue)}
-#progress{display:flex;flex-direction:column;gap:8px;font-variant-numeric:tabular-nums}
-#words{white-space:pre-wrap}#status:empty{display:none}#status{display:flex;flex-direction:column;gap:4px}#status.bad strong{color:var(--bad)}
-#actions{display:flex;flex-direction:column;gap:8px}
-code{font-family:ui-monospace,monospace;color:var(--text)}
-:focus,[tabindex="-1"]:focus-visible{outline:none}:focus-visible,#pick:focus-visible~.pick,#pick:focus-visible~* .pick{outline:3px solid var(--link);outline-offset:2px}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
-@media (forced-colors:active){.button,button{border:1px solid}progress{border:1px solid}}
+#words{white-space:pre-wrap}
+#pick:focus-visible~.pick,#pick:focus-visible~* .pick{outline:3px solid var(--link);outline-offset:2px}
 </style>
 <main>
   <h1>Send a photo or file</h1>
@@ -52,100 +32,12 @@ code{font-family:ui-monospace,monospace;color:var(--text)}
 </main>
 <script>
 'use strict'
-const $ = id => document.getElementById(id)
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-
-// The connection to the app that shows this card: JSON-RPC over postMessage, as MCP Apps defines it.
-let host = {}
-let lastId = 0
-const waiting = new Map()
-// Not an arrow function: when one returns this call directly, WebKit names the wrong sender, and the app ignores the message.
-function post(message) {
-  parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
-}
-
-function call(method, params, limit = 120000) {
-  const id = ++lastId
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { waiting.delete(id); reject(new Error('No answer.')) }, limit)
-    waiting.set(id, { resolve, reject, timer })
-    post({ id, method, params })
-  })
-}
-
-addEventListener('message', ({ source, data }) => {
-  if (source !== parent || data?.jsonrpc !== '2.0') return
-  if (data.method) {
-    if (data.method === 'ui/notifications/tool-result') start(data.params ?? {})
-    else if (data.method === 'ui/notifications/tool-cancelled') end('Nothing was sent', 'The app stopped before the card was ready. Ask again in the chat.')
-    else if (data.method === 'ui/notifications/host-context-changed') look(data.params)
-    else if (data.id !== undefined) post({ id: data.id, ...(['ping', 'ui/resource-teardown'].includes(data.method) ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }) })
-    return
-  }
-  const entry = waiting.get(data.id)
-  if (!entry) return
-  waiting.delete(data.id)
-  clearTimeout(entry.timer)
-  if (data.error) entry.reject(Object.assign(new Error(data.error.message), { refused: /denied|declined|rejected|not allowed|not permitted/i.test(data.error.message) }))
-  else entry.resolve(data.result)
-})
-
-function look({ theme, styles } = {}) {
-  if (theme) document.documentElement.style.colorScheme = theme
-  const font = styles?.variables?.['--font-sans']
-  if (font) document.documentElement.style.setProperty('--font-sans', font)
-}
-
-// An answer from freebubbles is always JSON. Anything else comes from the app or the network, and the same call can be made again.
-async function tool(name, args) {
-  const result = await call('tools/call', { name, arguments: { draft, ...args } })
-  let answer
-  try { answer = JSON.parse(result.content.find(item => item.type === 'text').text) } catch { throw new Error('No answer.') }
-  if (answer.error) throw Object.assign(new Error(answer.error.message), { code: answer.error.code, request: answer.error.request_id })
-  return answer
-}
-
-const pauses = [1, 2, 4, 8, 15, 30, 30]
-async function insist(attempt, { stopped = () => false, onPause = () => {} } = {}) {
-  for (let i = 0; ; i++) {
-    try {
-      return await attempt()
-    } catch (error) {
-      if (error.code || error.refused || stopped() || i === pauses.length) throw error
-      onPause()
-      for (const until = Date.now() + pauses[i] * 1000; Date.now() < until && !stopped();) await wait(200)
-      if (stopped()) throw error
-    }
-  }
-}
-
 // `redo` is a request that certainly sent nothing. Only that one gets a second try.
-let draft, card, file, request, redo, job = 0
+let card, file, request, redo, job = 0
 // A new upload waits until the last one is really over: a late part would bring back what Cancel removed.
 let active = Promise.resolve()
-const megabytes = size => size < 1e6 ? `${Math.max(1, Math.round(size / 1000)).toLocaleString()} KB` : `${(Math.floor(size / 1e5) / 10).toLocaleString()} MB`
 
-function say(title, detail, { bad, command } = {}) {
-  const lines = []
-  if (title) lines.push(Object.assign(document.createElement('strong'), { textContent: title }))
-  if (detail) lines.push(Object.assign(document.createElement('p'), { className: 'dim', textContent: detail }))
-  if (command) lines.push(Object.assign(document.createElement('code'), { textContent: command }))
-  $('status').className = bad ? 'bad' : ''
-  $('status').replaceChildren(...lines)
-}
-
-let held = false
-function buttons(...list) {
-  held ||= $('actions').contains(document.activeElement)
-  $('actions').hidden = !list.length
-  $('actions').replaceChildren(...list.map(([label, run], i) => {
-    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: label, className: i ? 'quiet' : '' })
-    button.onclick = () => run()
-    return button
-  }))
-}
-
-// Shows one of three layouts: choosing the file, uploading it, or what became of it. If the focused control is gone, focus goes to what replaced it.
+// Shows one of three layouts: choosing the file, uploading it, or what became of it.
 function show(part) {
   const composing = part === 'compose'
   const focused = document.activeElement
@@ -158,10 +50,7 @@ function show(part) {
   $('words').textContent = $('text').value
   $('words').hidden = composing || !file || !$('text').value.trim()
   $('progress').hidden = part !== 'upload'
-  if (held || (focused !== document.body && (focused.disabled || !focused.getClientRects().length))) {
-    $(part === 'upload' ? 'progress' : $('status').hasChildNodes() ? 'status' : 'pick').focus()
-  }
-  held = false
+  refocus(focused, $(part === 'upload' ? 'progress' : $('status').hasChildNodes() ? 'status' : 'pick'))
 }
 
 function compose(notice) {
@@ -169,12 +58,6 @@ function compose(notice) {
   say(notice && 'Not sent yet', notice, { bad: true })
   buttons(...(file ? [['Send', () => send()]] : []))
   show('compose')
-}
-
-function end(title, detail, options = {}, ...actions) {
-  say(title, detail, options)
-  buttons(...actions)
-  show('result')
 }
 
 const refusals = {
@@ -252,19 +135,9 @@ async function check(reason, title = 'Checking') {
 
 const lost = () => end('Not confirmed', 'Your machine does not answer, so it is not clear whether this was sent.', { bad: true }, ['Check again', () => check()])
 
-function encode(bytes) {
-  let text = ''
-  for (let at = 0; at < bytes.length; at += 32768) text += String.fromCharCode(...bytes.subarray(at, at + 32768))
-  return btoa(text)
-}
-
-// Parts get smaller if the app does not take the full size, and grow back up to the largest size that worked.
 async function upload(stopped) {
   const { digest, name, bytes } = file
-  let size = card.part_size
-  let most = size
-  let worked = 0
-  let failures = 0
+  const sizes = partSizes(card.part_size)
   let at = 0
   const paint = text => {
     $('bar').value = at / bytes.length
@@ -274,22 +147,17 @@ async function upload(stopped) {
   while (at < bytes.length) {
     const { received } = await insist(async () => {
       try {
-        const part = bytes.subarray(at, at + size)
+        const part = bytes.subarray(at, at + sizes.size)
         const answer = await tool('file_card_upload', { digest, name, size: bytes.length, offset: at, data: encode(part) })
-        worked = part.length
-        failures = 0
+        sizes.ok(part.length)
         return answer
       } catch (error) {
-        if (!error.code && ++failures % 2 === 0) {
-          if (worked && size > worked) size = most = worked
-          else size = Math.max(size >> 1, 8192)
-        }
+        if (!error.code) sizes.failed()
         throw error
       }
     }, { stopped, onPause: () => paint(`Reconnecting. ${megabytes(at)} of ${megabytes(bytes.length)} is safe.`) })
     if (stopped()) return
     at = received
-    size = Math.min(size * 2, most)
     paint()
   }
 }
@@ -434,11 +302,6 @@ $('pick').onchange = async () => {
   }
 }
 
-new ResizeObserver(() => post({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(document.querySelector('main').getBoundingClientRect().height) } })).observe(document.querySelector('main'))
-call('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'freebubbles', version: '1' }, appCapabilities: { availableDisplayModes: ['inline'] } }).then(answer => {
-  host = answer?.hostCapabilities ?? {}
-  look(answer?.hostContext)
-  post({ method: 'ui/notifications/initialized' })
-}, () => end('This app cannot show the card', 'Nothing was sent.', { bad: true }))
+connect('Nothing was sent')
 </script>
 </html>
