@@ -366,7 +366,7 @@ export const tools = [
   {
     name: 'show_file', reviewed: true, card: 'model', page: 'show-file',
     title: 'Show a photo or file',
-    description: `Show the owner a photo or file from a message in a card that can save the original. You get only its name and size.`,
+    description: `Show a photo or file in a card. Some apps allow saves up to 25 MiB. You get the name, size and sender.`,
     schema: { message, part: cursor.optional() },
     call: openOriginal
   },
