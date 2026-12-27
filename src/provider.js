@@ -60,16 +60,27 @@ function caseForms(letter) {
   return [...new Set([letter, letter.toLowerCase(), upper, upper.toLowerCase(), ...(upper === 'I' ? ['İ'] : [])].map(form => [...form][0]))]
 }
 
+function combinations(forms) {
+  return forms.reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
+}
+
 function termHits(letters) {
-  const prefixes = letters.map(caseForms).reduce((heads, tails) => heads.flatMap(head => tails.map(tail => head + tail)))
+  const prefixes = combinations(letters.map(caseForms))
   return [prefixes.map(() => 'SELECT doc hit FROM message_terms WHERE term>=? AND term<?').join(' UNION ALL '),
     ...prefixes.flatMap(prefix => [prefix, prefix + '\u{10ffff}'.repeat(3)])]
 }
 
 function gramHits(letters) {
-  const quoted = gram => `"${gram.join('').replaceAll('"', '""')}"`
-  const grams = letters.slice(2).map((_, i) => quoted(letters.slice(i, i + 3)))
-  if (/i/i.test(letters.at(-1))) grams.push(`(${grams.pop()} OR ${quoted([...letters.slice(-3, -1), 'İ'])})`)
+  const forms = letters.map(letter => {
+    if (letter <= '\x7f') return [letter]
+    const lower = letter.toLowerCase()
+    return caseForms(letter).filter(form => form.toLowerCase() === lower)
+  })
+  if (/i/i.test(letters.at(-1))) forms.at(-1).push('İ')
+  const grams = forms.slice(2).map((_, i) => {
+    const variants = combinations(forms.slice(i, i + 3)).map(gram => `"${gram.replaceAll('"', '""')}"`)
+    return variants.length === 1 ? variants[0] : `(${variants.join(' OR ')})`
+  })
   return ['SELECT rowid hit FROM message_search WHERE message_search MATCH ?', [...new Set(grams)].join(' AND ')]
 }
 
