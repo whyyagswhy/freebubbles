@@ -100,9 +100,13 @@ export class People {
     return this.chat(handle) ?? this.directs.get(handleOf(handle) ?? handle)
   }
 
+  newest(id) {
+    this.newestMessage ??= this.db.prepare(`SELECT time, ${messageTime} instant, seq FROM messages WHERE chat=? ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`)
+    return this.newestMessage.get(id)
+  }
+
   last(id) {
-    this.lastTime ??= this.db.prepare(`SELECT time FROM messages WHERE chat=? ORDER BY ${messageTime} DESC, seq DESC LIMIT 1`)
-    return this.lastTime.get(id)?.time
+    return this.newest(id)?.time
   }
 
   known() {
@@ -204,7 +208,8 @@ export class People {
 
   groups(members, title) {
     return this.chats.filter(chat => this.isGroup(chat) && chat.members.toSorted().join() === members.join() &&
-      (!title || chat.title === title)).toSorted((a, b) => (this.last(b.id) ?? '').localeCompare(this.last(a.id) ?? ''))
+      (!title || chat.title === title)).map(chat => ({ instant: '', seq: 0, ...this.newest(chat.id), chat }))
+      .toSorted((a, b) => b.instant.localeCompare(a.instant) || b.seq - a.seq).map(({ chat }) => chat)
   }
 
   group(members, { title, sms }) {

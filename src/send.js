@@ -20,7 +20,7 @@ function recipient(context, to, title, sms) {
   const [latest] = title ? [] : people.groups(members)
   sms ??= Boolean(latest) && provider.serviceOf(latest.id) === 'sms'
   const group = people.group(members, { title, sms })
-  return { sms, ...(group ? { chat: group.id } : { members, title }) }
+  return { sms, ...(group ? { chat: group.id, named: members } : { members, title }) }
 }
 
 function oneOrList(context, to, title, sms) {
@@ -52,7 +52,7 @@ function settle({ found, error }) {
 const drafts = {
   async send({ provider, people, loaded }, { to, text, reply_to, sms, title }) {
     check(text || loaded, 'invalid_input', 'Give text, files or both.')
-    const { sms: grouped, ...target } = recipient({ provider, people }, to, title, sms)
+    const { sms: grouped, named, ...target } = recipient({ provider, people }, to, title, sms)
     check(!reply_to || provider.locate(reply_to).chat === target.chat, 'wrong_chat',
       'reply_to is a message in another chat. Send to the chat it came from.')
     const files = loaded?.map(file => {
@@ -62,15 +62,24 @@ const drafts = {
     sms ??= grouped ?? (Boolean(target.chat) && provider.serviceOf(target.chat) === 'sms')
     const sender = sms ? await provider.smsSender?.(target.chat) : undefined
     return [target.chat ? 'send' : target.members ? 'groupsend' : 'direct',
-      { ...target, text, files, reply_to, ...(sms && { service: 'sms', sender }) }]
+      { ...target, text, files, reply_to, ...(sms && { service: 'sms', sender }) }, named]
   },
   react({ provider }, { message, reaction, remove }) {
     const named = /^[a-z]+$/.test(reaction)
     return ['tapback', { ...provider.locate(message), reaction: named ? reaction : 'emoji',
       emoji: named ? undefined : reaction, remove }]
   },
-  'mark-read': ({ people }, { chat }) => ['read', { chat: people.findChat(chat, true).id }],
-  typing: ({ people }, { chat, stop }) => ['typing', { chat: people.findChat(chat, true).id, stop }]
+  'mark-read': (context, args) => ['read', oneChat(context, args)],
+  typing: (context, args) => ['typing', { ...oneChat(context, args), stop: args.stop }]
+}
+
+const oneChat = ({ people }, { chat }) => ({ chat: people.findChat(chat, true).id })
+
+// What a name in the input means now. A tapback names a message, which stays in its chat.
+const destinations = {
+  send: (context, { to, title, sms }) => recipient(context, to, title, sms),
+  'mark-read': oneChat,
+  typing: oneChat
 }
 
 // The iPhone answers for an SMS after the engine is free again, usually within seconds.
@@ -116,10 +125,10 @@ function sameRecipient({ action, result }, { chat, address, members, title = nul
 
 class RetryRecipientChanged extends Problem {}
 
-function checkRetryRecipient(provider, item, { to, title, sms }) {
+function checkRetryRecipient(provider, item, resolve, args) {
   const people = new People(provider.db, provider.handles)
-  const { found, error } = attempt(() => recipient({ provider, people }, to, title, sms))
-  if (error && !['ambiguous', 'not_found', 'invalid_recipient', 'invalid_input'].includes(error.code)) throw error
+  const { found, error } = attempt(() => resolve({ provider, people }, args))
+  if (error && !['ambiguous', 'not_found', 'no_chat', 'invalid_recipient', 'invalid_input'].includes(error.code)) throw error
   if (!found || !sameRecipient(item, found)) throw new RetryRecipientChanged('destination_changed',
     'Nothing new was sent. This input no longer resolves to the same recipient. Check the original request by its ID. Do not resend while the outcome is uncertain. For a new send, verify the intended chat or address.',
     { request_id: item.id })
@@ -129,19 +138,21 @@ export async function act(context, command, { request_id, ...args }) {
   const { provider, people, signal } = context
   const loaded = args.files?.map(path => provider.load(path))
   const input = createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
-  const checkRecipient = command === 'send' && !request_id ? item => checkRetryRecipient(provider, item, args) : undefined
+  const resolve = !request_id && destinations[command]
+  const checkRecipient = resolve ? item => checkRetryRecipient(provider, item, resolve, args) : undefined
   const earlier = () => {
     if (!request_id && command === 'react' && provider.tapbackRetry) return
     const last = request_id ? provider.known(request_id) : provider.recent(input)
-    if (last) checkRecipient?.(last)
-    return last && (request_id || command === 'send' || last.state === 'pending') ? last : undefined
+    if (!last || !(request_id || command === 'send' || last.state === 'pending')) return
+    checkRecipient?.(last)
+    return last
   }
   let id = request_id
   try {
     let repeat = earlier()
     let item = repeat
     if (!item) {
-      const [kind, params] = await drafts[command]({ ...context, loaded }, args)
+      const [kind, params, named] = await drafts[command]({ ...context, loaded }, args)
       item = transaction(provider.db, () => {
         repeat = earlier()
         if (kind === 'tapback' && !repeat) {
@@ -152,7 +163,10 @@ export async function act(context, command, { request_id, ...args }) {
         }
         if (repeat) return repeat
         const state = provider.mode === 'live' && command === 'send' && context.level() === 'send' ? 'preparing' : 'pending'
-        return provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
+        const created = provider.propose(kind, { ...params, input, request_id: request_id ?? randomUUID() }, state)
+        check(!named || created.action.destination.members.toSorted().join() === named.join(), 'destination_changed',
+          'Nothing was sent. Someone just joined or left the group with these people. Check who is in it before you send again.')
+        return created
       })
     }
     id = item.id

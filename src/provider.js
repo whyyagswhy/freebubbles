@@ -907,6 +907,8 @@ const isGroup = (kind, destination) => kind === 'groupsend' || Boolean(destinati
 const chatOf = (kind, destination) => destination.id ?? (kind === 'direct' ? destination.members[0] : null)
 const groupGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
+const destinationChanged = 'Nothing was sent. The account or the people in this chat changed. Check who is in it, then create a new request.'
+
 const hasImportScope = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='import_state'").get()
   && db.prepare("SELECT 1 FROM import_state WHERE phase IN ('changes', 'pending')").get()
 
@@ -954,22 +956,32 @@ export class OpenBubbles extends Reviewed {
     return this.queue(request_id, { ...action, ...this.prepare(action) }, state)
   }
 
+  // Only what is stored here by now can count. Who is in the group when Apple delivers, nobody can check.
+  sameDestination(action) {
+    const current = this.prepare(action)
+    check(current.account === action.account && JSON.stringify(current.destination) === JSON.stringify(action.destination),
+      'destination_changed', destinationChanged)
+    return current
+  }
+
   async decide(item, accept, { checkSend, expected } = {}) {
     if (!accept) return this.claim(item, 'denied')
-    const current = this.prepare(item.action)
-    const { account, sender, destination } = item.action
-    check(current.account === account && current.sender === sender && JSON.stringify(current.destination) === JSON.stringify(destination),
-      'destination_changed', 'The account or recipients changed. Create a new request.')
+    const { destination } = item.action
+    check(this.sameDestination(item.action).sender === item.action.sender, 'destination_changed', destinationChanged)
     const action = { ...item.action, uuid: randomUUID().toUpperCase() }
-    let accessStopped = false
-    action.checkSend = checkSend && (() => {
+    let stopped
+    const stopAs = (state, verify) => {
       try {
-        checkSend()
+        verify()
       } catch (error) {
-        accessStopped = true
+        stopped = state
         throw error
       }
-    })
+    }
+    action.checkSend = () => {
+      if (checkSend) stopAs(item.state, checkSend)
+      stopAs('failed', () => this.sameDestination(item.action))
+    }
     const claimed = { message: action.uuid }
     if (action.kind === 'groupsend') {
       claimed.chat = action.service === 'sms' ? memberGroup(JSON.stringify(destination.members)) : `group:${randomUUID()}`
@@ -978,7 +990,7 @@ export class OpenBubbles extends Reviewed {
     const finished = new AbortController()
     try {
       await this.write(() => {
-        action.checkSend?.()
+        action.checkSend()
         this.claim(item, 'sending', () => {
           if (action.kind === 'tapback' && action.input) this.tapbackRetry(action, { claiming: true })
           return claimed
@@ -991,8 +1003,8 @@ export class OpenBubbles extends Reviewed {
       try {
         result = await this.deliver(action)
       } catch (error) {
-        const state = accessStopped || error.code === 'engine_busy' ? item.state
-          : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown'
+        const state = stopped ?? (error.code === 'engine_busy' ? item.state
+          : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown')
         if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
         return this.proposal(item.id)
       }
@@ -1471,7 +1483,7 @@ export class OpenBubbles extends Reviewed {
       ...(destination.title && destination.title !== destination.members.join(', ') && { group_name: destination.title }),
       group_id: created?.slice('group:'.length).toUpperCase() ?? this.route(destination.id)?.group_id
     } : {}
-    checkSend?.()
+    checkSend()
     const result = await this.engine.call('push', { ...request, ...group, participants: own || destination.members, sender })
     check(result?.message, 'unconfirmed', 'Send not recorded. Check history before retrying.')
     return result
@@ -1569,6 +1581,8 @@ export class OpenBubbles extends Reviewed {
       check(typeof upload === 'string', 'upload_failed', 'The file could not be uploaded. Nothing was sent. Check the network and try again.')
       parts.push({ type: 'attachment', idx, upload })
     }
+    // What already arrived can be a join or a leave. It is stored first, because the send then looks at who is in the group.
+    await this.engine.received
   }
 
   async releaseUploads(parts) {
