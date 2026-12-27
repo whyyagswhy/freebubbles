@@ -4,10 +4,16 @@
 
 freebubbles needs two computers:
 
-- A Linux machine that stays on. freebubbles and the agent that uses it run there.
+- A Linux machine that stays on. freebubbles runs there. The agent can run there or connect remotely.
 - A Mac, for one step of the owner. It must be a real Mac, not a virtual machine.
 
 You may be on either of them, or on a third one. The owner also needs their Apple ID, and an Apple device that shows the sign-in code.
+
+## If you have no shell
+
+Call `get_status` if available. If it returns `connected: true`, skip setup. A connected remote MCP server omits `next`. Instead of waiting for "Ready", call `list_chats` with `{"unread": true}` to catch up.
+
+Otherwise, ask the owner to check `freebubbles status` or start setup on the Linux machine that stays on. Stop here.
 
 ## 1. Look at this computer
 
@@ -20,7 +26,7 @@ On Windows, in PowerShell:
 
     [Environment]::OSVersion.VersionString; hostname; wsl --list --verbose
 
-If `status` works, freebubbles is already installed here. Go to step 4. Otherwise find your case:
+Even if `status` works, check where you are before asking the owner to sign in:
 
 | This computer | What it can be |
 | --- | --- |
@@ -31,6 +37,8 @@ If `status` works, freebubbles is already installed here. Go to step 4. Otherwis
 | Windows without WSL2 | Neither. freebubbles does not run on Windows itself. Ubuntu on WSL2 is possible, but experimental |
 | A temporary sandbox, a cloud session or a container that goes away | Neither, even if it is Linux |
 | Something else, such as a 32-bit system | Neither |
+
+If `status` works, skip the install and go to step 4 only if this is the Linux machine that stays on. Otherwise, continue to step 2.
 
 ## 2. Ask only for what is missing
 
@@ -49,7 +57,7 @@ Wait for the answers. If the owner has no Mac, tell them:
 - OpenBubbles, which makes the messaging engine, says that up to 20 people can share one Mac: https://openbubbles.app/docs/faq.html#what-if-i-do-not-have-access-to-a-mac
 - Apple will see the Linux machine as that Mac. The code from the Mac must stay private. If someone uses it for spam, Apple can block that Mac.
 
-Without a Linux machine or a Mac, setup cannot finish. Say which one is missing and stop. Do not install anything yet. Once the owner has both, install. The Mac step can happen later.
+Without a Linux machine or a Mac, setup cannot finish. Say which one is missing and stop. Once the owner has both, go to step 4 if freebubbles is already installed on that Linux machine. Otherwise, install it. The Mac step can happen later.
 
 ## 3. Install on the Linux machine
 
