@@ -11,9 +11,11 @@ You may be on either of them, or on a third one. The owner also needs their Appl
 
 ## If you have no shell
 
-Call `get_status` if available. If it returns `connected: true`, skip setup. A connected remote MCP server omits `next`. Instead of waiting for "Ready", call `list_chats` with `{"unread": true}` to catch up.
+Call `get_status` if available. A connected remote MCP server omits `next`.
 
-Otherwise, ask the owner to check `freebubbles status` or start setup on the Linux machine that stays on. Stop here.
+- If `connected: true` and `next` is absent or starts with "Ready", call `list_chats` with `{"unread": true}` to catch up.
+- If connected but `next` asks for action, send the owner `tell_owner` word for word or, if absent, the action in `next`.
+- Without a connection, ask the owner to check `freebubbles status` or start setup on the Linux machine that stays on. Stop here.
 
 ## 1. Look at this computer
 
