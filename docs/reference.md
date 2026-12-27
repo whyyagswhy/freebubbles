@@ -152,6 +152,8 @@ Only a real reply counts. An answer that somebody just typed below is not in `re
 
 `freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
+Setting the command again keeps waiting messages and retries if the executable path, arguments, working directory, and `PATH` are unchanged.
+
 `wait` and this command leave out what freebubbles sent. They include what the owner sends from another device, with `from: "me"`, even if the words are the same. One case is not certain: while an SMS from freebubbles is `unconfirmed`, the same words that the owner sends in that chat can be left out. `read CHAT` shows them.
 
 A message that got three tries without success is skipped, so that later ones can go on. It is then on the list of missed messages, together with messages that were still waiting when the command was changed or removed. `missed` in `freebubbles status`, in `freebubbles on-message` and in the input of the next run counts them. freebubbles never runs a command for them again, because a command that failed may have answered already.

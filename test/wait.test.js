@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { saveSession } from '../src/engine.js'
 import { clearOnMessage, forgetMissed, runOnMessage, setOnMessage, showMissed, showOnMessage } from '../src/on-message.js'
 import { OpenBubbles } from '../src/provider.js'
 import { cli, liveFixture } from './support.js'
@@ -216,13 +217,51 @@ test('changing or removing the command keeps what it left undone, and only that'
   assert.equal(showOnMessage(reader.db).missed, 1)
 })
 
+const terminal = (...args) => spawnSync('python3', ['-c', 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)',
+  'bin/freebubbles', 'on-message', ...args], { encoding: 'utf8', timeout: 10000 })
+
+const arrive = (owner, id) => owner.receive({ event: 'message', id, sender: peer, members: [peer], time: new Date().toISOString(),
+  service: 'imessage', parts: [{ type: 'text', idx: 0, text: id }] })
+
+test('setting the same on-message command again keeps waiting messages for the next run', { timeout: 20000 }, async t => {
+  const home = liveFixture(t)
+  saveSession(join(home, '.freebubbles/state'))
+  const owner = live(t)
+  const log = join(home, 'runs.ndjson')
+  const command = ['--', 'sh', '-c', 'cat >> "$0"', log]
+  assert.equal(terminal(...command).status, 0)
+  await arrive(owner, 'waiting')
+  assert.equal(terminal(...command).status, 0)
+  assert.deepEqual(cli('on-message', '--missed').messages, [])
+  runOnMessage(owner).catch(() => {})
+  await until(() => showOnMessage(owner.db).last_run)
+  assert.deepEqual(ids(JSON.parse(readFileSync(log, 'utf8'))), ['waiting'])
+})
+
+test('changing the working directory or PATH replaces the on-message command even with the same arguments', async t => {
+  const home = liveFixture(t)
+  const owner = live(t)
+  const cwd = process.cwd()
+  t.after(() => process.chdir(cwd))
+  const waiting = after => owner.arrivals({ after, limit: -1 }).messages
+  const set = () => setOnMessage(owner.db, [process.execPath, '--version'], waiting)
+  set()
+  await arrive(owner, 'before-cwd')
+  process.chdir(home)
+  assert.equal(set().missed, 1)
+  await arrive(owner, 'before-path')
+  process.env.PATH += `:${home}`
+  assert.equal(set().missed, 2)
+  await arrive(owner, 'before-off')
+  assert.equal(clearOnMessage(owner.db, waiting).missed, 3)
+  assert.deepEqual(ids(showMissed(owner, rows => rows)), ['before-cwd', 'before-path', 'before-off'])
+})
+
 test('only an interactive terminal can set the on-message command, and anyone local can show or remove it', { timeout: 20000 }, t => {
   liveFixture(t)
   assert.ok(cli('setup', '--no-contacts', '--no-history').connected)
   assert.equal(cli('on-message', '--', 'cat').error.code, 'owner_required')
   assert.equal(cli('on-message').command, null)
-  const terminal = (...args) => spawnSync('python3', ['-c', 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)',
-    'bin/freebubbles', 'on-message', ...args], { encoding: 'utf8', timeout: 10000 })
   assert.match(terminal('--', 'no-such-program-here').stdout, /unknown_command/)
   assert.equal(terminal('--', 'cat', '--json', '-n').status, 0)
   const { command } = cli('on-message')

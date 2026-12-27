@@ -63,25 +63,29 @@ export function forgetMissed(db, cursor) {
   return showOnMessage(db)
 }
 
-function keepWaiting(db, waiting) {
-  const hook = stored(db)
+function keepWaiting(db, hook, waiting) {
+  if (!hook) return
   const keep = db.prepare("INSERT OR IGNORE INTO on_message_tries VALUES (?,0,'not_started',?)")
-  for (const { seq } of hook ? waiting(hook.cursor) : []) keep.run(seq, new Date().toISOString())
+  for (const { seq } of waiting(hook.cursor)) keep.run(seq, new Date().toISOString())
 }
 
 export function setOnMessage(db, [name, ...args], waiting = () => []) {
   const command = JSON.stringify([executable(name), ...args])
+  const cwd = process.cwd()
+  const path = process.env.PATH
   transaction(db, () => {
-    keepWaiting(db, waiting)
+    const hook = stored(db)
+    if (hook?.command === command && hook.cwd === cwd && hook.path === path) return
+    keepWaiting(db, hook, waiting)
     db.prepare(`INSERT OR REPLACE INTO on_message (id, command, cwd, path, cursor)
-      SELECT 1, ?, ?, ?, coalesce(max(seq),0) FROM messages`).run(command, process.cwd(), process.env.PATH)
+      SELECT 1, ?, ?, ?, coalesce(max(seq),0) FROM messages`).run(command, cwd, path)
   })
   return showOnMessage(db)
 }
 
 export function clearOnMessage(db, waiting = () => []) {
   transaction(db, () => {
-    keepWaiting(db, waiting)
+    keepWaiting(db, stored(db), waiting)
     db.exec('DELETE FROM on_message')
   })
   return showOnMessage(db)
