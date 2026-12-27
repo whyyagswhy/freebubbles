@@ -295,6 +295,13 @@ export function indexSenders(db) {
   }
 }
 
+// A wait works without this index, only slower. So a full disk or a busy store must not stop the store from opening, and the next start tries again.
+function indexUnsettled(db) {
+  try {
+    db.exec("CREATE INDEX IF NOT EXISTS unsettled_sends ON proposals(expires) WHERE state IN ('sending','unknown')")
+  } catch {}
+}
+
 export const searchBacklog = db => db.prepare('SELECT last FROM search_backlog').get().last
 
 export function indexSearchChunk(db, rows = 2000) {
@@ -361,6 +368,7 @@ export function openDatabase(mode) {
   db.exec(`${indexes}; ${unreadIndex}`)
   prepareSearch(db)
   db.exec('PRAGMA busy_timeout = 5000')
+  indexUnsettled(db)
   if (mode !== 'openbubbles') while (searchBacklog(db)) indexSearchChunk(db)
   if (mode === 'demo') {
     transaction(db, () => {

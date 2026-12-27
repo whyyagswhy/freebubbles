@@ -278,7 +278,7 @@ export class Archive {
     after = Math.min(after, last)
     const rows = this.db.prepare(`SELECT ${messageFields} ${fromMessages}
       WHERE m.seq>? AND m.seq<=? ${chat ? 'AND m.chat=?' : ''} AND ${this.arrived}
-        AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=m.id)
+        AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND json_extract(result,'$.message')=+m.id)
         AND NOT EXISTS (SELECT 1 FROM proposals WHERE m.sender='me' AND state IN ('sending','unknown') AND expires>?
           AND json_extract(action,'$.kind') NOT IN ('read','typing') AND json_extract(action,'$.text') IS m.text)
       ORDER BY m.seq LIMIT ?`).all(after, last, ...(chat ? [chat] : []), Date.now() - sendLimitMs, limit).map(decode)
