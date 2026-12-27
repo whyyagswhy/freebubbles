@@ -6,7 +6,7 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 
 | Command | MCP tool | What it does |
 | --- | --- | --- |
-| `status` | `get_status` | Connection, history, send access and the next step |
+| `status` | `get_status` | Connection, last live message, history, send access and the next step |
 | `chats [QUERY] [--unread]` | `list_chats` | Chats with people, last message and unread count. `--unread` adds the unread messages |
 | `read CHAT` | `read_chat` | Messages in one chat |
 | `search QUERY` | `search_messages` | Full-text search |

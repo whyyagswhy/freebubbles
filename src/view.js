@@ -1,7 +1,7 @@
 import { bare } from './people.js'
 import { isUnplaced } from './unplaced.js'
 
-const isoSeconds = time => time?.replace(/\.\d+(?=Z|[+-])/, '')
+export const isoSeconds = time => time?.replace(/\.\d+(?=Z|[+-])/, '')
 const compact = fields => Object.fromEntries(Object.entries(fields)
   .filter(([, value]) => value != null && value !== false && !(Array.isArray(value) && !value.length)))
 
