@@ -1209,14 +1209,14 @@ export class OpenBubbles extends Reviewed {
 
   // Asks again for a page that failed, because two failed attempts in a row make the import drop every page it has.
   // A send cannot start during a request, so the pause lasts at least as long as the request did.
-  async historyPage(method, params, patience) {
+  async historyPage(method, params, patience, onDispatch) {
     const { engine } = this
     const start = performance.now()
     let failed
     for (let pause = 1000; ; pause = Math.min(pause * 2, 60000)) {
       const asked = performance.now()
       try {
-        return await engine.call(method, params)
+        return await engine.call(method, params, onDispatch)
       } catch (error) {
         const now = performance.now()
         failed ??= now
@@ -1242,11 +1242,20 @@ export class OpenBubbles extends Reviewed {
         }
         if (!request.method) return request
         const { method, ...params } = request
-        let result
+        let result, dispatched = false
         try {
-          result = await this.historyPage(method, params, patience)
+          result = await this.historyPage(method, params, patience, () => { dispatched = true })
           lost = false
         } catch (error) {
+          if (error.code === 'engine_closed' && !dispatched && params.token && this.db.isOpen) {
+            this.db.exec('PRAGMA busy_timeout=0')
+            try {
+              this.db.prepare('UPDATE import_state SET stalled=stalled-1 WHERE phase=? AND token=? AND done=0 AND stalled>0')
+                .run(method, params.token)
+            } catch {} finally {
+              this.db.exec('PRAGMA busy_timeout=5000')
+            }
+          }
           if (method !== 'history-download' || !(error instanceof Problem)) throw error
           // One file may end the engine. After two in a row the cause is something else.
           const again = lost
