@@ -3,7 +3,6 @@ import { closeSync, constants, existsSync, openSync, readFileSync, rmSync, write
 import { stagedPath } from './attachments.js'
 import { check, retryBusy, transaction } from './data.js'
 import { initialize } from './grants.js'
-import { bubbles, describeBubble } from './parts.js'
 import { bare } from './people.js'
 import { act, checkNamed, draftSend, fingerprint } from './send.js'
 import { requestView } from './view.js'
@@ -44,10 +43,10 @@ function recipientView(shown, people, sms) {
 
 const waitingForFile = 'Nothing has been sent yet. The owner chooses one file in the card and presses Send there. Do not ask for a link, a path or the contents of the file.'
 
-export async function openCard(context, { to, text, reply_to, reply_part, sms, title }) {
+export async function openCard(context, { to, text, reply_to, sms, title }) {
   const { provider, people, connection } = context
   const { db } = provider
-  const [kind, { text: caption, files, ...params }, named] = await draftSend({ ...context, loaded: [] }, { to, text, reply_to, reply_part, sms, title })
+  const [kind, { text: caption, files, ...params }, named] = await draftSend({ ...context, loaded: [] }, { to, text, reply_to, sms, title })
   const shown = destination(provider, { kind, params })
   checkNamed(named, shown)
   const draft = randomBytes(24).toString('base64url')
@@ -92,11 +91,8 @@ export function cardStatus(context, { draft }) {
   const { target: { params, caption }, created } = row
   const state = outcome(context, row)
   check(state.state !== 'ready' || created > Date.now() - cardLife, 'card_expired', 'This card no longer works. Ask for a new one in the chat.')
-  const quoted = params.reply_to && provider.message({ chat: params.chat, target: params.reply_to })
-  const part = quoted && provider.partOf(params)
-  const words = quoted && bubbles(quoted).find(bubble => bubble.part === part)?.text?.trim()
-  return { to: recipientView(JSON.parse(row.shown), people, params.service === 'sms'), people: sha256(row.shown), text: caption, reply_to: words?.slice(0, 200),
-    reply_about: quoted && !words ? describeBubble(quoted, part, people.name(quoted.sender)) : undefined,
+  const quoted = params.reply_to && provider.message({ chat: params.chat, target: params.reply_to }).text
+  return { to: recipientView(JSON.parse(row.shown), people, params.service === 'sms'), people: sha256(row.shown), text: caption, reply_to: quoted?.slice(0, 200),
     most: provider.fileLimit, part_size: partSize, ...state }
 }
 
