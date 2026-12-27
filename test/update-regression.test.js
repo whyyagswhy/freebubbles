@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -40,6 +40,8 @@ case "$2:$4" in
     if [ -f "$HOME/running" ]; then
       printf '%032d\\n' "$(wc -l < "$log")"
     fi ;;
+  show:--property=ExecMainStartTimestamp)
+    [ "$TZ" != UTC ] || node -p '"Sun " + fs.statSync(process.env.HOME + "/running").mtime.toISOString().replace("T", " ").replace(/\\..*/, " UTC")' ;;
   enable:*)
     if [ "$3" = "--now" ] && [ ! -f "$HOME/running" ]; then
       cp "$HOME/loaded" "$HOME/running"
@@ -112,6 +114,55 @@ test('a failed restart brings the previous active receiver back', t => {
   assert.equal(readFileSync(f.running, 'utf8'), previous)
   assert.equal(install('second').enabled, true)
   assert.notEqual(readFileSync(f.running, 'utf8'), previous)
+})
+
+function dailyFixture(t) {
+  const f = cliFixture(t)
+  const current = join(f.home, '.freebubbles/cli/current')
+  mkdirSync(dirname(current), { recursive: true })
+  symlinkSync(process.cwd(), current)
+  assert.equal(f.cli(['service', 'install'], { FREEBUBBLES_HOME: f.data('first') }).enabled, true)
+  assert.equal(f.cli(['update', '--auto']).enabled, true)
+  const minutes = count => Date.now() / 1000 + count * 60
+  const started = when => utimesSync(f.running, minutes(when), minutes(when))
+  const published = when => lutimesSync(current, minutes(when), minutes(when))
+  const installer = body => f.fake('bash', `#!/bin/sh\n${body}\n`)
+  installer('exit 10')
+  return { ...f, started, published, installer, daily: () => f.cli(['update', '--scheduled']), restarts: () => readFileSync(f.log, 'utf8') }
+}
+
+test('the daily check after an interrupted update restarts the receiver once', t => {
+  const f = dailyFixture(t)
+  f.started(-60)
+  f.installer('cd "$HOME/.freebubbles/cli" && ln -s "$(readlink current)" next && rm current && mv next current\nexit 143')
+  assert.equal(f.daily().error.code, 'update_failed')
+  assert.equal(f.restarts(), '')
+
+  writeFileSync(join(f.home, 'loaded'), 'settings from before the update')
+  f.installer('exit 10')
+  assert.equal(f.daily().updated, true)
+  assert.equal(f.restarts(), 'restart\n')
+  assert.equal(readFileSync(f.running, 'utf8'), readFileSync(join(f.home, '.config/systemd/user/freebubbles.service'), 'utf8'))
+  assert.equal(f.daily().updated, false)
+  assert.equal(f.daily().updated, false)
+  assert.equal(f.restarts(), 'restart\n')
+})
+
+test('a daily check without a new release leaves a current or stopped receiver alone', t => {
+  const f = dailyFixture(t)
+  f.published(-60)
+  f.started(-30)
+  assert.equal(f.daily().updated, false)
+  f.published(60)
+  assert.equal(f.daily().updated, false)
+  f.published(-10)
+  rmSync(f.running)
+  assert.equal(f.daily().updated, false)
+  assert.equal(existsSync(f.running), false)
+  f.cli(['service', 'uninstall'])
+  assert.equal(f.daily().updated, false)
+  assert.equal(existsSync(f.running), false)
+  assert.equal(f.restarts(), '')
 })
 
 test('package update skips the engine for an archive-only install', t => {

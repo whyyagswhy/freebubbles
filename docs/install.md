@@ -79,7 +79,7 @@ Use one method per machine.
 
 Check the archive's SHA-256 against the entry for its version in [Published releases](https://github.com/whyyagswhy/freebubbles/blob/main/PUBLISHING.md#published-releases). Unpack the archive, run `npm ci --omit=dev --ignore-scripts` inside, and link `bin/freebubbles` into your `PATH`.
 
-npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that.
+npm, Homebrew and the archive need Node.js 24.13 or newer. After an npm, Homebrew or archive update, run `freebubbles update` to update the engine too. Running `freebubbles update` from the updated CLI also refreshes an existing service unit. With the script install, `freebubbles update --auto` checks once a day and `--no-auto` stops that. If an update was cut off before it restarted the background service, the next daily check does that.
 
 ## Windows
 
