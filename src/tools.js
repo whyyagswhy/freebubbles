@@ -4,7 +4,7 @@ import { configured } from './engine.js'
 import { act, checkAccess } from './send.js'
 import { People } from './people.js'
 import { countMissed } from './on-message.js'
-import { catchUp, nextStep, offlineStep } from './setup.js'
+import { nextStep } from './setup.js'
 import { shrink } from './photo.js'
 import { chatView, contactView, messageDetail, messageView, requestView } from './view.js'
 
@@ -98,13 +98,13 @@ export const tools = [
     title: 'Check iMessage status',
     description: `Check the connection, whether you may send (access is read, ask or send), whether SMS works (sms is on, off, no_phone or unknown), and what the owner still has to set up, such as older history. Use it when another tool fails or the owner asks about the setup. The other tools work without it.`,
     async call({ provider, access, offline, local }) {
-      const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : state.error?.code === 'offline' ? offlineStep : setupFirst }
-      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, problem_since: provider.outage?.()?.since, ...catchUp(provider), ...left({ error: offline }) }
-      const { connected = false, handles, problem, problem_since, skipped_events } = await provider.checked?.() ?? provider.status()
+      const left = state => local ? { ...countMissed(provider.db), ...nextStep(state) } : { next: state.connected ? undefined : setupFirst }
+      if (offline) return { connected: false, access, ...provider.counts(), problem: offline.message, ...left({ error: offline }) }
+      const { connected = false, handles, problem, skipped_events } = await provider.checked?.() ?? provider.status()
       const fault = provider.engine?.problem
       const keychain = await provider.keychain?.()
-      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, problem_since, skipped_events, ...keychain, ...catchUp(provider), ...await provider.sms?.(),
-        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(['signed_out', 'offline'].includes(fault) ? { error: { code: fault } } : { connected, ...keychain, provider })) }
+      return { connected, access: provider.writable ? access : 'read', ...provider.counts(), handles, problem, skipped_events, ...keychain, ...await provider.sms?.(),
+        ...((provider.mode === 'live' || (provider.mode === 'offline' && !configured())) && fault !== 'storage' && left(fault === 'signed_out' ? { error: { code: fault } } : { connected, ...keychain, provider })) }
     }
   },
   {
@@ -115,8 +115,8 @@ export const tools = [
       unread: z.boolean().optional().describe('Only chats with unread messages, with these as [time, from, text]. left_out counts missing older ones: pass older of that chat as before to read_chat'), before,
       limit: limit.unwrap().optional().describe('Up to 100. Default: 20, with unread as many as fit'),
       offset: cursor.default(0).describe('The next_offset value from the last result, to get more') },
-    async call({ provider, people, local }, { unread, ...input }) {
-      if (unread) return { ...provider.snapshot(() => unreadPage(provider, people, input)), ...await provider.health(local), ...catchUp(provider, { always: false }) }
+    call({ provider, people }, { unread, ...input }) {
+      if (unread) return provider.snapshot(() => unreadPage(provider, people, input))
       const { limit = 20, offset } = input
       const { chats } = provider.listChats({ ...input, limit })
       return { chats: chats.map(row => chatView(row, people)),
@@ -176,18 +176,17 @@ export const tools = [
   {
     command: 'wait', name: 'wait_for_messages', receives: true, few: true,
     title: 'Wait for new messages',
-    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up, with problem if none can arrive. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
+    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
-    async call({ provider, people, local, signal, maxWait }, { chat, after, timeout }) {
+    async call({ provider, people, signal, maxWait }, { chat, after, timeout }) {
       const row = chat && people.findChat(chat)
       const { messages, cursor } = await provider.waitForMessages({
         chat: row?.id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
-      const found = provider.snapshot(() => {
+      return provider.snapshot(() => {
         const now = new People(provider.db, [], { few: true })
         return { name: row && now.title(now.chat(row.id) ?? row), messages: messages.map(m => messageView(m, now)), cursor }
       })
-      return { ...found, ...await provider.health(local) }
     }
   },
   {
