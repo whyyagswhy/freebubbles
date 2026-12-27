@@ -73,7 +73,7 @@ An app that is not in the table must use an HTTPS address or this computer for t
 
 A code connects one app and lasts 10 minutes. For another app, or if the code ran out, run `freebubbles remote on` again. An agent may run it for you, but its code allows at most what agents on that machine may do.
 
-With `ask`, each text waits until you run `freebubbles approve` on the Linux machine.
+With `ask`, each text or file waits until you run `freebubbles approve` on the Linux machine.
 
 ## See, pause and remove access
 
@@ -102,7 +102,15 @@ Claude Code on another machine can sign in: run `claude mcp add --transport http
 
 ## Photos and files
 
-Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size. A remote app cannot send photos or files.
+Ask "what is in the photo Sam sent?" and the app gets a smaller copy of the photo. Other files show only a name and size.
+
+To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
+
+- The app must be able to show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and may not be limited to reading. Without cards, a remote app cannot send files.
+- The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity.
+- **Sent** means that it went out. The card says **Delivered** or **Read** only if [the other person's address reported it](reference.md#delivered-and-read) before the card checked. Ask the app to check again later.
+
+The card is tested in Chromium, WebKit and Firefox with invented chats, not with a live account of an app or on a phone.
 
 ## If it does not work
 

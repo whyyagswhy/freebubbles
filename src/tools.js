@@ -6,6 +6,7 @@ import { People } from './people.js'
 import { countMissed } from './on-message.js'
 import { catchesUp, catchUp, nextStep, offlineStep } from './setup.js'
 import { shrink } from './photo.js'
+import { cardStatus, followCard, openCard, partSize, sendStaged, takePart } from './transfers.js'
 import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView, unreadView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
@@ -21,6 +22,9 @@ const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
 const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
 const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
+const draft = z.string().regex(/^[\w-]{32}$/)
+const digest = z.string().regex(/^[0-9a-f]{64}$/)
+const fileName = z.string().min(1).max(255).transform(name => name.replaceAll('\\', '/').split('/').at(-1).replace(/\p{Cc}/gu, '')).refine(name => /[^.\s]/.test(name))
 export const longestWait = 45
 
 export const ages = { m: 60000, h: 3600000, d: 86400000, w: 604800000 }
@@ -285,6 +289,40 @@ export const tools = [
     call: (context, input) => act(context, 'send', input)
   },
   {
+    name: 'attach_file', write: true, engine: true, card: 'model',
+    title: 'Send a photo or file',
+    hints: { destructiveHint: false },
+    description: `Show the owner a card to send one photo or file to one person or a group. The owner chooses the file there and presses Send: this call sends nothing. Never ask for a link, a path or file contents.`,
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('As in send_message'), text: text.optional().describe('Only if the owner wants words with it'),
+      reply_to: id.optional().describe('As in send_message'),
+      sms: z.boolean().optional().describe('As in send_message'), title: id.optional().describe('As in send_message') },
+    call: openCard
+  },
+  {
+    name: 'file_card_status', card: 'app', reviewed: true,
+    title: 'File card: show its state',
+    description: 'For the file card only.',
+    schema: { draft },
+    call: cardStatus
+  },
+  {
+    name: 'file_card_upload', card: 'app', write: true,
+    title: 'File card: upload the chosen file',
+    hints: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: 'For the file card only. Takes the next part of the file that the owner chose.',
+    schema: { draft, digest, name: fileName, size: z.int().min(1), offset: cursor,
+      data: z.base64().max(Math.ceil(partSize / 3) * 4).optional(), discard: z.boolean().optional() },
+    call: takePart
+  },
+  {
+    name: 'file_card_send', card: 'app', write: true, engine: true,
+    title: 'File card: send the uploaded file',
+    hints: { destructiveHint: true, idempotentHint: true },
+    description: 'For the file card only. Sends the uploaded file once, after the owner presses Send.',
+    schema: { draft, digest, people: digest, text: z.string().max(4096).optional(), again: z.boolean().optional(), retry: request_id.optional() },
+    call: sendStaged
+  },
+  {
     command: 'react', args: ['message', 'reaction'], name: 'react', write: true, engine: true,
     title: 'React to a message',
     hints: { destructiveHint: true },
@@ -333,7 +371,9 @@ export const tools = [
     description: `Check a send or action by request_id after needs_approval or an uncertain result, or to see whether it was delivered and read. A missing delivered or read means unknown: do not send again.`,
     schema: { request_id: request_id.describe('The request_id from the result of the action') },
     async call({ provider, people, local, signal }, input) {
-      const item = provider.proposal(input.request_id)
+      const { id, waiting } = followCard(provider, input.request_id)
+      if (waiting) return waiting
+      const item = provider.proposal(id)
       const { to, ...status } = requestView(await provider.sendOutcome?.(item, signal) ?? item, people, provider)
       return local ? { ...status, to } : status
     }
@@ -351,7 +391,7 @@ export function parseInput(tool, input, local) {
   throw error
 }
 
-export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal } = {}) {
+export async function invoke(provider, tool, input, { local = false, access = 'read', offline, maxWait = longestWait, signal, connection } = {}) {
   const args = parseInput(tool, input, local)
   if (tool.write || tool.saves || tool.reviewed) {
     check(provider.writable, 'read_only', setupFirst)
@@ -359,7 +399,7 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
   const people = new People(provider.db, provider.handles, { few: tool.few, refreshable: local && provider.mode === 'live' })
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people }
+  const context = { provider, local, access: level(), level, offline, maxWait, signal, people, connection }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))

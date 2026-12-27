@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path'
 import { lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { append, cannotStore, check, cloudRecords, dataPath, directory, effects, endsUnread, failedSms, frame, fromImport, handles, indexSearchChunk, intact, lockHeld, memberGroup, messageTime, openDatabase, payloads, Problem, processLock, provenLive, provenWhole, reactionLabel, reactions, recordFailed, retryBusy, savedDigest, savedFile, searchBacklog, transaction, unreadLive, unreadRow } from './data.js'
-import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, place, placeBeside, saveLimit, sendLimit, typeOf, unfinishedPhoto } from './attachments.js'
+import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
@@ -467,6 +467,18 @@ class Reviewed extends Archive {
     return { name, digest, size: bytes.length }
   }
 
+  // The bytes of a local file, or of one that came from a card and is still on its way.
+  staged(digest) {
+    const stored = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
+    if (stored) return stored.bytes
+    for (const { id } of this.db.prepare('SELECT id FROM transfers WHERE digest=? AND received=size').all(digest)) {
+      try {
+        const bytes = readFileSync(stagedPath(this.storage, id))
+        if (createHash('sha256').update(bytes).digest('hex') === digest) return bytes
+      } catch {}
+    }
+  }
+
   requireMessage(chat, id) {
     check(this.db.prepare('SELECT 1 FROM messages WHERE chat=? AND id=? AND reaction IS NULL').get(chat, id),
       'unknown_message', 'Use a message ID from this chat.')
@@ -499,7 +511,8 @@ class Reviewed extends Archive {
 
   queue(request_id, action, state = 'pending') {
     check(!['send', 'direct', 'groupsend'].includes(action.kind) || action.text || action.files, 'invalid_input', 'Add text or a staged file.')
-    const staged = this.db.prepare('SELECT length(bytes) size FROM uploads WHERE digest=?')
+    const staged = this.db.prepare(`SELECT length(bytes) size FROM uploads WHERE digest=?1
+      UNION ALL SELECT size FROM transfers WHERE digest=?1 AND received=size LIMIT 1`)
     for (const file of action.files ?? []) {
       const row = staged.get(file.digest)
       check(row, 'unknown_file', 'The owner must stage this file in the same mode first.')
@@ -555,14 +568,17 @@ export class Simulator extends Reviewed {
   get mode() { return 'demo' }
 
   propose(kind, { request_id, ...params }) {
+    return this.queue(request_id, { kind, ...params, ...this.prepare({ kind, ...params }) })
+  }
+
+  prepare({ kind, ...params }) {
     check(!params.service, 'unsupported_action', 'Use live mode to send SMS.')
-    const action = { kind, ...params }
     checkAction({ ...params, reply_to: kind === 'reply' ? params.target : params.reply_to })
-    action.destination = params.chat ? this.chat(params.chat) : { members: params.members ?? [params.address] }
+    const destination = params.chat ? this.chat(params.chat) : { members: params.members ?? [params.address] }
     for (const target of [params.target, params.reply_to]) {
       if (target) this.requireMessage(params.chat, target)
     }
-    return this.queue(request_id, action)
+    return { destination }
   }
 
   decide(item, accept) {
@@ -1100,7 +1116,7 @@ export class OpenBubbles extends Reviewed {
         result = await this.deliver(action)
       } catch (error) {
         const state = stopped ?? (error.code === 'engine_busy' ? item.state
-          : { upload_failed: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown')
+          : { upload_failed: 'failed', unknown_file: 'failed', no_sms_phone: 'failed', phone_lookup_failed: 'failed' }[error.code] ?? 'unknown')
         if (await retryBusy(this.db, () => settle(state, state === 'unknown' ? claimed : null, "AND state='sending'"))) throw error
         return this.proposal(item.id)
       }
@@ -1806,7 +1822,8 @@ export class OpenBubbles extends Reviewed {
   async downloadTo({ out, ...ref }, placed) {
     const row = this.attachment(ref, { size: saveLimit })
     const chosen = out && destination(out, undefined, path => lacksJpeg(row, path))
-    return this.withAttachment(ref, { size: saveLimit }, async (temp, file, video) => {
+    return this.withAttachment(ref, { size: saveLimit }, async (temp, found, video) => {
+      const file = chosen ? found : { ...found, name: nameOf(row) }
       // Made first, so that the photo and its JPEG get their names right after each other.
       const made = await makeJpeg(file, temp, `${temp}.jpg`)
       const target = chosen ?? destination(out ?? freeName(file.name), file.name)
@@ -1821,7 +1838,7 @@ export class OpenBubbles extends Reviewed {
       const extra = video && await this.saveVideo(video, path, `${temp}.mov`, resumed)
       if (extra?.video) placed(extra.video)
       const problem = [resumed && !jpeg && 'The photo was already saved, but its JPEG could not be made.', extra?.problem].filter(Boolean).join(' ')
-      return { ...file, path, jpeg, ...extra, ...(problem && { problem }) }
+      return { ...found, path, jpeg, ...extra, ...(problem && { problem }) }
     })
   }
 
@@ -1842,10 +1859,10 @@ export class OpenBubbles extends Reviewed {
 
   async upload(files, work, parts) {
     for (const [idx, { digest, name }] of files.entries()) {
-      const staged = this.db.prepare('SELECT bytes FROM uploads WHERE digest=?').get(digest)
-      check(staged, 'unknown_file', 'The owner must stage this file in the same mode first.')
+      const bytes = this.staged(digest)
+      check(bytes, 'unknown_file', 'The owner must stage this file in the same mode first.')
       const path = join(work, String(idx))
-      writeFileSync(path, staged.bytes, { flag: 'wx', mode: 0o600 })
+      writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
       const { upload } = await this.engine.call('upload', { path, name, ...typeOf(name) })
       check(typeof upload === 'string', 'upload_failed', 'The file could not be uploaded. Nothing was sent. Check the network and try again.')
       parts.push({ type: 'attachment', idx, upload })
