@@ -274,6 +274,42 @@ test('a send stops when a message in iCloud came from someone who is not known t
   await refused()
 })
 
+test('an offline group rename updates lookup and sends without changing the audience', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const call = (name, input) => invoke(provider, tools.find(tool => tool.name === name), input, { access: 'send' })
+  const rename = (name, minutes) => event(name, 'chat1', minutes, { event: 'rename_message', data: { name } })
+  const history = [item('first post', 'chat1', 60)]
+  const sync = (title, ...events) => {
+    history.push(...events)
+    icloud([record(1, { title })], history)
+    return update(provider)
+  }
+  await sync('Team')
+  const changed = rename('Project', 30)
+  assert.equal((await sync('Project', changed)).imported_events, 1)
+  provider.record(live(changed.id, 1, 30, { event: 'rename_message', time: changed.time, name: 'Project', parts: undefined }))
+  const old = await call('read_chat', { chat: 'Team' }).then(r => r.name, e => e.code)
+  const sent = await call('send_message', { to: group(1), text: 'After the rename' })
+  assert.deepEqual([old, sent.state, pushes().map(p => [p.group_name, p.group_id, p.participants])],
+    ['not_found', 'sent', [['Project', guid(1), [ann, bo]]]])
+  assert.equal((await call('read_chat', { chat: 'Project' })).chat, group(1))
+  assert.deepEqual((await call('list_chats', { query: 'Project' })).chats.map(c => c.name), ['Project'])
+
+  await sync('Outdated', rename('Outdated', 40))
+  await sync('Snapshot only')
+  await sync('Tied', { ...rename('Tied', 30), time: changed.time })
+  assert.equal((await call('read_chat', { chat: group(1) })).name, 'Project')
+  provider.record(live('recent post', 1, 25, { title: 'Current' }))
+  await sync('Earlier', rename('Earlier', 27))
+  assert.equal((await call('read_chat', { chat: group(1) })).name, 'Current')
+  await sync('Picnic', rename('Picnic', 23))
+  assert.equal((await call('read_chat', { chat: 'Picnic' })).chat, group(1))
+  provider.record(live('newest', 1, 10, { event: 'rename_message', name: 'Weekend', parts: undefined }))
+  await sync('Delayed', rename('Delayed', 20))
+  assert.equal((await call('send_message', { to: 'Weekend', text: 'After the live rename' })).state, 'sent')
+  assert.equal(pushes().at(-1).group_name, 'Weekend')
+})
+
 test('empty iCloud roster: a newer exact-key outsider stops group sends across restart', { timeout: 40000 }, async t => {
   let provider = await open(t)
   const send = (to, text) => invoke(provider, tools.find(tool => tool.name === 'send_message'), { to, text }, { access: 'send' })
