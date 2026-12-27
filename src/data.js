@@ -279,6 +279,8 @@ function indexRepeats(db) {
   db.exec('PRAGMA busy_timeout = 5000')
 }
 
+// The iPhone said that it did not send this SMS of the owner, so the other person did not get it.
+export const failedSms = "CASE WHEN sender='me' AND service='sms' THEN json_extract(content,'$.sms.sent') IS 0 ELSE 0 END"
 export const unreadRow = "sender<>'me' AND reaction IS NULL AND read IS NULL AND content IS NOT NULL"
 // Live messages have `content`. An edit also gives it to an imported one, which still did not arrive live.
 const fromImport = "(content IS NULL OR coalesce(edited, unsent) IS NOT NULL AND json_extract(content,'$.from_import') IS NOT NULL)"
@@ -288,7 +290,7 @@ export const lastReceived = db => db.prepare(`SELECT time FROM messages WHERE se
   AND json_extract(content,'$.imported') IS NULL ORDER BY seq DESC LIMIT 1`).get()?.time
 // Up to version 0.6.3 an imported message also ended the count of unread ones. What such a version imported, which is in no range,
 // still does, so that an update does not bring back old messages as unread.
-export const endsUnread = `(sender='me' OR read IS NOT NULL OR ${fromImport}
+export const endsUnread = `(sender='me' AND NOT ${failedSms} OR read IS NOT NULL OR ${fromImport}
   AND seq > coalesce((SELECT last FROM import_ranges WHERE first <= seq ORDER BY first DESC LIMIT 1), 0))`
 const unreadIndex = `CREATE INDEX IF NOT EXISTS unread ON messages(chat) WHERE ${unreadRow}`
 
@@ -319,6 +321,13 @@ export function indexSenders(db) {
 function indexUnsettled(db) {
   try {
     db.exec("CREATE INDEX IF NOT EXISTS unsettled_sends ON proposals(expires) WHERE state IN ('sending','unknown')")
+  } catch {}
+}
+
+// The same goes for the reactions to one message, which the chat list looks up for each chat.
+function indexReactions(db) {
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS reactions_to ON messages(chat, reply_to) WHERE reaction IS NOT NULL')
   } catch {}
 }
 
@@ -393,6 +402,7 @@ export function openDatabase(mode) {
   prepareSearch(db)
   db.exec('PRAGMA busy_timeout = 5000')
   indexUnsettled(db)
+  indexReactions(db)
   if (mode !== 'openbubbles') while (searchBacklog(db)) indexSearchChunk(db)
   if (mode === 'demo') {
     transaction(db, () => {

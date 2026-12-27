@@ -255,7 +255,7 @@ What access should your agent have on this machine?
   send  Read and send without asking
   ask   Read and ask before each write. Approve in your terminal with freebubbles approve.
   read  Read only
-This choice also covers reactions, typing, and marking chats as read.`)
+This choice also covers reactions, typing, and marking chats as read. In a one-to-one iMessage chat, that sends a read receipt that the other person can see.`)
   for (;;) {
     const answer = (await askLine('Type send, ask or read. Enter means ask: ')).toLowerCase() || 'ask'
     if (Object.hasOwn(accessChoices, answer)) return saveAccess(live, answer)

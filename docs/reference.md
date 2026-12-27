@@ -15,7 +15,7 @@ The shell commands and the MCP tools do the same things. `freebubbles --help` li
 | `wait` | `wait_for_messages` | Returns when a message arrives |
 | `send TO TEXT` | `send_message` | Text, reply, files, SMS or group |
 | `react MESSAGE REACTION` | `react` | Tapback or emoji |
-| `mark-read CHAT` | `mark_read` | Read receipt |
+| `mark-read CHAT` | `mark_read` | Marks a chat read. In a one-to-one iMessage chat the other person sees a read receipt |
 | `typing CHAT` | `set_typing` | Typing indicator |
 | `download MESSAGE` | `save_attachment` | Saves a file |
 | `request ID` | `get_request` | State of a send, including an interrupted attempt, and when it was delivered and read |
@@ -60,10 +60,26 @@ freebubbles sends no warning by itself, and does not start the `on-message` comm
 | `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
 | `history_empty` | Turn on Messages in iCloud on the iPhone. |
 
+## Who is still waiting
+
+`chats --unread` shows what you did not open. `chats` also shows what you opened and did not answer. Its `last` has the newest message of each chat, with these facts:
+
+| In `last` | Meaning |
+| --- | --- |
+| `id` | The ID for `react` and `--reply-to` |
+| `from` | Who wrote it. `me` is always you. A contact that you saved as "me" shows as a phone number or email |
+| `my_reaction` | Your reaction to it. It goes away when you remove the reaction, or when a newer message comes. Reactions of other people do not count |
+| `read` | On a message from someone else, when you opened it or marked it read |
+| `failed` | An SMS from you that your iPhone could not send. It does not count as a reply, so messages before it stay unread |
+
+- These are facts about one message. If `last` is from you, that does not show that it answers the question before it. In a group, someone else may have replied.
+- What you do on another device counts once this machine gets it. An archive from `import-db` does not connect reactions to messages, so `my_reaction` is missing there.
+- Looking does not mark anything read. `mark-read` does, and `freebubbles approve` says who will see it. In a one-to-one iMessage chat, the other person gets a read receipt. In groups, SMS chats and messages to yourself, only your own devices change. If a new message arrives while you decide, that does not change who sees it. With `send` access, there is no question before it goes out.
+
 ## Large results
 
-- `chats --unread` returns the unread messages of all chats as `[time, from, text]`, oldest first. A fourth value has the message ID with its files, or `truncated` if the text is cut. `message ID` shows such a message in full.
-- `chats --unread`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`). In a chat, it leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
+- `chats --unread` returns the unread messages of all chats as `[time, from, text, details]`, oldest first. `details` has the message ID, its files, and `reply_to` with a short `quote` if it replies to a message in that chat. It has `truncated` if the text is cut. `message ID` shows such a message in full.
+- `chats`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`), or `next_offset` (`--offset`) for `chats` without `--unread`. In a chat, `older` leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
 - Messages imported from iCloud, such as those from while this machine was offline, are not in `chats --unread`. They leave earlier unread messages unread. `read CHAT` shows both.
 - If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
 - `read` takes a `--limit` of up to 500, the others up to 100.
@@ -109,7 +125,7 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 ## Groups
 
 - Name the people to start a group or to reach the one you already have: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. `--title` names a new group.
-- Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices.
+- Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices, and nobody else sees it.
 - A send to a group goes to the people named in its newest live message, or to the people iCloud names if no live message came yet. If the known joins and leaves do not fit that list, or iCloud names other people and nothing says why, the send stops with `members_unknown` until the next message arrives in that group.
 - If this machine learns that a group changed after you asked for the send, or while its files upload, the send stops with `destination_changed` and nothing goes out. A list of people never reaches anyone else. freebubbles looks right before the message goes out. It cannot see a change that did not reach this machine yet.
 - If a name moved to another person while a request for it waits, the same call stops with `destination_changed` too. That also goes for `mark-read` and `typing`.

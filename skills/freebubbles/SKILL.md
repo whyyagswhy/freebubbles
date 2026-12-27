@@ -11,7 +11,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | --- | --- | --- |
 | Check the connection | `freebubbles status` | `get_status` |
 | Catch up: the unread messages of all chats | `freebubbles chats --unread` | `list_chats` |
-| See recent chats | `freebubbles chats` | `list_chats` |
+| See recent chats, and who still waits for an answer | `freebubbles chats` | `list_chats` |
 | Read a chat | `freebubbles read "Sam Lee" --limit 30` | `read_chat` |
 | Find something | `freebubbles search "pears" --from "Sam Lee"` | `search_messages` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
@@ -28,7 +28,16 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 
 **Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
 
-**Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`.
+**Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`. Each message is `[time, from, text, details]`. `details` has the `id` to react or reply to, and `quote` if it replies to something. You need no other lookup.
+
+**"Who did I leave hanging?"** Use `chats` without `--unread`, because an opened message is no longer unread. Look at `last` in each chat:
+
+- `from` is someone else, no `my_reaction`: the owner wrote nothing after it and did not react. `read` is when the owner opened it.
+- `from` is someone else, with `my_reaction`: the owner only reacted to it.
+- `from` is `me`: the owner wrote last. That does not show that it answers the question before it. Read the chat if that matters.
+- `failed`: an SMS from the owner did not go out, so the other person did not get it.
+
+Judge from the text if it needs an answer. In a group, say that the owner has not replied, never that nobody has.
 
 **Send.** When the recipient and text are clear, call `send_message` directly. For a reply to a specific message, pass that message's ID in the same chat as `reply_to` (`--reply-to` in the CLI). Read the chat only if you need the ID or context. If the target is still unclear, ask. Never guess or send without `reply_to`.
 
@@ -45,7 +54,7 @@ If an error has a `request_id`, check that request before you consider retrying.
 
 **Delivered and read.** To answer "did they get it?" or "have they read it?", use `get_request` with the `request_id`, or `get_message` with the message ID. The times are what the other person's address reported, only in one-to-one iMessage chats. `sent` alone is not delivered. With `delivered` and no `read`, say "Delivered. No read receipt." Do not say that it is unread or that the person has read receipts off, because nobody knows. Never send again because a time is missing.
 
-**Reactions and typing** work in iMessage chats, not SMS. In a one-to-one chat, `mark-read` shows the sender a read receipt, so use it only when the owner wants that.
+**Reactions and typing** work in iMessage chats, not SMS. In a one-to-one iMessage chat, `mark-read` sends a read receipt that the other person can see and that you cannot take back, so use it only when the owner wants that. In a group or SMS chat, only the devices of the owner see it. Reading, searching and listing never tell anyone.
 
 **SMS** goes through the owner's iPhone. A chat that came by SMS is answered by SMS. For someone without iMessage, add `--sms` (`sms: true` in MCP) and use their phone number. If `sms` in `status` is not `on`, give the owner the steps in `sms_next`.
 

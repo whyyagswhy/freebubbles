@@ -27,7 +27,7 @@ const policy = `default-src 'none'; style-src 'sha256-${createHash('sha256').upd
 const options = {
   read: ['Read', 'Read and search chats, messages, photos and contacts.'],
   ask: ['Read, and ask before sending', 'Each send waits until you approve it on your machine.'],
-  send: ['Read and send', 'Messages go out at once, without asking you.']
+  send: ['Read and send', 'Messages, reactions and read receipts go out at once, without asking you.']
 }
 
 const escape = value => String(value).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`)

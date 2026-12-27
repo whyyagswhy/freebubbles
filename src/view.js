@@ -18,6 +18,8 @@ const receipts = ({ delivered, read }) => compact({ delivered: isoSeconds(delive
 const files = list => list.map((file, i) => typeof file === 'string' ? { part: i, name: file } :
   compact({ part: file.part ?? i, name: file.name, mime: file.mime, size: file.size, live_photo: file.live_photo }))
 
+const preview = ({ text, reacted, files }) => text ?? (reacted ? `reacted ${reacted}` : files ? `[${files.map(file => file.name).join(', ')}]` : '')
+
 export function messageView(row, people, { length = 1000, around, chat = true } = {}) {
   const { text, truncated } = clip(row.text, length, around)
   const where = chat && people.chat(row.chat)
@@ -28,7 +30,7 @@ export function messageView(row, people, { length = 1000, around, chat = true } 
     ...(row.reaction ? { [removed ? 'unreacted' : 'reacted']: row.reaction.replace(/^-/, ''), to: row.reply_to }
       : { reply_to: row.reply_to }),
     files: files(row.files), service: row.service === 'sms' ? 'sms' : null,
-    edited: Boolean(row.edited), unsent: Boolean(row.unsent), ...(row.sender === 'me' && receipts(row))
+    edited: Boolean(row.edited), unsent: Boolean(row.unsent), failed: Boolean(row.failed), ...(row.sender === 'me' && receipts(row))
   })
 }
 
@@ -39,9 +41,14 @@ export function chatView(row, people) {
     chat: row.id, name: people.title(row),
     members: group && row.members.slice(0, 20).map(member => people.name(member)),
     history_only: isUnplaced(row.id), unread: row.unread || null,
-    last: last && { from: last.from, time: last.time, ...receipts(last), text: last.text ?? (last.reacted ? `reacted ${last.reacted}`
-      : last.files ? `[${last.files.map(file => file.name).join(', ')}]` : '') }
+    last: last && compact({ id: last.id, from: last.from, time: last.time, text: preview(last), ...receipts(row.last),
+      my_reaction: row.last.my_reaction, service: last.service, unsent: last.unsent, failed: last.failed })
   })
+}
+
+export function unreadView(row, people) {
+  const parent = row.parent && messageView(row.parent, people, { length: 80, chat: false })
+  return { ...messageView(row, people, { chat: false }), ...(parent && { quote: { from: parent.from, text: preview(parent) } }) }
 }
 
 export function messageDetail(row, people) {
@@ -56,7 +63,7 @@ export function messageDetail(row, people) {
 
 export function contactView({ handle }, people) {
   const chat = people.direct(handle)
-  return compact({ name: people.name(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
+  return compact({ name: people.saved(handle) ?? bare(handle), handle: bare(handle), chat: chat?.id, last: chat && isoSeconds(people.last(chat.id)) })
 }
 
 const unconfirmed = 'It may have been sent. Check get_request with the same request_id and read_chat for the right chat. Absence from the chat does not prove non-delivery. Do not send it again while uncertain.'

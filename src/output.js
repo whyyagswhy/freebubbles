@@ -14,12 +14,15 @@ function formatContent(m) {
   if (m.text) parts.push(clean(m.text))
   if (m.reacted) parts.push(`[${clean(m.reacted)} on ${clean(m.to)}]`)
   if (m.unreacted) parts.push(`[removed ${clean(m.unreacted)} on ${clean(m.to)}]`)
-  if (m.reply_to) parts.push(`[reply to ${clean(m.reply_to)}]`)
+  if (m.quote) parts.push(`[reply to ${clean(m.quote.from)}: ${clean(m.quote.text)}]`)
+  else if (m.reply_to) parts.push(`[reply to ${clean(m.reply_to)}]`)
   if (m.files) parts.push(`[files: ${m.files.map(file => clean(file.name)).join(', ')}]`)
   if (m.edited) parts.push('[edited]')
   if (m.unsent) parts.push('[unsent]')
+  if (m.failed) parts.push('[failed]')
   if (m.delivered) parts.push(`[delivered ${clean(m.delivered)}]`)
   if (m.read) parts.push(`[read ${clean(m.read)}]`)
+  if (m.my_reaction) parts.push(`[you reacted: ${clean(m.my_reaction)}]`)
   if (m.truncated) parts.push(`[cut, all of it: message ${clean(m.id)}]`)
   return parts.join(' ') || '[no text]'
 }
@@ -33,7 +36,7 @@ function formatChat({ chat, name, unread, last, messages, left_out, older }) {
   const rows = messages ? messages.map(([time, from, text, details]) => ({ ...details, time, from, text })) : last ? [last] : []
   return [`${label(name, chat)}${unread ? `  ${unread} unread` : ''}`,
     ...(left_out ? [`    ${left_out} older: read this chat with --before ${older}`] : []),
-    ...rows.map(row => `    ${clean(row.time ?? '')}  ${clean(row.from)}: ${formatContent(row)}`)].join('\n')
+    ...rows.map(row => `    ${clean(row.time ?? '')}  ${clean(row.from)}: ${formatContent(row)}${row.truncated ? '' : `  (${clean(row.id)})`}`)].join('\n')
 }
 
 const formatProblem = ({ problem, problem_since }) => problem ? [`Problem: ${clean(problem)}${problem_since ? ` Since ${clean(problem_since)}.` : ''}`] : []
