@@ -634,7 +634,7 @@ function insertMessage(db, { id, sender, time, echo }, chat, body) {
   openChat(db, chat, { time, echo })
   const { inserted } = append(db, { chats: [], messages: [{ id, chat: chat.id, sender, time, ...body }] })
   // Only for a message that is new here. The engine names no chat for an unsend, so its sender has to match.
-  const early = inserted ? db.prepare("SELECT target, time, data FROM events WHERE target=? AND kind='unsend' AND sender=? ORDER BY seq").all(id, sender) : []
+  const early = inserted ? db.prepare("SELECT target, sender, time, data FROM events WHERE target=? AND kind='unsend' AND sender=? ORDER BY seq").all(id, sender) : []
   for (const event of early) recordUnsend(db, decodeEvent(event))
   if (sender === 'me') settleSend(db, id, { chat: chat.id, ...(body.service === 'sms' && { sms: 'pending' }) })
 }
@@ -696,23 +696,42 @@ function recordReaction(db, event, chat) {
   })
 }
 
-function replaceParts(db, target, part, replacement, time, field) {
+// The parts that the sender of a message unsent. An import that left some out keeps `content` empty, so the events name them.
+const unsentParts = (db, message) => db.prepare(`SELECT value part FROM messages, json_each(content,'$.unsent_parts') WHERE messages.id=?
+  UNION SELECT json_extract(e.data,'$.part') FROM messages m JOIN events e ON e.target=m.id AND e.kind='unsend' AND e.sender=m.sender
+    WHERE m.id=? AND m.content IS NULL AND m.unsent IS NOT NULL`).all(message, message).map(row => row.part)
+
+// Which of the stored parts an unsend means. An import stores files apart from the parts, and its text as part 0. The text is really
+// the part after the files if they come first. With a file on both sides there can be more text, and then its part is not known.
+function storedPart({ files, content }, gone, part) {
+  const listed = JSON.parse(files).map(file => file.part)
+  const items = JSON.parse(content)?.parts ?? []
+  const stored = (type, idx) => items.some(item => item.type === type && item.idx === idx)
+  if (listed.every(idx => stored('attachment', idx)) && gone.every(idx => stored('unsent', idx))) return part
+  const used = new Set([...listed, ...gone])
+  const text = used.has(0) ? (Math.max(...used) < used.size ? used.size : null) : 0
+  return part === text ? 0 : null
+}
+
+function replaceParts(db, target, part, replacement, time, field, at = part) {
   const row = db.prepare('SELECT text,files,content FROM messages WHERE id=?').get(target)
   if (!row) return null
   const content = JSON.parse(row.content) ?? { from_import: true }
   const parts = content.parts ?? (row.text === null ? [] : [{ type: 'text', idx: 0, text: row.text }])
-  const previous = parts.filter(item => item.idx === part)
-  const start = parts.findIndex(item => item.idx === part)
+  const previous = parts.filter(item => item.idx === at)
+  const start = parts.findIndex(item => item.idx === at)
   let files = row.files
   if (start !== -1) {
     content.parts = [...parts.slice(0, start), ...publicParts(replacement),
-      ...parts.slice(start).filter(item => item.idx !== part)]
+      ...parts.slice(start).filter(item => item.idx !== at)]
     db.prepare('DELETE FROM attachments WHERE message=? AND part=?').run(target, part)
     storeAttachments(db, target, replacement)
     if ([...previous, ...replacement].some(item => item.type === 'attachment')) files = JSON.stringify(partFiles(content.parts))
   } else {
     content.parts = parts
   }
+  const gone = unsentParts(db, target)
+  if (gone.length) content.unsent_parts = gone
   db.prepare(`UPDATE messages SET content=?,text=?,files=?,${field}=? WHERE id=?`)
     .run(JSON.stringify(content), partText(content.parts), files, time, target)
   return previous
@@ -730,7 +749,16 @@ function recordEdit(db, event) {
 function recordUnsend(db, event) {
   check(event.target, 'invalid_input', 'The unsend has no target.')
   const { part } = payloads.unsend.parse(event.data)
-  const known = replaceParts(db, event.target, part, [{ type: 'unsent', idx: part }], event.time, 'unsent')
+  // Only for the one who wrote the message. For any other sender, what an import stored stays as it is.
+  const own = db.prepare('SELECT files,content FROM messages WHERE id=? AND sender=?').get(event.target, event.sender)
+  const gone = own && unsentParts(db, event.target)
+  const known = replaceParts(db, event.target, part, [{ type: 'unsent', idx: part }], event.time, 'unsent', own ? storedPart(own, gone, part) : part)
+  if (own) {
+    db.prepare(`UPDATE messages SET content=json_set(content,'$.unsent_parts',json(?)),
+      files=(SELECT json_group_array(json(value)) FROM json_each(files) WHERE json_extract(value,'$.part') IS NOT ?) WHERE id=?`)
+      .run(JSON.stringify([...new Set([...gone, part])]), part, event.target)
+    db.prepare('DELETE FROM attachments WHERE message=? AND part=?').run(event.target, part)
+  }
   db.prepare(`UPDATE events SET data=json_set(data,'$.parts',json('[]'),'$.previous',json('[]'))
     WHERE kind='edit' AND target=? AND json_extract(data,'$.part')=? AND (? OR sender=?)`).run(event.target, part, Number(Boolean(known)), event.sender ?? null)
   return { part }

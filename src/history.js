@@ -211,8 +211,12 @@ function settleTapbacks(db, account, source, ...bindings) {
 }
 
 const takenBack = part => `EXISTS (SELECT 1 FROM events e WHERE e.target=h.id AND e.kind='unsend' AND e.sender=h.sender AND json_extract(e.data,'$.part')=${part})`
+// iCloud does not say which part the text is. storedPart in provider.js follows the same rule.
+const textPart = `(SELECT CASE WHEN min(part) IS NOT 0 THEN 0 WHEN max(part) < count(DISTINCT part) THEN count(DISTINCT part) END
+  FROM (SELECT json_extract(value,'$.part') part FROM json_each(h.files)))`
 // Only an import leaves `content` empty in an unsent message. The files that it left out stay out.
 const droppedFile = `(m.content IS NULL AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
+const unsentFile = `json_extract(j.value,'$.part') IN (SELECT value FROM json_each(m.content,'$.unsent_parts'))`
 
 function publish(db, since, workerAccount) {
   const account = workerAccount && db.prepare('SELECT account FROM session WHERE id=1').get()?.account === workerAccount
@@ -259,9 +263,8 @@ function publish(db, since, workerAccount) {
   db.exec(`UPDATE messages AS m SET files=${files(`WHERE NOT ${droppedFile}`)} FROM temp.history h WHERE h.id=m.id AND m.content IS NULL
     AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   // The sender took these back before this import brought them. What was stored before stays as it is.
-  // iCloud does not say which part the text is, so it counts as part 0 unless a file is.
   db.exec(`UPDATE messages AS m SET unsent=h.unsent,
-      text=iif(${takenBack(0)} AND NOT EXISTS (SELECT 1 FROM json_each(h.files) f WHERE json_extract(f.value,'$.part')=0), NULL, m.text),
+      text=iif(${takenBack(textPart)}, NULL, m.text),
       files=(SELECT json_group_array(json(f.value)) FROM json_each(m.files) f WHERE NOT ${takenBack("json_extract(f.value,'$.part')")})
     FROM (SELECT h.id, h.sender, h.files, max(e.time) unsent FROM temp.history h
       CROSS JOIN events e ON e.target=h.id AND e.kind='unsend' AND e.sender=h.sender WHERE h.kind='message' GROUP BY h.id) h
@@ -289,7 +292,7 @@ function publish(db, since, workerAccount) {
     SELECT h.id, json_extract(j.value,'$.part'), f.name, f.mime, f.uti, f.size,
       json_object('cloud', f.record, 'guid', f.id), 'remote'
     FROM temp.history h JOIN json_each(h.files) j JOIN import_files f ON f.id=json_extract(j.value,'$.id')
-    WHERE h.kind='message' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=h.id AND ${droppedFile}) ON CONFLICT(message, part) DO NOTHING`).run().changes
+    WHERE h.kind='message' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=h.id AND (${droppedFile} OR ${unsentFile})) ON CONFLICT(message, part) DO NOTHING`).run().changes
   // An item whose file has not arrived yet waits for the next import.
   db.prepare(`DELETE FROM import_items AS i WHERE julianday(time) < julianday(?) OR
     NOT EXISTS (SELECT 1 FROM json_each(i.files) j WHERE json_extract(j.value,'$.id') NOT IN (SELECT id FROM import_files))`).run(since ?? null)
