@@ -44,21 +44,21 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/45c1ba7dd3e2a61b8cea4e2bdc77ef3ed9851b43): `45c1ba7`
 - [freebubbles-0.5.2.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.2/freebubbles-0.5.2.tar.gz) SHA-256: `b030c582adb1448e551885b24d1cbe8eec683dd9627c4ccb02da0e9d1b070b0c`
 - [npm: freebubbles@0.5.2](https://www.npmjs.com/package/freebubbles/v/0.5.2) tarball SHA-256: `843134c45b9bc87971e91fd09b52eff1d2e8f650978aa42d8134b0511481f8c8`
-- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/3fa63d9ee5d20fdda542731dcaa7e61cfb01e170/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/9a5f68df924dd39a9c4908cfcbdcba7e6c769152/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
 ### [v0.5.1](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.5.1)
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/dc8e88bf5caa9bf1e95b6fc32ab66833296598e9): `dc8e88b`
 - [freebubbles-0.5.1.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.1/freebubbles-0.5.1.tar.gz) SHA-256: `c032267239bf46b6fa40c659b83a73587d2133c48f13fc49415fd97418df59d9`
 - [npm: freebubbles@0.5.1](https://www.npmjs.com/package/freebubbles/v/0.5.1) tarball SHA-256: `cfe814b3907345bc6ceb5368a7e12e881c4012b8ae990162aca5d1688a18b8e2`
-- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/fcdd34d7714631a83cbe191a559530dc23de78e8/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/3a138cf7101b5a70265bea48512c9b6cb67e8fba/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
 ### [v0.5.0](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.5.0)
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/e4ff32d4082f9620b71992e2bfd30553d700668d): `e4ff32d`
 - [freebubbles-0.5.0.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz) SHA-256: `60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb`
 - [npm: freebubbles@0.5.0](https://www.npmjs.com/package/freebubbles/v/0.5.0) tarball SHA-256: `68ad0b48b02046ab4834d5179d6c2145609fccb0dd9f6a8125ec37caa5b4fa15`
-- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/b6fab4d2df12718a109bff98082570e89dc34593/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/1ba132218ebaf259a4d08a0db82d8cf0a2313de4/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
 ## Check the release
 
