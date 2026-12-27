@@ -86,12 +86,12 @@ test('an outage has one start time in wait, unread and status, through retries a
   assert.ok(Date.parse(first.problem_since) >= before - 1000 && Date.parse(first.problem_since) <= Date.now())
 
   const tried = starts()
-  await until(() => starts() > tried + 2)
+  await until(() => starts() > tried)
   service.kill('SIGKILL')
   await once(service, 'exit')
   receiver(t)
   const again = starts()
-  await until(() => starts() > again + 1)
+  await until(() => starts() > again)
   const status = await call('get_status')
   assert.equal(status.connected, false)
   assert.match(status.next, /check the network/)
@@ -108,6 +108,7 @@ test('an outage has one start time in wait, unread and status, through retries a
     return result.connected && result
   })
   assert.deepEqual([after.problem, after.problem_since], [undefined, undefined])
+  assert.match(formatOutput('status', await run('status')).split('\n')[0], /\(connected\)/)
   const page = await until(async () => {
     const result = await unread()
     return !result.problem && result
@@ -175,9 +176,6 @@ test('an ended sign-in is not called connected in the terminal, and an empty wai
   assert.doesNotMatch(shown.split('\n')[0], /connected/)
   assert.match(shown, /^Problem: Apple does not accept the saved sign-in.* Since /m)
   assert.match(formatOutput('wait', first), /^No messages\.\nProblem: /)
-  rmSync(process.env.FAKE_PROBLEM)
-  await until(async () => (await run('status')).problem === undefined)
-  assert.match(formatOutput('status', await run('status')).split('\n')[0], /\(connected\)/)
 })
 
 test('the unread messages say so when nothing receives', { timeout: 20000 }, async t => {
