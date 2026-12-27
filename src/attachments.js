@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, statSync,
-  writeFileSync
+  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync,
+  statSync, writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative } from 'node:path'
@@ -43,14 +43,16 @@ export function guardPrivate(path) {
     'private_file', 'That folder belongs to another freebubbles account. Choose another file.')
 }
 
-export function freeName(name, root = directory('downloads')) {
+const entry = path => lstatSync(path, { throwIfNoEntry: false })
+
+function* names(name) {
   const clean = basename(name.replaceAll('\\', '/').replaceAll('\0', '')) || 'file'
   const { name: stem, ext } = parse(['.', '..'].includes(clean) ? 'file' : clean)
-  for (let n = 1; ; n++) {
-    const candidate = n === 1 ? stem + ext : `${stem}-${n}${ext}`
-    if (!lstatSync(join(root, candidate), { throwIfNoEntry: false })) return candidate
-  }
+  yield stem + ext
+  for (let n = 2; ; n++) yield `${stem}-${n}${ext}`
 }
+
+export const freeName = (name, root = directory('downloads')) => names(name).find(candidate => !entry(join(root, candidate)))
 
 const isFolder = path => {
   try {
@@ -60,7 +62,7 @@ const isFolder = path => {
   }
 }
 
-export function destination(out, name) {
+export function destination(out, name, canResume = () => false) {
   check(typeof out === 'string' && out.length > 0 && out.length <= 1024 && !out.includes('\0') && !out.includes('\\'),
     'invalid_path', 'Use a file path up to 1024 characters.')
   check(!out.split('/').includes('..'), 'unsafe_path', 'Paths cannot contain "..".')
@@ -89,12 +91,14 @@ export function destination(out, name) {
   guardPrivate(target)
   check(!absolute || inside(root, target) || !target.split('/').some(name => name.startsWith('.')), 'unsafe_path',
     'Files from messages cannot be saved to hidden files or folders. Leave out empty to use the downloads folder.')
-  check(!lstatSync(target, { throwIfNoEntry: false }), 'file_exists', 'That file already exists. Choose a new name.')
+  check(!entry(target) || canResume(target), 'file_exists', 'That file already exists. Choose a new name.')
   return target
 }
 
-export function placeBeside(temp, path, extension) {
+export function placeBeside(temp, path, extension, resumed) {
   const folder = dirname(path)
+  const there = join(folder, parse(path).name + extension)
+  if (resumed && sameBytes(there, temp)) return there
   const target = join(folder, freeName(parse(path).name + extension, folder))
   place(temp, target)
   return target
@@ -102,8 +106,41 @@ export function placeBeside(temp, path, extension) {
 
 const isHeic = ({ name, mime }) => ['image/heic', 'image/heif'].includes(mime?.toLowerCase()) || /\.hei[cf]$/i.test(name ?? '')
 
-export async function jpegBeside(file, path, temp) {
-  return isHeic(file) && await heicToJpeg(path, temp) ? placeBeside(temp, path, '.jpg') : undefined
+export const makeJpeg = async (file, source, temp) => isHeic(file) && heicToJpeg(source, temp)
+
+export function lacksJpeg(file, path) {
+  const jpeg = names(parse(path).name + '.jpg').find(name => name !== basename(path))
+  return isHeic(file) && Boolean(entry(path)?.isFile()) && !entry(join(dirname(path), jpeg))
+}
+
+function sameBytes(path, temp) {
+  if (!entry(path)?.isFile()) return false
+  const files = []
+  try {
+    for (const name of [path, temp]) files.push(openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
+    const [there, wanted] = files.map(file => fstatSync(file))
+    if (!there.isFile() || there.size !== wanted.size) return false
+    const [found, expected] = [Buffer.alloc(2 ** 20), Buffer.alloc(2 ** 20)]
+    for (;;) {
+      const size = readSync(files[0], found)
+      if (readSync(files[1], expected) !== size || !found.subarray(0, size).equals(expected.subarray(0, size))) return false
+      if (!size) return true
+    }
+  } catch {
+    return false
+  } finally {
+    files.forEach(file => closeSync(file))
+  }
+}
+
+// A save that was killed can leave a HEIC photo without its JPEG. A name or a size can match by chance, so only the same bytes count.
+// The folder of target is already checked. With a name, this also looks at the names that were taken before target.
+export function unfinishedPhoto(file, temp, target, name) {
+  for (const candidate of name ? names(name) : [basename(target)]) {
+    const path = join(dirname(target), candidate)
+    if (!entry(path)) return
+    if (lacksJpeg(file, path) && sameBytes(path, temp)) return path
+  }
 }
 
 function linked(ready, target) {
