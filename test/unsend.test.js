@@ -193,3 +193,122 @@ test('file details that come later reach every part of an older message, but not
     assert.deepEqual([files('new'), saved('new'), text('new')], [[[2, 'new2.png']], [2], 'caption'])
   }
 })
+
+// In a layout, t is a text and p a photo, in the order of the parts.
+const kinds = layout => [...layout].map((kind, part) => ({ kind, part, name: kind + part }))
+const received = (id, layout) => message({ id, ack: id, parts: kinds(layout).map(({ kind, part, name }) => kind === 't' ? text(name, part) : photo(part)) })
+const listed = (id, layout) => ({ kind: 'message', id, chat: ann, direct: ann, sender: ann, time: at(1),
+  text: kinds(layout).filter(({ kind }) => kind === 't').map(({ name }) => name).join('') || null,
+  files: kinds(layout).filter(({ kind }) => kind === 'p').map(({ part }) => ({ id: id + part, part })) })
+const detailsOf = ({ files }) => files.map(({ id }) => ({ record: 'record ' + id, id, name: 'photo.png', mime: 'image/png', size: 5 }))
+const cloud = (messages, files = messages.flatMap(detailsOf), more) => writeFileSync(process.env.FAKE_ICLOUD,
+  JSON.stringify({ chats: [{ id: ann, keys: [ann], members: [ann] }], messages, files, ...more }))
+
+async function left(provider, id) {
+  const { text, files } = provider.message(provider.locate(id))
+  const saved = []
+  for (const part of [0, 1, 2, 3]) {
+    await provider.withAttachment({ ...provider.locate(id), part }, { size: 9 }, () => saved.push(part)).catch(error => assert.equal(error.code, 'unknown_attachment'))
+  }
+  assert.deepEqual(files.map(({ part }) => part), saved, id)
+  return (text ?? '') + saved.map(part => 'p' + part).join('')
+}
+
+test('one unsent part stays gone and the others stay, whether the message came live or from iCloud, and through later imports', { timeout: 60000 }, async t => {
+  fixture(t)
+  let provider = await connected(t)
+  const cases = ['p', 'tp', 'pt', 'ppt', 'tpp'].flatMap(layout => kinds(layout).map(({ name, part }) => ({ layout, part,
+    expected: kinds(layout).filter(other => other.part !== part).sort((a, b) => b.kind.localeCompare(a.kind)).map(other => other.name).join(''), name })))
+    .flatMap(item => ['imported', 'early', 'live', 'live after'].map(way => ({ ...item, way, id: [way, item.layout, item.name].join(' ') })))
+  const of = (...ways) => cases.filter(({ way }) => ways.includes(way)).map(({ id, layout }) => listed(id, layout))
+  cloud([...of('imported'), listed('other', 'tp')])
+  await provider.syncHistory()
+  for (const { way, id, layout } of cases) if (way === 'live') provider.record(received(id, layout))
+  for (const { way, id, part, layout } of cases) {
+    provider.record(unsend({ id: 'unsend ' + id, target: id, part }))
+    if (way === 'live after') provider.record(received(id, layout))
+  }
+  const all = async () => {
+    for (const { id, expected } of cases) assert.equal(await left(provider, id), expected, id)
+    assert.equal(await left(provider, 'other'), 't0p1')
+  }
+  cloud([...of('imported'), listed('other', 'tp'), ...of('early', 'live', 'live after')])
+  for (const run of [{ changes: true }, {}, { attachments: true }]) {
+    await provider.syncHistory(run)
+    await all()
+  }
+  provider.engine.close()
+  provider.db.close()
+  provider = await connected(t)
+  for (const { id, part } of cases) provider.record(unsend({ id: 'again ' + id, target: id, part }))
+  await provider.syncHistory()
+  await all()
+})
+
+test('parts can be unsent one after the other, before and after an import and an edit', { timeout: 60000 }, async t => {
+  fixture(t)
+  const provider = await connected(t)
+  const now = async () => [await left(provider, 'both'), await left(provider, 'edited'), await left(provider, 'mixed')]
+  for (const target of ['both', 'edited']) provider.record(unsend({ id: 'early ' + target, target, part: 0 }))
+  cloud(['both', 'edited', 'mixed'].map(id => listed(id, id === 'mixed' ? 'ptpt' : 'ppt')))
+  await provider.syncHistory()
+  assert.deepEqual(await now(), ['t2p1', 't2p1', 't1t3p0p2'])
+  provider.record(unsend({ id: 'late', target: 'both', part: 2 }))
+  provider.record(edit({ id: 'edit', target: 'edited', part: 2 }))
+  for (const part of [2, 0, 1]) provider.record(unsend({ id: 'mixed ' + part, target: 'mixed', part }))
+  // iCloud gives the two texts as one, so which of them is part 1 is not known.
+  const expected = ['p1', 't2p1', 't1t3']
+  assert.deepEqual(await now(), expected)
+  await provider.syncHistory()
+  assert.deepEqual(await now(), expected)
+})
+
+test('an unsend from another address than the message leaves what an import stored as it is', { timeout: 60000 }, async t => {
+  fixture(t)
+  const provider = await connected(t)
+  cloud(['photo', 'caption', 'own first', 'live'].map(id => listed(id, 'ppt')))
+  provider.record(received('live', 'ppt'))
+  await provider.syncHistory()
+  const by = (sender, target, part) => provider.record(unsend({ id: [sender, target, part].join(' '), target, part, sender }))
+  by(ann, 'own first', 0)
+  by(bo, 'photo', 1)
+  by('mailto:Ann@example.invalid', 'photo', 1)
+  by(bo, 'caption', 2)
+  by(bo, 'own first', 1)
+  by(bo, 'own first', 2)
+  by(bo, 'live', 0)
+  const now = async () => Object.fromEntries(await Promise.all(['photo', 'caption', 'own first'].map(async id => [id, await left(provider, id)])))
+  const expected = { photo: 't2p0p1', caption: 't2p0p1', 'own first': 't2p1' }
+  assert.deepEqual(await now(), expected)
+  for (const run of [{ changes: true }, {}]) {
+    await provider.syncHistory(run)
+    assert.deepEqual(await now(), expected)
+  }
+  // As before, it takes a photo from a live message, and a full import can bring its record back.
+  assert.deepEqual(provider.message(provider.locate('live')).files.map(({ part }) => part), [1])
+  assert.equal(provider.db.prepare("SELECT count(*) n FROM attachments WHERE message='live'").get().n, 2)
+})
+
+test('a photo that is unsent before its details arrive, or while an import is stopped, does not come back', { timeout: 60000 }, async t => {
+  fixture(t)
+  const items = ['waiting', 'stopped', 'last'].map(id => listed(id, 'tpp'))
+  cloud(items.slice(0, 1), [])
+  let provider = await connected(t)
+  provider.record(unsend({ id: 'early', target: 'waiting', part: 0 }))
+  provider.record(unsend({ id: 'by another', target: 'waiting', part: 2, sender: bo }))
+  await provider.syncHistory()
+  provider.record(received('stopped', 'tpp'))
+  provider.record(unsend({ id: 'one', target: 'waiting', part: 1 }))
+  cloud(items, undefined, { page_size: 1, fail_at: '2' })
+  await assert.rejects(provider.syncHistory({ patience: 0 }), { code: 'history_failed' })
+  provider.record(unsend({ id: 'two', target: 'stopped', part: 1 }))
+  provider.record(unsend({ id: 'three', target: 'last', part: 1 }))
+  provider.engine.close()
+  provider.db.close()
+  provider = await connected(t)
+  cloud(items, undefined, { page_size: 1 })
+  for (const run of [{}, { changes: true }, {}]) {
+    await provider.syncHistory(run)
+    for (const { id } of items) assert.equal(await left(provider, id), id === 'waiting' ? 'p2' : 't0p2', id)
+  }
+})
