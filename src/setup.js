@@ -340,9 +340,10 @@ export async function startContactRefresh(provider, connect) {
   let first
   try {
     await connect()
-    const imported = await provider.syncContacts()
+    const imported = await provider.syncContacts({ daily: true })
     first = imported ? `${entries(imported)} imported now.` : 'iCloud returned no names now, so the names on this machine stay.'
   } catch (error) {
+    if (error.code === 'refresh_stopped') return refreshStopped
     first = `The first refresh failed, so the names on this machine stay. ${error instanceof Problem ? error.message : 'iCloud sent an answer that freebubbles cannot read.'} The next try is in a few hours.`
   }
   return { ...provider.contactRefreshFields(), message: `freebubbles now reads the names, phone numbers and emails in your iCloud Contacts about once a day. ${first}`,
@@ -351,8 +352,10 @@ export async function startContactRefresh(provider, connect) {
 
 export async function stopContactRefresh(provider) {
   await provider.setContactRefresh(false)
-  return { contact_refresh: 'off', message: 'freebubbles no longer reads your iCloud Contacts by itself. The names on this machine stay.' }
+  return refreshStopped
 }
+
+const refreshStopped = { contact_refresh: 'off', message: 'freebubbles no longer reads your iCloud Contacts by itself. The names on this machine stay.' }
 
 const entries = count => `${count} contact ${count === 1 ? 'entry' : 'entries'}`
 

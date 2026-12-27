@@ -1477,11 +1477,12 @@ export class OpenBubbles extends Reviewed {
     if (this.db.prepare("SELECT 1 FROM contacts WHERE handle GLOB 'tel:[0-9]*' AND length(handle)>10 AND name<>handle LIMIT 1").get()) await this.syncContacts()
   }
 
-  // Only the owner turns this on. Names that came once with setup are no permission to read them again.
+  // Only the owner turns this on. Names that came once with setup are no permission to read them again. A new revision when it
+  // stops keeps a list that is still on its way from being saved, also if the owner turns it on again.
   setContactRefresh(auto) {
     return this.write(() => auto
       ? this.db.prepare('INSERT INTO contact_refresh (id,auto,tried) VALUES (1,1,?) ON CONFLICT(id) DO UPDATE SET auto=1, tried=excluded.tried').run(new Date().toISOString())
-      : this.db.exec('UPDATE contact_refresh SET auto=0'))
+      : this.db.exec('UPDATE contact_refresh SET auto=0, revision=revision+1 WHERE auto=1'))
   }
 
   contactRefresh() {
@@ -1507,21 +1508,20 @@ export class OpenBubbles extends Reviewed {
   // Each list from iCloud is complete, so the one that was asked for last counts. If another process saved one since this one asked,
   // nobody knows which is newer, so it asks again. An empty list removes the names only if the owner asked for exactly this import.
   async syncContacts({ daily = false, clear = false } = {}) {
+    const allowed = () => check(!daily || this.contactRefresh().auto, 'refresh_stopped', 'The daily refresh of names is off.')
     for (;;) {
-      const { auto, revision } = this.contactRefresh()
-      if (daily && !auto) return 0
-      const result = await this.engine.call('contacts-sync')
+      const { revision } = this.contactRefresh()
+      const result = await this.engine.call('contacts-sync', {}, allowed)
       const contacts = z.array(z.object({ handle: z.string().min(1), name: z.string().min(1) })).parse(result.contacts)
       if (!contacts.length && !clear) return 0
-      const saved = await this.write(() => this.saveContacts(contacts, revision, daily))
+      const saved = await this.write(() => this.saveContacts(contacts, revision))
       if (saved) return contacts.length
     }
   }
 
-  saveContacts(contacts, revision, daily) {
+  saveContacts(contacts, revision) {
     return transaction(this.db, () => {
-      const now = this.contactRefresh()
-      if (now.revision !== revision || (daily && !now.auto)) return false
+      if (this.contactRefresh().revision !== revision) return false
       this.db.exec(`DELETE FROM contacts;
         INSERT OR IGNORE INTO contacts SELECT value, value FROM chats, json_each(chats.members);
         INSERT OR IGNORE INTO contacts SELECT sender, sender FROM messages WHERE sender <> 'me'`)

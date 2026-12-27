@@ -19,7 +19,11 @@ const reads = () => requests('contacts-sync').length
 const handles = name => cli('contacts', name).contacts.map(contact => contact.handle)
 
 async function until(ready) {
-  while (!await ready()) await sleep(25)
+  const deadline = performance.now() + 20000
+  while (!await ready()) {
+    assert.ok(performance.now() < deadline, 'nothing happened for 20 seconds')
+    await sleep(25)
+  }
 }
 
 function box(t) {
@@ -218,4 +222,62 @@ test('a send during the refresh goes out once, and one on its way goes first', {
   assert.equal(requests('push').length, 2)
   const order = readFileSync(process.env.FAKE_REQUESTS, 'utf8').trim().split('\n').map(line => JSON.parse(line).method).filter(method => ['push', 'contacts-sync'].includes(method))
   assert.deepEqual(order, ['contacts-sync', 'contacts-sync', 'push', 'push', 'contacts-sync'])
+})
+
+function inProcess(t) {
+  const provider = new OpenBubbles()
+  t.after(() => { provider.engine.close(); provider.db.close() })
+  return provider
+}
+
+test('stopping also drops the first refresh, and one from before it was turned off and on again', { timeout: 60000 }, async t => {
+  box(t)
+  book([ann, 'Sam Lee'])
+  auto()
+  await receiver(t)
+  hold()
+  book([bo, 'Sam Lee'])
+  const first = spawn('python3', ['test/drive.py', '[]', 'bin/freebubbles', 'contacts', '--auto'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => first.kill('SIGKILL'))
+  let said = ''
+  first.stdout.on('data', data => { said += data })
+  const ended = once(first, 'close')
+  await until(() => reads() === 2)
+  assert.equal(cli('contacts', '--no-auto').contact_refresh, 'off')
+  open()
+  await ended
+  assert.match(said, /no longer reads/)
+  assert.deepEqual(handles('Sam'), ['+15550100001'])
+
+  const provider = inProcess(t)
+  await provider.connect()
+  await provider.setContactRefresh(true)
+  hold()
+  const old = provider.syncContacts({ daily: true })
+  await until(() => reads() === 3)
+  await provider.setContactRefresh(false)
+  await provider.setContactRefresh(true)
+  book(['tel:+15550100003', 'Sam Lee'])
+  open()
+  await old
+  assert.deepEqual(handles('Sam'), ['+15550100003'])
+})
+
+test('a daily refresh that still waits for the engine does not read iCloud after a stop', { timeout: 30000 }, async t => {
+  box(t)
+  book([ann, 'Sam Lee'])
+  const provider = inProcess(t)
+  await provider.connect()
+  await provider.setContactRefresh(true)
+  pass(100)
+  hold()
+  const other = provider.engine.call('contacts-sync')
+  await until(() => reads() === 1)
+  const daily = provider.refreshContacts().catch(() => {})
+  await sleep(200)
+  await provider.setContactRefresh(false)
+  open()
+  await Promise.all([other, daily])
+  assert.equal(reads(), 1)
+  assert.deepEqual(handles('Sam'), [])
 })
