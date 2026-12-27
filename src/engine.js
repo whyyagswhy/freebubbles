@@ -517,7 +517,7 @@ export class Engine {
     if (!this.failure) this.output.write(JSON.stringify({ method: 'ack', event: token }) + '\n')
   }
 
-  // A send takes several calls. Imports and downloads leave the engine free for a moment, so that they do not get in between.
+  // A send takes several calls. Imports, downloads and contact refreshes leave the engine free for a moment, so that they do not get in between.
   // A status check asks for the same phone numbers, but no send follows. It says so, or repeated checks would hold an import back.
   expectSend() {
     this.sendDue = performance.now() + 2000
@@ -525,10 +525,10 @@ export class Engine {
 
   async call(method, params = {}, onDispatch, signal) {
     const history = method.startsWith('history-')
-    const download = method === 'download'
+    const givesWay = ['download', 'contacts-sync'].includes(method)
     const sends = ['push', 'upload'].includes(method) || (method === 'sms-status' && !params.only_status)
-    const deadline = performance.now() + (download ? 60000 : 20000)
-    while (!this.failure && (this.pending.size || (history && this.queued) || ((history || download) && performance.now() < this.sendDue))) {
+    const deadline = performance.now() + (givesWay ? 60000 : 20000)
+    while (!this.failure && (this.pending.size || (history && this.queued) || ((history || givesWay) && performance.now() < this.sendDue))) {
       if (sends) this.expectSend()
       if (method === 'push' || (!history && performance.now() > deadline)) throw problem('engine_busy')
       if (!history) this.queued++

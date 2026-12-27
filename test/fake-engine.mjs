@@ -165,11 +165,13 @@ for await (const line of requestLines()) {
   } else if (method === 'handles') {
     emit({ id, result: { handles } })
   } else if (method === 'contacts-sync') {
-    const contacts = process.env.FAKE_EMPTY ? [] : [
+    // The list is read before the gate, like an answer that is already on its way.
+    const contacts = process.env.FAKE_CONTACTS ? JSON.parse(readFileSync(process.env.FAKE_CONTACTS, 'utf8')) : process.env.FAKE_EMPTY ? [] : [
       { handle: message.sender, name: 'A Friend' },
       { handle: 'mailto:other@example.invalid', name: 'Other' }
     ]
-    emit({ id, result: { contacts } })
+    await passGate(process.env.FAKE_CONTACTS_GATE)
+    emit({ id, ...(contacts.error ? contacts : { result: { contacts } }) })
   } else if (method === 'history-chats') {
     if (process.env.FAKE_FAILURE === 'history_locked') {
       emit({ id, error: 'history_locked' })

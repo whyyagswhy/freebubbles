@@ -79,6 +79,16 @@ Apple delivers some messages live once the connection is back. Those are unread 
 | `keychain_token_missing` | Turn on Messages in iCloud, wait a few minutes, then try again. |
 | `history_empty` | Turn on Messages in iCloud on the iPhone. |
 
+## Contact names
+
+Setup imports the names from iCloud Contacts once. After that, freebubbles does not read them again unless you ask for it, once with `freebubbles setup --contacts` or every day:
+
+- `freebubbles contacts --auto` keeps the names current, so your agent knows someone you saved on your phone. It reads your iCloud Contacts at once, and then the background service does so about once a day. That is the whole list with names, phone numbers and emails. It is off until you run this yourself in a terminal. Run it again to refresh at once.
+- `freebubbles contacts --no-auto` stops it. The names on this machine stay. `freebubbles setup --no-contacts` stops it too.
+- Each refresh replaces the local contact list, so a person you renamed or deleted also changes here. If the daily refresh fails or returns no names, the list stays as it is, and the background service tries again after four hours or more. Only `setup --contacts` accepts an empty list, and then removes the names.
+- While it is on, `freebubbles status` has `contact_refresh: daily`, and `last_contact_refresh` is when names last came.
+- A refresh lets a send that has started finish first. A send that starts during a refresh waits until iCloud has answered. If that takes longer than about 20 seconds, the send stops with `engine_busy` and nothing goes out, so you can send it again. Reading and searching do not wait.
+
 ## Who is still waiting
 
 `chats --unread` shows what you did not open. `chats` also shows what you opened and did not answer. Its `last` has the newest message of each chat, with these facts:

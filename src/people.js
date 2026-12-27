@@ -37,7 +37,7 @@ export function handleOf(value) {
 
 const localPhone = value => /^[\d\s().-]+$/.test(value) && digits(value).length >= 7
 
-const refresh = ' If this person is in iCloud Contacts, the owner can run freebubbles setup --contacts on this machine. It replaces the local contact list.'
+const refresh = ' If this person is in iCloud Contacts, the owner can run freebubbles setup --contacts on this machine. It replaces the local contact list. To refresh it every day, the owner can run freebubbles contacts --auto in a terminal.'
 
 export class People {
   // With `few`, only a search by name or number reads all contacts. The people in a few messages are looked up one by one.

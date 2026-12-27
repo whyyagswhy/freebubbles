@@ -152,6 +152,15 @@ async function main() {
     provider.repairContacts().catch(() => {}).then(() => followHistory(provider)).catch(() => {})
     return running
   }
+  if (command === 'contacts' && (v.auto || v['no-auto'])) {
+    expect(0, ['auto', 'no-auto'])
+    check(fields.length === 1, 'usage', 'Choose --auto or --no-auto.')
+    check(engine, 'unsupported_action', 'Run freebubbles setup first. Names refresh only with a live connection.')
+    const { startContactRefresh, stopContactRefresh } = await import('./setup.js')
+    if (v['no-auto']) return print(await stopContactRefresh(provider))
+    await requireOwner()
+    return print(await startContactRefresh(provider, connect))
+  }
   if (command === 'on-message') {
     expect(rest.length, rest.length ? [] : ['off', 'missed', 'done'])
     check(fields.length <= 1, 'usage', 'Choose one of --off, --missed or --done.')
