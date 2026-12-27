@@ -9,10 +9,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldTurn, setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { check, dataPath, directory, Problem } from './data.js'
+import { Link } from './link.js'
 import { ConfirmedLog } from './unread.js'
 
 const errors = {
-  offline: 'This machine cannot reach Apple. freebubbles keeps trying and reconnects by itself.',
+  offline: 'This machine has no connection to Apple, so new messages do not arrive. freebubbles keeps trying and reconnects by itself.',
   signed_out: 'Apple does not accept the saved sign-in. The owner runs freebubbles setup in a private terminal.',
   restore_failed: 'The saved sign-in did not load. freebubbles tries again by itself. If this lasts more than a day, the owner runs freebubbles setup in a private terminal.',
   storage: 'New messages cannot be saved. Check free disk space, then run freebubbles doctor. freebubbles tries again by itself.',
@@ -20,6 +21,7 @@ const errors = {
   engine_busy: 'Another process is opening this session. Try again after it finishes.',
   engine_error: 'The messaging engine failed. Check the local installation and session.',
   engine_missing: 'Run freebubbles setup on Linux to install or repair the engine.',
+  not_running: 'Nothing receives messages on this machine right now, so new ones do not arrive. Run freebubbles status for the next step.',
   engine_closed: 'The engine disconnected. Check history before retrying any send.',
   history_locked: 'Connected, but iCloud Keychain does not trust this box yet, so it cannot read Messages in iCloud. Run freebubbles history unlock in a private terminal, then freebubbles history import.',
   history_empty: 'Connected, but iCloud reports no Messages storage. Check Messages in iCloud before retrying freebubbles history import.',
@@ -212,6 +214,7 @@ function openBacklog() {
 }
 
 const batchSize = 32
+const reconnectMs = 60000 // The engine waits up to 30 seconds between two attempts to reach Apple.
 
 class MessageQueue {
   overflow = false
@@ -302,7 +305,19 @@ export class Engine {
 
   get closeSignal() { return this.#closing.signal }
 
-  get problem() { return this.blocked ? 'storage' : this.reported }
+  // While an outage is known, only an open connection ends it. A new one counts when a reconnect should have worked by now.
+  get problem() {
+    if (this.blocked) return 'storage'
+    const missing = this.link?.missing
+    return this.reported ?? (missing && (this.outageStart || Date.now() - missing >= reconnectMs) ? 'offline' : undefined)
+  }
+
+  get problemSince() { return this.outageStart ?? (this.link?.missing && new Date(this.link.missing).toISOString()) }
+
+  look() {
+    this.link.look()
+    this.outageStart = this.problem && (this.problemSince ?? new Date().toISOString())
+  }
 
   async start(state, receive, { allowEmpty = false, owner = false, standby = () => false, receiveBatch } = {}) {
     if (this.child && this.child.exitCode === null) return
@@ -325,6 +340,18 @@ export class Engine {
     const peer = await this.open()
     if (peer) this.attach(peer, peer, receive)
     return Boolean(peer)
+  }
+
+  // What the process that runs the engine says about it. Starts none.
+  static async ask() {
+    const engine = new Engine()
+    engine.socket = receiverSocket()
+    try {
+      if (!await engine.join(() => {})) return
+      return await Promise.race([engine.call('status'), sleep(2000, undefined, { ref: false })])
+    } catch {} finally {
+      engine.close()
+    }
   }
 
   async takeOver() {
@@ -386,6 +413,7 @@ export class Engine {
       `-Djna.library.path=${app}/resources`, '-cp', `${join(dest, 'daemon.jar')}:${app}/*`, 'DaemonKt', path, lock, String(channel)
     ], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'], env: { MALLOC_ARENA_MAX: '2', ...process.env } })
     this.child = child
+    this.link = new Link(child.pid)
     this.confirmed = new ConfirmedLog(path)
     this.closed.promise.then(() => this.confirmed.close())
     child.on('error', () => this.close(problem('engine_missing')))
@@ -525,7 +553,8 @@ export class Engine {
       if (method === 'status') {
         this.notifications = result?.notifications
         if (this.notifications) this.skipped = result.skipped_events ?? 0
-        this.reported = result?.problem
+        this.reported = result?.problem ?? undefined
+        if (!this.child) this.outageStart = result?.problem_since
       }
       if (pending.ack) this.ack(pending.ack)
       if (sends && method !== 'push') this.expectSend()
@@ -569,8 +598,9 @@ export class Engine {
           if (request.event === 'change') return this.notifyChange()
           id = requestId
           if (this.failure) throw this.failure
+          if (method === 'status') this.look()
           const result = method === 'status' || method === 'handles'
-            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped, problem: this.problem }) }
+            ? { connected: true, handles, ...(method === 'status' && { notifications: true, skipped_events: this.skipped, ...(this.problem && { problem: this.problem, problem_since: this.problemSince }) }) }
             : await this.call(method, params)
           peer.write(JSON.stringify({ id, result }) + '\n')
         } catch (err) {

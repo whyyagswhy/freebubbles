@@ -76,6 +76,22 @@ export async function followHistory(provider) {
   }
 }
 
+// The loop above catches up at least once an hour. An import that takes longer still holds its lock.
+const staleMs = 3 * 3600000
+
+// `imported` only says that old messages came once. This says whether what Apple did not deliver live since then came too.
+export function catchUp(provider, { always = true } = {}) {
+  const choice = provider.mode === 'live' && oldMessages()
+  if (!['wanted', 'imported'].includes(choice)) return {}
+  const { last, failing_since } = provider.db.prepare('SELECT last, failing_since FROM catch_up').get() ?? {}
+  if (choice === 'wanted' && !failing_since) return {}
+  const catch_up = failing_since ? 'failed' : importRunning() ? 'running' : !last ? 'waiting' : Date.now() - Date.parse(last) > staleMs ? 'stale' : 'done'
+  const missing = ['failed', 'stale'].includes(catch_up)
+  if (!always && !missing) return {}
+  return { catch_up, last_catch_up: last, catch_up_failing_since: failing_since,
+    ...(missing && { catch_up_next: `Messages that did not arrive live, such as those from while this machine was offline, can be missing.${failing_since ? ' The background service tries again by itself.' : ''}` }) }
+}
+
 const place = () => `On ${hostname()}, as the user ${username}, run:`
 
 function signInMessage(run, state) {
@@ -96,6 +112,8 @@ ${(code ? [linux] : [mac, linux]).map((step, i) => `${i + 1}. ${step}`).join('\n
 If setup stops, run it again. It continues from there. This Linux machine has to stay on.`
 }
 
+export const offlineStep = 'If this lasts longer than a few minutes, check the network of this machine. A new setup is not needed.'
+
 export function nextStep({ connected, keychain, history, provider, error } = {}) {
   const run = self()
   const state = sessionPath()
@@ -105,6 +123,7 @@ export function nextStep({ connected, keychain, history, provider, error } = {})
     const { tell_owner, next } = send(signInMessage(run, state))
     return { tell_owner, next: `Check that this machine is online, then run ${run} status again. If it still says so, Apple ended the sign-in. ${next}` }
   }
+  if (error?.code === 'offline') return { next: offlineStep }
   if (!connected && !configured()) return { next: `Run ${run} setup --json. It continues where setup stopped.` }
   if (!connected) return { next: `Wait a minute, then run ${run} status again. If it still fails, run ${run} setup --json.` }
 

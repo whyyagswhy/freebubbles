@@ -325,7 +325,11 @@ main().catch(async error => {
     error.code === 'ERR_MODULE_NOT_FOUND' ? { code: 'missing_dependencies', message: 'Install the trusted lockfile with npm ci --ignore-scripts --no-audit --no-fund.' } :
     (await import('./tools.js')).failure(error)
   if (currentCommand === 'mcp') console.error(problem.message)
-  else print({ error: problem, ...((currentCommand === 'status' || problem.code === 'not_signed_in') && mode === 'live' &&
-    (await import('./setup.js')).nextStep({ error })) })
+  else {
+    const status = currentCommand === 'status'
+    const { catchUp, nextStep } = (status || problem.code === 'not_signed_in') && mode === 'live' ? await import('./setup.js') : {}
+    const known = ['status', 'wait'].includes(currentCommand) && provider?.outage?.()
+    print({ error: problem, ...(known?.code === problem.code && { problem_since: known.since }), ...(status && provider && catchUp?.(provider)), ...nextStep?.({ error }) })
+  }
   process.exitCode = 1
 }).finally(() => provider?.engine?.close())
