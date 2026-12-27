@@ -74,6 +74,23 @@ for (const filter of [{ chat: 'c' }, { query: 'a%_' }, { query: 'a', from: ['pee
   })
 }
 
+test('new messages leave out sends made here without reading every earlier request', t => {
+  const store = archive(t)
+  const after = store.latest()
+  append(store.db, { chats: [], messages: ['confirmed', 'in flight', 'long ago', 'typed', 'from the phone'].map(text =>
+    ({ id: `id of ${text}`, chat: 'a', sender: 'me', time: '2026-03-01T00:00:00Z', text })) })
+  const put = store.db.prepare('INSERT INTO proposals VALUES (?,?,?,?,?)')
+  const request = (text, state, { kind = 'send', expires = Date.now(), message = null } = {}) =>
+    put.run(text, JSON.stringify({ kind, text }), expires, state, JSON.stringify({ message }))
+  request('confirmed', 'accepted', { expires: 0, message: 'id of confirmed' })
+  request('in flight', 'sending')
+  request('long ago', 'unknown', { expires: 0 })
+  request('typed', 'sending', { kind: 'typing' })
+  const { plan, result } = explain(t, store, () => store.arrivals({ after, limit: 10 }))
+  assert.deepEqual(result.messages.map(m => m.text), ['long ago', 'typed', 'from the phone'])
+  assert.doesNotMatch(plan, /SCAN proposals/)
+})
+
 test('chat pagination previews the selected page, newest message first, and keeps empty chats in ID order', t => {
   const store = archive(t)
   const { chats } = store.listChats({ limit: 3, offset: 1 })
