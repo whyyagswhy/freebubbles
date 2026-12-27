@@ -550,6 +550,7 @@ async function inWorkFolder(use) {
 }
 
 export const importRunning = () => lockHeld('import.lock')
+export const receiverRunning = () => lockHeld(receiverLock)
 
 function bindAccount(db, registered) {
   const hash = value => createHash('sha256').update(value).digest('hex')
@@ -1073,7 +1074,7 @@ export class OpenBubbles extends Reviewed {
   }
 
   receiverStarting() {
-    if (!lockHeld(receiverLock)) return false
+    if (!receiverRunning()) return false
     const row = this.db.prepare('SELECT problem FROM receiver').get()
     if (row?.problem) {
       const { code, message } = JSON.parse(row.problem)

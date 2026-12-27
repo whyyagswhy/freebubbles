@@ -65,7 +65,9 @@ It ends with `tell_owner`, a message for the owner. Send it word for word. Then 
 
 ## 4. Check it
 
-Run `~/.local/bin/freebubbles status` on the Linux machine and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that this machine is signed in to iMessage and no required step is left. It does not prove that texts get delivered. If `next` gives you a `nohup` command, this machine has no background service. Run that command again after each restart of the machine.
+Run `~/.local/bin/freebubbles status` on the Linux machine and do what `next` says. If there is a new `tell_owner`, send that too. "Ready" means that this machine is signed in to iMessage and no required step is left. It does not prove that texts get delivered. If `next` gives you a `setsid` command, this machine has no background service, and no messages arrive until you run it. Run it again after each restart of the machine.
+
+`last_received` is the time of the newest message from someone else that arrived live. If it is missing, none has arrived yet. That can just mean that nobody has written, so do not call it a fault. Never send a message to test this. Run `status` again after the owner gets their next text.
 
 Then tell the owner that setup is done, and give two or three examples of what they can ask you.
 
@@ -97,7 +99,7 @@ To be started for new messages instead, find the command that starts you and rea
 
     freebubbles on-message -- COMMAND ARGS
 
-The background service runs it, and so does the `nohup` command from step 4. If it fails three times, those messages are skipped. The input of your next run and `freebubbles status` then have `missed`. Do what `missed_next` says.
+The background service runs it, and so does the `setsid` command from step 4. If it fails three times, those messages are skipped. The input of your next run and `freebubbles status` then have `missed`. Do what `missed_next` says.
 
 ## Next
 

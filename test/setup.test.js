@@ -20,13 +20,40 @@ function run(platform, args, init = '', env = {}) {
 
 const accessPrompt = 'Type send, ask or read. Enter means ask: '
 
-function ownerSetup(...answers) {
-  const steps = answers.map(answer => [accessPrompt, answer])
+const ownerSetup = (...answers) => terminalSetup(answers.map(answer => [accessPrompt, answer]))
+
+function terminalSetup(steps) {
   const child = spawnSync('python3', ['test/drive.py', JSON.stringify(steps), process.execPath, ...entry('linux'),
     'setup', '--no-history', '--no-contacts'], { encoding: 'utf8', timeout: 8000 })
   if (child.error) throw child.error
   return child
 }
+
+test('the code from the Mac never shows in the terminal, however it is pasted', t => {
+  const code = 'T0FCc3ludGhldGlj'
+  const prompt = 'Paste the activation code from your Mac: '
+  const rest = [['Apple ID email: ', 'me@example.invalid'], ['Apple ID password (hidden): ', 'synthetic-password']]
+  const secrets = /T0FC[^.]|c3lud|half-code|synthetic-password/
+  for (const pasted of [code, `\x1b[200~${code}\x1b[201~`, `x\x1b[D\x1b[3~ ${code} `, `${code}\n${code}`]) {
+    const home = liveFixture(t)
+    rmSync(join(home, '.freebubbles/state/account.plist'))
+    process.env.FAKE_ENROLL = 'done'
+    const child = terminalSetup([[accessPrompt, ''], [prompt, 'half-code'], [prompt, pasted], ...rest])
+    assert.equal(child.status, 0, child.stdout)
+    assert.doesNotMatch(child.stdout, secrets)
+    assert.match(child.stdout, /not the whole code[^]*Code received\./)
+    assert.equal(readFileSync(join(home, '.freebubbles/state/activation-code'), 'utf8'), code + '\n')
+  }
+  for (const stop of ['half-code\x03', null, '']) {
+    const home = liveFixture(t)
+    rmSync(join(home, '.freebubbles/state/account.plist'))
+    const child = terminalSetup([[accessPrompt, ''], [prompt, stop]])
+    assert.equal(child.status, 1, child.stdout)
+    assert.match(child.stdout, /^cancelled: (Stopped|Nothing changed)\./m)
+    assert.doesNotMatch(child.stdout, secrets)
+    assert.equal(existsSync(join(home, '.freebubbles/state/activation-code')), false)
+  }
+})
 
 test('setup puts send first and lets the owner correct an unknown access choice', t => {
   const home = liveFixture(t)
