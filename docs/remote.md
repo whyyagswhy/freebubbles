@@ -111,7 +111,7 @@ To look at a photo or keep the original, ask "show me the photo Sam sent" or "sa
 - The assistant gets the name, size and sender, never the file or a link to it. freebubbles checks access and the message again for every part of the file, and stops if you pause or remove the app or if the file is unsent.
 - Your machine keeps a private copy for the card and deletes it after 30 minutes without use.
 
-To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
+To send one, ask "send Sam a photo". A card shows who gets it. Choose one photo or file of up to 25 MiB, add a message if you like, and press **Send**. It can also answer a message, or one photo of it, and the card says which. With `ask`, it then waits until you run `freebubbles approve` on the Linux machine.
 
 - The app must be able to show cards ([MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)) and may not be limited to reading. Without cards, a remote app cannot send files.
 - The file goes through the app to your machine. An interrupted upload continues where it stopped. An unfinished one is deleted after 30 minutes without activity. A finished one is deleted once the send went out, was denied or is `unconfirmed`. After a failed or expired try it stays for up to 30 minutes, so that you can try again.

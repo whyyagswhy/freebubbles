@@ -9,6 +9,7 @@ import { append, cannotStore, check, cloudRecords, dataPath, directory, effects,
 import { destination, freeName, guardPrivate, kindOf, lacksJpeg, makeJpeg, nameOf, place, placeBeside, saveLimit, sendLimit, stagedPath, typeOf, unfinishedPhoto } from './attachments.js'
 import { configured, Engine, keychainFields, problem, repairAdapter, sessionPath, smsFields } from './engine.js'
 import { nameRank } from './people.js'
+import { bubbles, hasContent, isWhole, partNumber, replyRange, textPart } from './parts.js'
 import { countUnplaced, isHash, isUnplaced, looseItem, maybeKeys, settleLoose, writersOf } from './unplaced.js'
 import { z } from 'zod'
 
@@ -376,6 +377,22 @@ export class Archive {
     return { ...this.decode(fields), ...details, reactions: this.activeReactions(chat, target), events }
   }
 
+  // The message that this one replies or reacts to, if it is stored in the same chat, and the part of it that this one is about.
+  parentOf({ chat, reply_to, reaction, reply_part, part }) {
+    if (!reply_to) return
+    const about = reaction ? part ?? 0 : partNumber(reply_part)
+    const known = this.db.prepare('SELECT 1 FROM messages WHERE chat=? AND id=? AND reaction IS NULL').get(chat, reply_to)
+    return { part: about, message: known && this.message({ chat, target: reply_to }) }
+  }
+
+  // Only the messages that name this one as what they reply to. Newest first.
+  replies({ chat, id }, before, limit) {
+    const { where, args } = this.filterMessages({ chat, before })
+    return this.db.prepare(`SELECT ${messageFields}, json_extract(m.content,'$.reply_part') reply_part
+      FROM messages m ${this.hasIndex('by_reply') ? 'INDEXED BY by_reply' : ''} LEFT JOIN contacts c ON c.handle=m.sender
+      ${where} AND m.reply_to=? AND m.reaction IS NULL ${newestFirst} LIMIT ?`).all(...args, id, limit).map(row => this.decode(row))
+  }
+
   // Oldest first. Each person has at most one on each part of a message.
   activeReactions(chat, target) {
     this.reactionsTo ??= this.db.prepare(`SELECT sender,reaction,json_extract(content,'$.part') part,time
@@ -503,6 +520,48 @@ class Reviewed extends Archive {
   requireMessage(chat, id) {
     check(this.db.prepare('SELECT 1 FROM messages WHERE chat=? AND id=? AND reaction IS NULL').get(chat, id),
       'unknown_message', 'Use a message ID from this chat.')
+  }
+
+  // SMS has neither reactions nor replies. A chat can have both, so the message decides and not the chat.
+  requireBubble(chat, id, reacts) {
+    this.requireMessage(chat, id)
+    check(this.serviceOf(chat, id) !== 'sms', 'unsupported_action', reacts ? 'SMS has no reactions. Send a short text instead.'
+      : 'The message in reply_to is an SMS, and SMS has no replies. Nothing was sent. Send the text without reply_to.')
+  }
+
+  // Which part of a message a reaction or a reply is about. If that is not clear, nothing is sent and the choices go back.
+  choosePart(chat, target, part, reacts) {
+    this.requireBubble(chat, target, reacts)
+    const message = this.message({ chat, target })
+    const all = bubbles(message)
+    const filled = all.filter(hasContent)
+    const mine = new Map(message.reactions.filter(({ sender }) => sender === 'me').map(({ part, reaction }) => [part, reaction]))
+    const short = value => value?.length > 80 ? `${value.slice(0, 80)}…` : value ?? undefined
+    const candidates = filled.filter(bubble => bubble.part !== undefined).map(({ part, text, file }) =>
+      ({ part, ...(file ? { name: short(file.name), mime: short(file.mime) } : { text: short(text) }), my_reaction: mine.get(part) }))
+    check(part !== undefined || filled.length < 2, 'ambiguous',
+      `Nothing was sent. This message has more than one part. Pass ${reacts ? 'part' : 'reply_part'} with the one that the owner means. Ask if that is not clear.`, { candidates })
+    part ??= (filled[0] ?? all[0])?.part ?? 0
+    this.requirePart(message, part, candidates)
+    return part
+  }
+
+  requirePart(message, part, candidates) {
+    const all = bubbles(message)
+    check(all.length || !message.unsent, 'unsent_message', 'Nothing was sent. The sender took this message back.')
+    check(all.some(bubble => bubble.part === part) || (!all.length && part === 0), 'unknown_part',
+      'Nothing was sent. The message has no such part now. get_message shows what it has.', candidates && { candidates })
+  }
+
+  // The part that a stored request is about. One that an older version made can lack it: then a reaction is on the first, and a reply is to the text.
+  partOf({ kind, chat, target, reply_to = target, part, reply_part }) {
+    if (kind === 'tapback') return part ?? 0
+    const all = bubbles(this.message({ chat, target: reply_to })).filter(bubble => bubble.part !== undefined)
+    return partNumber(reply_part) ?? (all.find(({ text }) => text?.trim()) ?? all[0])?.part ?? 0
+  }
+
+  replyPart(chat, target, part) {
+    return replyRange(this.message({ chat, target }), part)
   }
 
   serviceOf(chat, target) {
@@ -639,7 +698,7 @@ export class Simulator extends Reviewed {
       id, chat, sender: 'me', time: new Date().toISOString(),
       text: action.text ?? null, reply_to: action.target ?? action.reply_to, reaction: reactionLabel(action),
       files: action.files,
-      ...(action.reaction && { content: { part: action.part ?? 0 } })
+      ...(action.reaction ? { content: { part: action.part ?? 0 } } : action.reply_part && { content: { reply_part: action.reply_part } })
     }
     append(this.db, { chats: [], messages: [message] })
     return { message: id, chat }
@@ -817,7 +876,7 @@ function recordConfirm(db, { uuid, ok }) {
   const { destination, text, files, target, reply_to = target, service, sender, ...action } = JSON.parse(row.action)
   const { members, id = row.chat ?? members[0], title = members.join(', ') } = destination
   insertMessage(db, { id: uuid, sender: 'me', time: new Date(row.expires - 300000).toISOString(), echo: true }, { id, title, members, ...(service !== 'sms' && { own: sender, group_id: row.chat?.slice('group:'.length).toUpperCase() }) }, {
-    text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
+    text: text ?? null, reply_to, service: service ?? 'imessage', reaction: reactionLabel(action), content: { part: action.part, reply_part: action.reply_part, ...(service === 'sms' && { sms: { is_phone: false, using_number: sender } }) },
     files: files?.map(({ name, size }, part) => ({ name, mime: typeOf(name).mime, size, part }))
   })
   const loose = looseItem(db, uuid)
@@ -866,16 +925,11 @@ const unsentParts = (db, message) => db.prepare(`SELECT value part FROM messages
   UNION SELECT json_extract(e.data,'$.part') FROM messages m JOIN events e ON e.target=m.id AND e.kind='unsend' AND e.sender=m.sender
     WHERE m.id=? AND m.content IS NULL AND m.unsent IS NOT NULL`).all(message, message).map(row => row.part)
 
-// Which of the stored parts an unsend means. An import stores files apart from the parts, and its text as part 0. The text is really
-// the part after the files if they come first. With a file on both sides there can be more text, and then its part is not known.
+// Which of the stored parts an unsend means. An import stores files apart from the parts, and its text as part 0. See textPart.
 function storedPart({ files, content }, gone, part) {
-  const listed = JSON.parse(files).map(file => file.part)
-  const items = JSON.parse(content)?.parts ?? []
-  const stored = (type, idx) => items.some(item => item.type === type && item.idx === idx)
-  if (listed.every(idx => stored('attachment', idx)) && gone.every(idx => stored('unsent', idx))) return part
-  const used = new Set([...listed, ...gone])
-  const text = used.has(0) ? (Math.max(...used) < used.size ? used.size : null) : 0
-  return part === text ? 0 : null
+  const listed = JSON.parse(files)
+  if (isWhole(JSON.parse(content)?.parts ?? [], listed, gone)) return part
+  return part === textPart([...listed.map(file => file.part), ...gone]) ? 0 : null
 }
 
 function replaceParts(db, target, part, replacement, time, field, at = part) {
@@ -1690,7 +1744,6 @@ export class OpenBubbles extends Reviewed {
     check(!['direct', 'groupsend'].includes(kind) || !peers.some(peer => /^tel:\d{7}/.test(peer)), 'no_country_code',
       'This contact is saved without a country code, so the number may be wrong. Ask the owner for the full number, like +14165550123, and send to that.')
     check(peers.length && peers.every(peer => /^(tel:|mailto:)/.test(peer)), 'unsupported_action', 'Choose a chat with phone or email recipients.')
-    if (kind === 'tapback') check(this.serviceOf(chat, target) !== 'sms', 'unsupported_action', 'SMS has no reactions. Send a short text instead.')
     if (kind === 'typing') check(this.serviceOf(chat) !== 'sms', 'unsupported_action', 'SMS does not show typing.')
     if (group && kind !== 'read') {
       const guid = kind !== 'groupsend' && groupGuid.test(destination.id.slice(6))
@@ -1709,6 +1762,11 @@ export class OpenBubbles extends Reviewed {
     check(service !== 'sms' || !quoted, 'unsupported_action', 'SMS has no replies. Send the text without reply_to.')
     for (const message of [reply_to, target]) {
       if (message) this.requireMessage(chat, message)
+    }
+    const about = quoted ?? (kind === 'tapback' ? target : undefined)
+    if (about) {
+      this.requireBubble(chat, about, kind === 'tapback')
+      this.requirePart(this.message({ chat, target: about }), this.partOf({ ...rest, kind, chat, target: about }))
     }
     const sender = service === 'sms' ? this.smsNumber(chat, chosen) : !group && this.handles.includes(peers[0]) ? peers[0] : this.ownAddress(chatOf(kind, destination))
     if (kind !== 'read') return { account: this.account, sender, destination }
@@ -1919,7 +1977,7 @@ export class OpenBubbles extends Reviewed {
     const reply_to = kind === 'reply' ? action.target : action.reply_to
     const request = {
       kind: 'message', uuid: action.uuid, ...(service !== 'imessage' && { service }),
-      ...(reply_to && { reply_to, reply_part: action.reply_part ?? this.replyPart(action.chat, reply_to) })
+      ...(reply_to && { reply_to, reply_part: action.reply_part?.includes(':') ? action.reply_part : this.replyPart(action.chat, reply_to, this.partOf(action)) })
     }
     const work = mkdtempSync(join(tmpdir(), 'freebubbles-'))
     const parts = []
@@ -1935,12 +1993,6 @@ export class OpenBubbles extends Reviewed {
     } finally {
       rmSync(work, { recursive: true, force: true })
     }
-  }
-
-  replyPart(chat, id) {
-    const { text, content } = this.db.prepare('SELECT text,content FROM messages WHERE chat=? AND id=?').get(chat, id)
-    const part = JSON.parse(content)?.parts?.find(item => item.type === 'text' || item.type === 'mention') ?? { idx: 0, text }
-    return part.text === null ? undefined : `${part.idx}:0:${part.text.length}`
   }
 
   confirmed({ kind, destination }, result) {

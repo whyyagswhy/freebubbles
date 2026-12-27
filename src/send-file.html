@@ -255,8 +255,8 @@ async function start({ isError, content, _meta }) {
     return end(error.code ? 'Not sent' : 'No connection', error.code ? error.message : 'Your machine does not answer. Nothing was sent.', { bad: true },
       ['Try again', () => { draft = undefined; say('Getting ready'); buttons(); start({ content, _meta }) }])
   }
-  if (card.reply_to) {
-    $('quote').textContent = `Reply to “${card.reply_to}”`
+  if (card.reply_to || card.reply_about) {
+    $('quote').textContent = `Reply to ${card.reply_to ? `“${card.reply_to}”` : card.reply_about}`
     $('quote').hidden = false
   }
   $('text').value = card.text ?? ''

@@ -9,7 +9,7 @@ import { countMissed } from './on-message.js'
 import { catchesUp, catchUp, nextStep, offlineStep } from './setup.js'
 import { shrink } from './photo.js'
 import { cardStatus, followCard, openCard, sendStaged, takePart } from './transfers.js'
-import { chatView, contactView, isoSeconds, messageDetail, messageView, requestView, unreadView } from './view.js'
+import { chatView, contactView, isoSeconds, messageDetail, messageView, replyView, requestView, unreadView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
@@ -17,12 +17,12 @@ const chat = id.describe('Name, phone, email or chat ID')
 const message = id.describe('Message id from any result')
 const limit = z.int().min(1).max(100).default(20).describe('How many to return, up to 100')
 const cursor = z.int().nonnegative()
-const before = cursor.optional().describe('The older value from the last result, to get the page before it')
+const before = cursor.optional().describe('older from the last result, for the page before it')
 const when = z.string().max(40)
-const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h or 7d')
+const since = when.optional().describe('Only from this time on: an ISO date or time, or an age like 2h')
 const text = z.string().min(1).max(4096).refine(value => value.trim().length > 0).describe('Message text')
 const request_id = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/)
-const retry = request_id.optional().describe('Your own ID for this action, 8 to 80 letters, digits, - or _. Calling again with the same ID never repeats it')
+const retry = request_id.optional().describe('Your own ID for this, 8 to 80 letters, digits, - or _. The same ID never repeats it')
 const files = z.array(z.string().min(1).max(1024)).min(1).max(10).describe('Paths of files on this machine, up to 10')
 const draft = z.string().regex(/^[\w-]{32}$/)
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
@@ -47,6 +47,8 @@ const pageSize = 44000
 const outageRoom = 8000
 const mostOutages = 30
 const shortestOutage = 60000
+const repliesShown = 20
+const repliesRoom = 12000
 const size = value => JSON.stringify(value).length + 1
 const references = ['id', 'chat', 'to', 'reply_to']
 const longestReference = 512
@@ -245,7 +247,7 @@ export const tools = [
   {
     command: 'contacts', args: ['query'], name: 'find_contact', few: true,
     title: 'Find a contact',
-    description: `Look up people by name, phone or email. Returns all phones and emails of each match, and the chat with them. Use it to tell apart people who share a name. For groups, use list_chats.`,
+    description: `Look up people by name, phone or email, with all their phones and emails and their chat. Use it to tell apart people who share a name. For groups, use list_chats.`,
     schema: { query: id.describe('Name, phone or email, or part of one'), limit },
     call({ provider, people }, { query, limit }) {
       return provider.snapshot(() => {
@@ -257,15 +259,19 @@ export const tools = [
   {
     command: 'message', args: ['message'], name: 'get_message',
     title: 'Get one message',
-    description: `Get one message in full, with its reactions and edits. Use it when a result says truncated, or to see whether someone has read what the owner sent. A missing delivered or read means unknown, not unread.`,
-    schema: { message },
-    call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
+    description: `Get one message in full, with its reactions, edits and linked replies. Use it when a result says truncated, or to see who replied to or read what the owner sent. A missing delivered or read means unknown, not unread.`,
+    schema: { message, before: cursor.optional().describe('older_replies from the last result') },
+    call: ({ provider, people }, { message, before }) => provider.snapshot(() => {
+      const row = provider.message(provider.locate(message))
+      const { found, older } = fill(provider.replies(row, before, repliesShown), reply => bounded(replyView(reply, row, people), repliesRoom), { room: repliesRoom, limit: repliesShown })
+      return messageDetail(row, people, { parent: provider.parentOf(row), replies: found.map(item => item.view).toReversed(), older_replies: older })
+    })
   },
   {
     command: 'wait', name: 'wait_for_messages', receives: true, few: true,
     title: 'Wait for new messages',
-    description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
-    schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
+    description: `Wait for a new message and return as soon as it arrives, or empty when the time is up. For messages already there, use read_chat. Messages sent with these tools are left out.`,
+    schema: { chat: chat.optional(), after: cursor.optional().describe('cursor from the last result, so nothing is missed. Default: from now'),
       timeout: z.int().min(0).max(longestWait).default(30).describe(`Seconds to wait, up to ${longestWait}. To wait longer, call again with after`) },
     async call({ provider, people, local, signal, maxWait }, { chat, after, timeout }) {
       const row = chat && people.findChat(chat)
@@ -283,10 +289,10 @@ export const tools = [
     title: 'Send a message',
     hints: { destructiveHint: true },
     description: `Send text or files from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.`,
-    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A name that fits several people or chats sends nothing and returns them. A list of people means the group chat with exactly those people: the latest one if it exists, otherwise a new one'), text: text.optional(),
-      reply_to: id.optional().describe('ID of the message this answers, in the same chat'), files: files.optional(),
-      sms: z.boolean().optional().describe('Send as SMS or MMS through the iPhone of the owner instead of iMessage, for someone without iMessage. Default: how the last message of the chat came. No reply_to'),
-      title: id.optional().describe('Group name, to pick one of several groups with the same people or name a new one'), request_id: retry },
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]).describe('One chat ID, phone, email, or name of a person or group. A name that fits several sends nothing and returns them. A list of people means the group chat with exactly those people: the latest one, or else a new one'), text: text.optional(),
+      reply_to: id.optional().describe('ID of the message this answers, in the same chat'), reply_part: cursor.optional().describe('Which part of that message, as in react'), files: files.optional(),
+      sms: z.boolean().optional().describe('Send as SMS or MMS through the iPhone of the owner, for someone without iMessage. Default: how the last message of the chat came. No reply_to'),
+      title: id.optional().describe('Group name, to pick one of several with the same people or name a new one'), request_id: retry },
     remote: { description: 'Send text from the owner to one person or a group. It cannot be undone. state is sent, needs_approval (the owner must approve it first), unconfirmed (it may have gone out) or failed.', without: { files: true } },
     call: (context, input) => act(context, 'send', input)
   },
@@ -295,8 +301,8 @@ export const tools = [
     title: 'Send a photo or file',
     hints: { destructiveHint: false },
     description: `Show the owner a card to choose and send one photo or file. The owner presses Send there: this call sends nothing. Never ask for a link, a path or file contents. Fields work as in send_message.`,
-    schema: { to: z.union([id, z.array(id).min(1).max(32)]), text: text.optional().describe('Only if the owner wants words with it'),
-      reply_to: id.optional(), sms: z.boolean().optional(), title: id.optional() },
+    schema: { to: z.union([id, z.array(id).min(1).max(32)]), text: text.optional().describe('Only if the owner wants words'),
+      reply_to: id.optional(), reply_part: cursor.optional(), sms: z.boolean().optional(), title: id.optional() },
     call: openCard
   },
   {
@@ -327,16 +333,16 @@ export const tools = [
     command: 'react', args: ['message', 'reaction'], name: 'react', write: true, engine: true,
     title: 'React to a message',
     hints: { destructiveHint: true },
-    description: `Add or remove a tapback or emoji reaction on one message. Everyone in the chat sees it, and it replaces an earlier reaction from the owner. Works in one-to-one and group iMessage chats, not SMS.`,
-    schema: { message, reaction: z.string().refine(value => reactions.includes(value) || emoji.test(value))
-      .describe(`${reactions.join(', ')}, or one emoji`), remove: z.boolean().optional().describe('Take the reaction off instead'), request_id: retry },
+    description: `Add or remove a tapback or emoji reaction on one message or photo. Everyone in the chat sees it, and it replaces an earlier one from the owner. Not for SMS.`,
+    schema: { message, part: cursor.optional().describe('Which photo, file or text. Without it, a message with several only returns candidates'), reaction: z.string().refine(value => reactions.includes(value) || emoji.test(value))
+      .describe(`${reactions.join(', ')}, or one emoji`), remove: z.boolean().optional().describe('Take it off instead'), request_id: retry },
     call: (context, input) => act(context, 'react', input)
   },
   {
     command: 'mark-read', args: ['chat'], name: 'mark_read', write: true, engine: true,
     title: 'Mark a chat read',
     hints: { destructiveHint: true, idempotentHint: true },
-    description: `Mark a chat read. In a one-to-one iMessage chat this sends a read receipt, which the other person can see and you cannot take back. In a group or SMS chat only the devices of the owner see it. To just read messages, use read_chat.`,
+    description: `Mark a chat read. In a one-to-one iMessage chat this sends a read receipt, which the other person can see and you cannot take back. In a group or SMS chat only the devices of the owner see it. To just read, use read_chat.`,
     schema: { chat },
     call: (context, input) => act(context, 'mark-read', input)
   },
@@ -344,15 +350,15 @@ export const tools = [
     command: 'typing', args: ['chat'], name: 'set_typing', write: true, engine: true,
     title: 'Show or hide typing',
     hints: { destructiveHint: false, idempotentHint: true },
-    description: `Show the people in an iMessage chat that a reply is being typed, or stop showing it. Use it before a reply that takes a while. SMS does not have it.`,
+    description: `Show in an iMessage chat that a reply is being typed, or stop. Use it before a reply that takes a while. Not for SMS.`,
     schema: { chat, stop: z.boolean().optional().describe('Stop showing it') },
     call: (context, input) => act(context, 'typing', input)
   },
   {
     name: 'view_photo', reviewed: true, engine: true,
     title: 'Look at a photo',
-    description: `See a photo from a message as an image, made smaller. For videos and other files only the name and size are available, unless save_attachment is offered.`,
-    schema: { message, part: cursor.optional().describe('part from the files of the message. Default: the first') },
+    description: `See a photo from a message, made smaller. For videos and other files you only get name and size, unless save_attachment is offered.`,
+    schema: { message, part: cursor.optional().describe('part of the file. Default: the first') },
     call: ({ provider, signal }, { message, part }) =>
       provider.withAttachment({ ...provider.locate(message), part }, { size: 50 * 1024 ** 2, photo: true },
         async (path, { name }) => ({ name, image: await shrink(path) }), signal)
@@ -382,16 +388,16 @@ export const tools = [
     command: 'download', args: ['message'], name: 'save_attachment', saves: true, engine: true,
     title: 'Save an attachment',
     hints: { destructiveHint: false, openWorldHint: false },
-    description: `Save a photo or file from a message to this machine and return its path. To just look at a photo, use view_photo. An iPhone HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video), next to it. It never replaces an existing file.`,
-    schema: { message, part: cursor.optional().describe('part from the files of the message. Default: the first'),
-      out: z.string().min(1).max(1024).optional().describe('Path for the new file, or an existing folder. Default: the downloads folder') },
+    description: `Save a photo or file from a message to this machine and return its path. To just look at a photo, use view_photo. A HEIC photo also comes as a JPEG (jpeg), and a Live Photo with its video (video). It never replaces a file.`,
+    schema: { message, part: cursor.optional().describe('part of the file. Default: the first'),
+      out: z.string().min(1).max(1024).optional().describe('New file path, or an existing folder. Default: the downloads folder') },
     call: ({ provider, signal }, { message, ...input }) => provider.saveAttachment({ ...provider.locate(message), ...input, signal })
   },
   {
     command: 'request', args: ['request_id'], name: 'get_request', reviewed: true,
     title: 'Check a request',
     description: `Check a send or action by request_id after needs_approval or an uncertain result, or to see whether it was delivered and read. A missing delivered or read means unknown: do not send again.`,
-    schema: { request_id: request_id.describe('The request_id from the result of the action') },
+    schema: { request_id: request_id.describe('request_id from the result of the action') },
     async call({ provider, people, local, signal }, input) {
       const { id, waiting } = followCard(provider, input.request_id)
       if (waiting) return waiting
@@ -445,6 +451,7 @@ const hints = {
   request_id: 'request_id must be 8 to 80 letters, numbers, hyphens, or underscores.',
   title: 'title must be non-empty text (up to 512 characters).',
   part: 'part must be a whole number 0 or greater from the message files list.',
+  reply_part: 'reply_part must be the number of a part of that message, 0 or greater.',
   out: 'out must be a file path of up to 1024 characters.',
   files: 'files must list 1 to 10 files.',
   reaction: `reaction must be ${reactions.join(', ')}, or one emoji.`

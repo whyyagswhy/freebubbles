@@ -17,12 +17,13 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Find a photo or file | `freebubbles search --has file --from "Sam Lee" --since 7d` | `search_messages` |
 | See what came before and after a message | `freebubbles read CHAT --around ID` | `read_chat` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
-| See one message in full | `freebubbles message ID` | `get_message` |
+| See one message in full, and who replied to it | `freebubbles message ID` | `get_message` |
 | See if a send was delivered or read | `freebubbles request ID` | `get_request` |
 | Send | `freebubbles send "Sam Lee" "On my way"` | `send_message` |
 | Reply to a message | `freebubbles send "Sam Lee" "Yes" --reply-to ID` | `send_message` |
 | Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message`, or `attach_file` in a remote app |
 | React | `freebubbles react ID love` | `react` |
+| React to one of several photos | `freebubbles react ID love --part 1` | `react` |
 | Mark read | `freebubbles mark-read "Sam Lee"` | `mark_read` |
 | Show typing | `freebubbles typing "Sam Lee"` | `set_typing` |
 | Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment`. In a remote app that shows cards, `show_file`: the owner saves it from the card |
@@ -44,6 +45,10 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 Judge from the text if it needs an answer. In a group, say that the owner has not replied, never that nobody has.
 
 **Send.** When the recipient and text are clear, call `send_message` directly. For a reply to a specific message, pass that message's ID in the same chat as `reply_to` (`--reply-to` in the CLI). Read the chat only if you need the ID or context. If the target is still unclear, ask. Never guess or send without `reply_to`.
+
+**One photo of several.** A message with several photos, or a photo and text, has parts, and a reaction or reply is about one of them. `files` shows the `part` of each photo. Pass it as `part` in `react`, or as `reply_part` with `reply_to` (`--part` and `--reply-part` in the CLI). If you get `ambiguous` with `candidates`, nothing was sent. Use the part that the owner named. If they did not say, look with `view_photo` or ask.
+
+**Who replied.** `replies` in `get_message` are the messages linked to this one. People often answer without linking, so read the chat before you say that nobody answered. `quote` is what a message replies to. `quote_missing` means that it is not stored here: do not guess it from the messages nearby.
 
 Read `state` in the result. `react` returns the same states:
 

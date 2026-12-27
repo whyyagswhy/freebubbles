@@ -236,7 +236,7 @@ function settleTapbacks(db, account, source, ...bindings) {
 }
 
 const takenBack = part => `EXISTS (SELECT 1 FROM events e WHERE e.target=h.id AND e.kind='unsend' AND e.sender=h.sender AND json_extract(e.data,'$.part')=${part})`
-// iCloud does not say which part the text is. storedPart in provider.js follows the same rule.
+// iCloud does not say which part the text is. textPart in parts.js follows the same rule.
 const textPart = `(SELECT CASE WHEN min(part) IS NOT 0 THEN 0 WHEN max(part) < count(DISTINCT part) THEN count(DISTINCT part) END
   FROM (SELECT json_extract(value,'$.part') part FROM json_each(h.files)))`
 // Only an import leaves `content` empty in an unsent message. The files that it left out stay out.

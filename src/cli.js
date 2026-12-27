@@ -10,8 +10,8 @@ import { askLine, askYes } from './prompt.js'
 
 process.umask(0o077)
 const strings = [...oldOptions, 'mode', 'port', 'via', 'host', 'output', 'state', 'chat', 'from', 'has', 'since', 'until', 'before', 'around', 'after',
-  'limit', 'offset', 'timeout', 'reply-to', 'title', 'part', 'out', 'request-id', 'access', 'expires', 'done']
-const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part']
+  'limit', 'offset', 'timeout', 'reply-to', 'reply-part', 'title', 'part', 'out', 'request-id', 'access', 'expires', 'done']
+const numbers = ['before', 'after', 'limit', 'offset', 'timeout', 'part', 'reply-part']
 const flags = ['json', 'follow', 'allow-write', 'modern', 'foreground',
   'history', 'no-history', 'contacts', 'no-contacts', 'auto', 'no-auto', 'scheduled', 'attachments',
   'unread', 'sms', 'remove', 'stop', 'off', 'missed', 'print']
@@ -53,10 +53,12 @@ async function requireOwner() {
 
 async function question(provider, { action }) {
   const { bare, People } = await import('./people.js')
+  const { describeBubble } = await import('./parts.js')
   const { chat, kind, text, files, service, reaction, emoji, remove, stop, destination } = action
   const people = new People(provider.db, provider.handles)
   const target = kind !== 'read' && (action.reply_to ?? action.target)
-  const quoted = target && JSON.stringify(provider.message({ chat, target }).text ?? '')
+  const message = target && provider.message({ chat, target })
+  const quoted = message && describeBubble(message, provider.partOf(action), people.name(message.sender))
   const name = people.title(destination)
   const shared = name => [...people.names.values()].filter(other => other === name).length > 1
   const person = member => shared(people.name(member)) ? `${people.name(member)} ${bare(member)}` : people.name(member)

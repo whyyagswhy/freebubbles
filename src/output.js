@@ -9,13 +9,17 @@ function clean(value) {
 
 const label = (name, id) => !id || name === id ? clean(name ?? id) : `${clean(name).trim()}  (${clean(id)})`
 
+const onPart = part => part === undefined ? '' : ` (part ${part})`
+
 function formatContent(m) {
   const parts = []
   if (m.text) parts.push(clean(m.text))
   if (m.reacted) parts.push(`[${clean(m.reacted)} on ${clean(m.to)}]`)
   if (m.unreacted) parts.push(`[removed ${clean(m.unreacted)} on ${clean(m.to)}]`)
-  if (m.quote) parts.push(`[reply to ${clean(m.quote.from)}: ${clean(m.quote.text)}]`)
+  const about = m.quote && `${clean(m.quote.from)}: ${clean(m.quote.text ?? '')}${onPart(m.quote.part)}`
+  if (about) parts.push(m.reply_to ? `[reply to ${about}]` : `[${about}]`)
   else if (m.reply_to) parts.push(`[reply to ${clean(m.reply_to)}]`)
+  if (m.quote_missing) parts.push('[that message is not stored here]')
   if (m.files) parts.push(`[files: ${m.files.map(file => clean(file.name)).join(', ')}]`)
   if (m.voice) parts.push('[voice message]')
   if (m.edited) parts.push('[edited]')
@@ -139,7 +143,8 @@ export function formatOutput(command, result) {
   if (result.error) {
     const { code, message, reason, candidates = [], request_id } = result.error
     return [`${clean(code)}: ${clean(message)}${reason ? ` (reason: ${clean(reason)})` : ''}`,
-      ...candidates.map(c => `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`),
+      ...candidates.map(c => c.part === undefined ? `  ${label(c.name, c.chat ?? c.handle)}${c.last ? `  ${clean(c.last)}` : ''}`
+        : `  part ${c.part}  ${clean(c.name ?? c.text ?? c.mime ?? 'file')}${c.my_reaction ? ` [you reacted: ${clean(c.my_reaction)}]` : ''}`),
       ...(result.problem_since ? [`Since ${clean(result.problem_since)}.`] : []), ...formatCatchUp(result),
       ...(request_id ? [`request_id: ${clean(request_id)}`] : []), ...formatLeft(result)].join('\n')
   }
@@ -159,8 +164,10 @@ export function formatOutput(command, result) {
       return result.contacts.map(c => `${clean(c.name)}  ${clean(c.handle)}`).join('\n') || 'No contacts.'
     case 'message':
       return result.id && [formatMessage(result),
-        ...(result.reactions ?? []).map(r => `  ${clean(r.reaction)} from ${clean(r.from)}`),
-        ...(result.edits ?? []).map(e => `  before the edit at ${clean(e.time)}: ${clean(e.was)}`)].join('\n')
+        ...(result.reactions ?? []).map(r => `  ${clean(r.reaction)} from ${clean(r.from)}${onPart(r.part)}`),
+        ...(result.edits ?? []).map(e => `  before the edit at ${clean(e.time)}: ${clean(e.was)}`),
+        ...(result.older_replies ? [`  older replies: --before ${result.older_replies}`] : []),
+        ...(result.replies ?? []).map(r => `  reply${onPart(r.to_part)}: ${formatMessage(r)}`)].join('\n')
     case 'read':
     case 'search':
     case 'wait': {
