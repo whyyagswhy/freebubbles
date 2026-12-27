@@ -89,6 +89,8 @@ For any uncertain send, check `get_request` with the same `request_id` or `freeb
 - Name the people to start a group or to reach the one you already have: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. `--title` names a new group.
 - Groups and SMS chats have no read receipts. `mark-read` there only updates your own devices.
 - A send to a group goes to the people named in its newest live message, or to the people iCloud names if no live message came yet. If the known joins and leaves do not fit that list, or iCloud names other people and nothing says why, the send stops with `members_unknown` until the next message arrives in that group.
+- If this machine learns that a group changed after you asked for the send, or while its files upload, the send stops with `destination_changed` and nothing goes out. A list of people never reaches anyone else. freebubbles looks right before the message goes out. It cannot see a change that did not reach this machine yet.
+- If a name moved to another person while a request for it waits, the same call stops with `destination_changed` too. That also goes for `mark-read` and `typing`.
 
 ## Archives
 

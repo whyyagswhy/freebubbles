@@ -92,6 +92,16 @@ function startupFrames() {
 const uploads = new Map()
 let joined = false
 
+// Holds a request until the test lets it go on. Meanwhile the test can deliver events.
+async function hold(gate) {
+  if (!gate) return
+  // The file exists for a moment before its content does.
+  const answer = () => existsSync(gate) && readFileSync(gate, 'utf8')
+  const deadline = performance.now() + 10000
+  while (!answer() && performance.now() < deadline) await sleep(10)
+  if (!answer() || answer() === 'exit') process.exit(1)
+}
+
 const icloud = () => JSON.parse(readFileSync(process.env.FAKE_ICLOUD, 'utf8'))
 for await (const line of requestLines()) {
   const { id, ...request } = JSON.parse(line)
@@ -221,6 +231,7 @@ for await (const line of requestLines()) {
     ], next: null } })
     else emit({ id, error: 'invalid_request' })
   } else if (method === 'upload') {
+    await hold(process.env.FAKE_UPLOAD_GATE)
     const { path, name, mime, uti } = request
     if (process.env.FAKE_FAILURE === 'upload_failed' || name === process.env.FAKE_MISSING) {
       emit({ id, error: 'upload_failed' })
@@ -258,12 +269,7 @@ for await (const line of requestLines()) {
     writeFileSync(path, bytes)
     emit({ id, result: { size: bytes.length } })
   } else if (method === 'push') {
-    const gate = process.env.FAKE_PUSH_GATE
-    if (gate) {
-      const deadline = performance.now() + 10000
-      while (!existsSync(gate) && performance.now() < deadline) await sleep(10)
-      if (!existsSync(gate) || readFileSync(gate, 'utf8') === 'exit') process.exit(1)
-    }
+    await hold(process.env.FAKE_PUSH_GATE)
     const { kind, participants, service = 'imessage', reply_to, reply_part, effect, subject, sender, group_name, group_id } = request
     const sent = request.parts
     const sms = service === 'sms'
