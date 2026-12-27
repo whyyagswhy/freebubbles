@@ -140,10 +140,10 @@ async function main() {
     const { runOnMessage } = await import('./on-message.js')
     const { People } = await import('./people.js')
     const { messageView } = await import('./view.js')
-    const view = messages => {
-      const people = new People(db)
+    const view = messages => provider.snapshot(() => {
+      const people = new People(db, [], { few: true })
       return messages.map(message => messageView(message, people))
-    }
+    })
     const running = runOnMessage(provider, { view, stop }).catch(() => {})
     const { followHistory } = await import('./setup.js')
     provider.repairContacts().catch(() => {}).then(() => followHistory(provider)).catch(() => {})

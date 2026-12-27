@@ -123,17 +123,19 @@ export const tools = [
     }
   },
   {
-    command: 'read', args: ['chat'], name: 'read_chat', upfront: true,
+    command: 'read', args: ['chat'], name: 'read_chat', upfront: true, few: true,
     title: 'Read a chat',
     description: `Read the newest messages of one chat, in the order they were sent. Use it to catch up, before you reply, or to check that a message went out. It does not mark anything read. To find words in any chat, use search_messages.`,
     schema: { chat, since, before, limit: z.int().min(1).max(500).default(20).describe('How many to return, up to 500') },
     call({ provider, people }, { chat, since, before, limit }) {
-      const row = people.findChat(chat)
-      const latest = provider.latest()
-      const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
-      const head = bounded({ chat: row.id, name: people.title(row) })
-      const { found, older } = fill(messages, m => bounded(messageView(m, people, { chat: false })), { limit, room: pageSize - size(head) })
-      return { ...head, messages: found.map(item => item.view).toReversed(), older, cursor: latest }
+      return provider.snapshot(() => {
+        const row = people.findChat(chat)
+        const latest = provider.latest()
+        const { messages } = provider.messages({ chat: row.id, since: instant(since), before, limit })
+        const head = bounded({ chat: row.id, name: people.title(row) })
+        const { found, older } = fill(messages, m => bounded(messageView(m, people, { chat: false })), { limit, room: pageSize - size(head) })
+        return { ...head, messages: found.map(item => item.view).toReversed(), older, cursor: latest }
+      })
     }
   },
   {
@@ -171,7 +173,7 @@ export const tools = [
     call: ({ provider, people }, input) => messageDetail(provider.message(provider.locate(input.message)), people)
   },
   {
-    command: 'wait', name: 'wait_for_messages', receives: true,
+    command: 'wait', name: 'wait_for_messages', receives: true, few: true,
     title: 'Wait for new messages',
     description: `Wait for a message that has not arrived yet, and return as soon as it does, or empty when the time is up. Use it to wait for an answer or watch for new messages. For messages that are already there, use read_chat. Messages sent with these tools are left out.`,
     schema: { chat: chat.optional(), after: cursor.optional().describe('The cursor value from the last result, so nothing is missed. Default: from now'),
@@ -181,7 +183,7 @@ export const tools = [
       const { messages, cursor } = await provider.waitForMessages({
         chat: row?.id, after, limit: 50, timeout: Math.min(timeout, maxWait) * 1000, signal })
       return provider.snapshot(() => {
-        const now = new People(provider.db)
+        const now = new People(provider.db, [], { few: true })
         return { name: row && now.title(now.chat(row.id) ?? row), messages: messages.map(m => messageView(m, now)), cursor }
       })
     }
@@ -272,7 +274,7 @@ export async function invoke(provider, tool, input, { local = false, access = 'r
   }
   const level = typeof access === 'function' ? access : () => access
   if (tool.write) checkAccess(level())
-  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles) }
+  const context = { provider, local, access: level(), level, offline, maxWait, signal, people: new People(provider.db, provider.handles, { few: tool.few }) }
   const result = await tool.call(context, args)
   return Object.fromEntries(Object.entries({ ...(provider.mode !== 'live' && { mode: provider.mode }), ...result })
     .filter(([, value]) => value !== undefined && value !== null))
