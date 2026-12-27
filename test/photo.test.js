@@ -72,11 +72,13 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, photo.hex())`, pro
     return { peak: Number(peak), photo }
   }
   const view = `import { shrink } from './src/photo.js'
-process.availableMemory = () => 512 * 1024 ** 2
+process.availableMemory = () => Number(process.argv[2])
 process.stdout.write(Buffer.from((await shrink(process.argv[1])).data, 'base64'))`
-  const seen = measure({}, '--input-type=module', '-e', view, path)
+  const [seen, roomy] = [512 * 1024 ** 2, 8 * 1024 ** 3].map(memory => measure({}, '--input-type=module', '-e', view, path, String(memory)))
   const single = measure({ VIPS_CONCURRENCY: '1' }, 'src/photo-worker.js', path)
   assert.deepEqual(jpegSize(Buffer.from(seen.photo, 'hex')), [1568, 1176])
   assert.equal(seen.photo, single.photo)
   assert.ok(seen.peak < single.peak * 1.12, `${seen.peak} against ${single.peak} with one thread`)
+  assert.equal(roomy.photo, single.photo)
+  assert.ok(roomy.peak < single.peak * 1.12, `${roomy.peak} against ${single.peak} with one thread and more memory`)
 })
