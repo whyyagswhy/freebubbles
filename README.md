@@ -2,14 +2,14 @@
 
 Give the AI agent on your Linux machine your iMessage. It reads your chats, finds what you ask for and texts back as you.
 
-<img src="docs/assets/hero.png" alt="A group chat on a picnic blanket. Sam asks “Bring pears?” and Jo says “Yes!” A small Linux computer, labeled “Your agent, on Linux”, answers “I’ll bring six.”" width="640">
+<img src="docs/assets/picnic.png" alt="A group chat on a picnic blanket. Sam asks “Bring pears?” and Jo says “Yes!” A small Linux computer, labeled “Your agent, on Linux”, answers “I’ll bring six.”" width="640">
 
 ## Set it up
 
-Paste this to your agent on Linux:
+Paste this to your agent on Linux. It names this GitHub project:
 
 ```text
-Set up github.com/whyyagswhy/freebubbles
+Set up whyyagswhy/freebubbles
 ```
 
 Your agent installs freebubbles. Then it sends you two steps:
@@ -21,7 +21,7 @@ Tell the agent when you are done. It checks the connection, and you can start as
 
 No agent yet? [Install it by hand](docs/install.md).
 
-If you are the agent, follow https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt
+Are you the agent? Follow [the agent setup steps in this repository's llms.txt](https://raw.githubusercontent.com/whyyagswhy/freebubbles/main/llms.txt).
 
 ## What you need
 
