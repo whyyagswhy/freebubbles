@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { check, cloudRecords, handles, indexSenders, intact, memberGroup, messageTime, provenWhole, reactionLabel, recordFailed, retryBusy, savedDigest, savedFile, transaction } from './data.js'
+import { check, cloudRecords, fromImport, handles, indexSenders, intact, memberGroup, messageTime, provenWhole, reactionLabel, recordFailed, retryBusy, savedDigest, savedFile, transaction } from './data.js'
 import { currentChat, indexReplies, isEvent, noteLoose, oldSenders, placeHistory, readAhead } from './unplaced.js'
 
 const text = z.string().min(1)
@@ -284,18 +284,22 @@ function publish(db, since, workerAccount, first, outages) {
     for (const member of list) contact.run(member, member)
   }
   reconcileGroups(db)
-  const files = (where = '') => `(SELECT json_group_array(json_object('name', f.name, 'mime', f.mime, 'size', f.size,
-    'part', json_extract(j.value,'$.part'))) FROM json_each(h.files) j
-    LEFT JOIN import_files f ON f.id=json_extract(j.value,'$.id') ${where})`
+  const file = `json_object('name', f.name, 'mime', f.mime, 'size', f.size, 'part', json_extract(j.value,'$.part'))`
+  const files = `(SELECT json_group_array(${file}) FROM json_each(h.files) j
+    LEFT JOIN import_files f ON f.id=json_extract(j.value,'$.id'))`
   const messages = db.prepare(`INSERT OR IGNORE INTO messages
     (id,chat,sender,time,text,reply_to,files,reaction,service,content)
-    SELECT id, chat, sender, time, text, reply_to, ${files()}, reaction, service,
+    SELECT id, chat, sender, time, text, reply_to, ${files}, reaction, service,
       CASE WHEN kind='reaction' THEN json_patch(json_object('part', json_extract(data,'$.part'), 'imported', json('true')),
         iif(loose AND sender='me' AND service='imessage' AND ? IS NOT NULL, json_object('history_account', ?), '{}')) END
     FROM temp.history h WHERE kind IN ('message','reaction') ORDER BY time, id`).run(account, account).changes
   db.exec(`UPDATE messages AS m SET time=h.time FROM temp.history h
     WHERE h.id=m.id AND m.time LIKE '%:%:__Z' AND unixepoch(m.time)%1000=0 AND abs(unixepoch(h.time)-unixepoch(m.time)) <= 1000`)
-  db.exec(`UPDATE messages AS m SET files=${files(`WHERE NOT ${droppedFile}`)} FROM temp.history h WHERE h.id=m.id AND m.content IS NULL
+  const missingFile = `(SELECT ${file} FROM json_each(h.files) j JOIN import_files f ON f.id=json_extract(j.value,'$.id')
+    WHERE json_extract(k.value,'$.name') IS NULL AND json_extract(j.value,'$.part')=json_extract(k.value,'$.part'))`
+  db.exec(`UPDATE messages AS m SET files=(
+    SELECT json_group_array(json(coalesce(${missingFile}, k.value))) FROM json_each(m.files) k)
+    FROM temp.history h WHERE h.id=m.id AND h.kind='message' AND ${fromImport}
     AND EXISTS (SELECT 1 FROM json_each(m.files) f WHERE json_extract(f.value,'$.name') IS NULL)`)
   // The sender took these back before this import brought them. What was stored before stays as it is.
   db.exec(`UPDATE messages AS m SET unsent=h.unsent,

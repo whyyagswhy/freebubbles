@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { append } from '../src/data.js'
 import { OpenBubbles } from '../src/provider.js'
-import { isolate, liveFixture } from './support.js'
+import { cli, isolate, liveFixture } from './support.js'
 
 const me = 'mailto:me@example.invalid'
 const ann = 'mailto:ann@example.invalid'
@@ -203,6 +203,30 @@ const listed = (id, layout) => ({ kind: 'message', id, chat: ann, direct: ann, s
 const detailsOf = ({ files }) => files.map(({ id }) => ({ record: 'record ' + id, id, name: 'photo.png', mime: 'image/png', size: 5 }))
 const cloud = (messages, files = messages.flatMap(detailsOf), more) => writeFileSync(process.env.FAKE_ICLOUD,
   JSON.stringify({ chats: [{ id: ann, keys: [ann], members: [ann] }], messages, files, ...more }))
+
+test('late file names reach an edited caption without bringing back a withdrawn file', async t => {
+  fixture(t)
+  const item = listed('trip', 'tpp')
+  cloud([item], [])
+  assert.equal(cli('setup', '--no-contacts', '--no-history').connected, true)
+  const provider = await connected(t)
+  await provider.syncHistory()
+  provider.record(edit({ target: item.id, parts: [text('new caption')] }))
+  provider.record(unsend({ target: item.id, part: 1 }))
+  cloud([item], detailsOf(item).map((file, i) => ({ ...file, name: i ? 'shore.png' : 'gone.png' })))
+  assert.equal((await provider.syncHistory({ changes: true })).imported_attachments, 1)
+  provider.engine.close()
+  const save = part => cli('download', item.id, '--part', part, '--out', join(process.env.FREEBUBBLES_HOME, part + '.png'))
+  const saved = save('2')
+  assert.equal(saved.name, 'shore.png')
+  assert.equal(readFileSync(saved.path, 'utf8'), 'bytes')
+  assert.equal(save('1').error.code, 'unknown_attachment')
+  const [message] = cli('read', ann).messages
+  assert.equal(message.text, 'new caption')
+  assert.deepEqual(message.files, [{ part: 2, name: 'shore.png', mime: 'image/png', size: 5 }])
+  assert.deepEqual(cli('search', 'shore.png').messages.map(m => m.id), [item.id])
+  assert.deepEqual(cli('search', 'gone.png').messages, [])
+})
 
 async function left(provider, id) {
   const { text, files } = provider.message(provider.locate(id))
