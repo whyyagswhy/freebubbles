@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -217,6 +217,32 @@ for (const [change, event] of [['is unsent', unsend], ['arrives live', live]]) {
   }
 }
 
+test('an import keeps and counts only the photos still needed when a download finishes', async t => {
+  const { home, cloud, save, offline } = box(t)
+  const records = ['gone', 'missing', 'existing', 'shared']
+  const messages = records.map(id => ({ ...photo, id, files: [id] }))
+  cloud({ messages: [...messages, { ...photo, id: 'kept', files: ['shared'] }],
+    files: records.map(id => listed(id, { id })), downloads: { gone: has(heic), existing: has(heic), shared: has(heic) } })
+  const folder = join(home, 'openbubbles/attachments')
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  writeFileSync(savedFile(folder, 'existing'), other)
+  const provider = await receiver(t)
+  const call = provider.engine.call.bind(provider.engine)
+  provider.engine.call = async (method, params, ...rest) => {
+    if (method === 'history-download') {
+      const [target] = Object.keys(params.files)
+      await provider.receive({ ...unsend, id: 'unsend ' + target, target })
+    }
+    return call(method, params, ...rest)
+  }
+  const result = await provider.syncHistory({ attachments: true })
+  assert.deepEqual([result.downloaded_attachments, result.failed_attachments, readdirSync(folder).length], [1, 0, 2])
+  assert.deepEqual(readFileSync(savedFile(folder, 'existing')), other)
+  offline()
+  assert.deepEqual(save('kept'), heic)
+  assert.equal(save('gone').code, 'unknown_attachment')
+})
+
 // Ends the import after the engine wrote the file and before the store says so.
 async function killImport(home, record, size) {
   const child = spawn('bin/freebubbles', ['--json', 'history', 'import', '--attachments'], { stdio: 'ignore' })
@@ -341,6 +367,26 @@ async function thenLive(t, event) {
   provider.engine.close()
   process.env.FAKE_MISSING = 'gone'
 }
+
+test('a live copy can use a download that replaced an interrupted file while it arrived', async t => {
+  const { home, cloud, save, offline } = box(t)
+  cloud({ messages: [photo], files: [old], downloads: { old: has(heic) } })
+  const folder = join(home, 'openbubbles/attachments')
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  writeFileSync(savedFile(folder, 'old'), heic.subarray(0, 100))
+  const provider = await receiver(t)
+  const call = provider.engine.call.bind(provider.engine)
+  provider.engine.call = async (method, ...args) => {
+    if (method === 'history-download') await provider.receive(expired(variant))
+    return call(method, ...args)
+  }
+  const result = await provider.syncHistory({ attachments: true })
+  assert.deepEqual([result.downloaded_attachments, result.failed_attachments], [0, 0])
+  provider.engine.close()
+  offline()
+  process.env.FAKE_MISSING = 'gone'
+  assert.deepEqual(save(), heic)
+})
 
 test('a saved photo still opens after a live copy of the same file that cannot be downloaded', { timeout: 60000 }, async t => {
   const { imports, save, asked, offline } = box(t)
