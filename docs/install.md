@@ -65,6 +65,7 @@ Run `freebubbles status` first. It names the next step.
 | `freebubbles: command not found` | Open a new terminal. |
 | The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
 | An update stopped halfway and `freebubbles` no longer runs | Run the install command in [step 1](#install) again. Your messages and sign-in stay. |
+| Setup or `status` prints `wait --follow` without `setsid` | Run the command in a separate terminal and keep it open. Messages stop when the command exits. Run it again when you start a new session. |
 | Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
 | Setup or `status` says that no messages arrive | Do what it says. Without systemd, run the `setsid` command it prints, and run it again after each restart of the machine. |
 | The service cannot start with the nvm default | The service follows the `nvm` default, not `nvm use` in your shell. Check `nvm exec default node --version` (24.13 or newer). For npm installs, install freebubbles under that version too. Then retry `freebubbles service install`. |

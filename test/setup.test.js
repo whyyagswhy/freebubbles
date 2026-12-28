@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { isolate, liveFixture, stored } from './support.js'
@@ -139,6 +139,30 @@ test('Linux setup shows the one Mac command and retains the first events', t => 
   assert.equal(child.status, 0, child.stdout)
   assert.match(child.stdout, /install\.sh \| bash -s -- mac-code/)
   assert.deepEqual([stored('first').id, stored('during-setup').id], ['first', 'during-setup'])
+})
+
+test('status without a user service gives a foreground command when setsid is unavailable', t => {
+  const home = liveFixture(t)
+  symlinkSync(process.execPath, join(home, 'node'))
+  const next = (command = 'status') => {
+    const child = run('linux', [command, '--json'], '', { PATH: home })
+    assert.equal(child.status, 0, child.stdout + child.stderr)
+    const result = JSON.parse(child.stdout)
+    assert.equal(result.connected, true)
+    return result.next
+  }
+  const foreground = next('setup')
+  assert.equal(next(), foreground)
+  assert.match(foreground, /freebubbles wait --follow .*\/dev\/null$/)
+  assert.match(foreground, /keep .*terminal open/i)
+  assert.match(foreground, /messages stop when the command exits/i)
+  assert.doesNotMatch(foreground, /setsid |2>&1| &$/)
+
+  const setsid = join(home, 'setsid')
+  writeFileSync(setsid, '#!/bin/sh\nexit 1\n', { mode: 0o600 })
+  assert.equal(next(), foreground)
+  chmodSync(setsid, 0o700)
+  assert.match(next(), /setsid freebubbles wait --follow .* &$/)
 })
 
 test('interactive onboarding says when iCloud returns no names', t => {

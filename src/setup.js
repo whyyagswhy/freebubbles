@@ -7,7 +7,7 @@ import { accessChoices, accessChosen, readAccess, saveAccess } from './access.js
 import { connect, installedClients } from './connect.js'
 import { accountName, check, dataPath, directory, Problem, processLock } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
-import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
+import { hasSetsid, keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 import { importRunning, OpenBubbles, receiverRunning, waitForInterval } from './provider.js'
@@ -136,8 +136,13 @@ export const offlineStep = 'If this lasts longer than a few minutes, check the n
 // What to do if nothing receives messages after this command.
 function startReceiving({ unavailable, active, other_store }, run, owner) {
   if (unavailable ? receiverRunning() : active) return
-  const start = `setsid ${run} wait --follow --json >/dev/null 2>&1 &`
   const why = other_store ? 'The background service of this user receives for another store' : 'This machine has no systemd user service'
+  if (unavailable && !hasSetsid()) {
+    const start = `${run} wait --follow --json >/dev/null`
+    const step = `${why}, so no messages arrive in the background. Run this in a separate terminal and keep that terminal open. Messages stop when the command exits.`
+    return owner ? `${step} Once it starts, tell your agent that setup is done.\n\n  ${start}` : `${step}\n  ${start}`
+  }
+  const start = `setsid ${run} wait --follow --json >/dev/null 2>&1 &`
   if (!owner) return unavailable ? `${why}, so no messages arrive in the background. Run this now, and again after each restart of the machine: ${start}` :
     `Run ${run} setup --json. It starts the background service.`
   return `No new messages arrive yet. ${unavailable ? `${why}.
