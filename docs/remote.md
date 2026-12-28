@@ -138,10 +138,17 @@ freebubbles send "Sam Lee" "Here is the map" --file ./map.pdf --remote https://i
 - `--file` is a path on the machine of the agent. Only the file and its name go to your machine, never the path. The file does not go through the model.
 - One file of up to 25 MiB each time. The text is optional. `--reply-to`, `--reply-part`, `--sms` and `--title` work as usual.
 - The states and errors are the same as for [`send`](reference.md#photos-and-files). `needs_approval` waits until you run `freebubbles approve` on the machine that runs freebubbles. An ambiguous name sends nothing and returns `candidates`.
-- If the connection drops, the command tries again for up to 90 seconds and continues where it stopped. `upload_interrupted` and `not_sent` mean that nothing went out.
-- `unconfirmed` means that the file may have gone out. Do not send it again. Check `get_request` over MCP with the `request_id`, or `freebubbles request ID` on the machine that runs freebubbles.
-- If the command was killed or timed out before it answered, do not just run it again. The file may have gone out, and there is no `request_id` to check. First look in the chat with `read_chat` over MCP, or ask the owner to look in Messages. A file that is missing there may still have gone out. freebubbles recognizes the same file and text to the same people for 5 minutes, or 24 hours if the send is `unconfirmed`, and answers `repeated` without sending. After that, the same command sends a second message.
 - Pausing or removing the key stops a file that has not gone out yet.
+
+### If a remote send stops or loses its connection
+
+If the connection drops, let the command finish. It retries the same transfer for up to 90 seconds, even if it lost the reply to the send. `upload_interrupted` and `not_sent` mean that nothing went out.
+
+If you get `unconfirmed`, do not send again. If you have a `request_id`, check it with `get_request` over MCP or `freebubbles request ID` on the machine that runs freebubbles.
+
+The command can time out or be killed after it requests the send but before it prints a `request_id`. **Do not rerun the command while unsure.** Check the intended chat for the file and caption around the time of the send. Use `read_chat` over MCP or `freebubbles read CHAT` on the machine that runs freebubbles, or ask the owner to check Messages. The file may have gone out even if it does not appear in the chat.
+
+Running the command again starts a new transfer. `--remote` does not accept `--request-id`. If freebubbles recognizes a repeat, you get the earlier state but not the original `request_id`. The JSON result says `repeated: true`. The check lasts 5 minutes and can last up to 24 hours longer for an `unconfirmed` send. After that, the same command can send a second copy.
 
 ## If it does not work
 
