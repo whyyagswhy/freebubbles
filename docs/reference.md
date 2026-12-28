@@ -31,10 +31,6 @@ freebubbles send "Sam Lee" "Landing at 6. Want dinner?"
 freebubbles wait --timeout 45
 ```
 
-For `read` and `search`, a date without a time uses the time zone of the machine running freebubbles. `--since` starts at local midnight. In `search`, `--until` includes the whole day, so the example above covers January 3 only. The same rules apply to `read_chat` and `search_messages`.
-
-Unlike `search`, `history import --since 2026-01-03` starts at midnight UTC. That's 09:00 in Tokyo. To start at midnight in Tokyo, use `--since 2026-01-03T00:00:00+09:00`.
-
 ## Connection
 
 `status`, an empty `wait` and `chats --unread` tell a quiet time from an outage:
@@ -116,6 +112,8 @@ Setup imports the names from iCloud Contacts once. After that, freebubbles does 
 1. `freebubbles search --has file --from "Jo Park" --since 2026-01-03 --until 2026-01-03` lists the messages with a file, also without a caption. `--chat` and words such as `pdf` narrow it down.
 2. `freebubbles read CHAT --around ID` shows the messages before and after one of them, with the `chat` and `id` from the result. Only messages of that chat count. To go on, pass `newer` as the next `--around`, or `older` as `--before`.
 
+- For `read` and `search`, a date without a time uses the time zone of the machine running freebubbles. `--since` starts at local midnight. In `search`, `--until` includes the whole day, so the example above covers January 3 only. The same rules apply to `read_chat` and `search_messages`.
+- Unlike `search`, `history import --since 2026-01-03` starts at midnight UTC. That's 09:00 in Tokyo. To start at midnight in Tokyo, use `--since 2026-01-03T00:00:00+09:00`.
 - Words match the text of a message or the name of a file. With `--has`, the name must be of a file of that kind.
 - `--has photo` means images. `--has file` means everything else, such as PDFs, videos and audio. A message with both is in both. A photo sent as `application/octet-stream` counts as a file.
 - Only names and types are searched, not what is in a file or photo. Nothing is downloaded or marked read.
