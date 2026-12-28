@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { homedir, hostname } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { accessChoices, accessChosen, readAccess, saveAccess } from './access.js'
 import { connect, installedClients } from './connect.js'
-import { accountName, check, dataPath, directory, Problem } from './data.js'
+import { accountName, check, dataPath, directory, Problem, processLock } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
 import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
@@ -38,9 +38,25 @@ function oldMessages() {
   try { return readFileSync(historyPath(), 'utf8').trim() } catch { return undefined }
 }
 
-export function saveHistory(choice) {
-  directory(live)
-  writeFileSync(historyPath(), choice + '\n', { mode: 0o600 })
+const historySaved = () => statSync(historyPath(), { bigint: true, throwIfNoEntry: false })?.mtimeNs
+
+// An import takes this when it starts. The owner can choose again in another process before it ends, and then finish keeps that choice.
+export function historyChoice() {
+  const before = historySaved()
+  const choice = oldMessages()
+  const chosenSince = () => historySaved() !== before && ['wanted', 'skipped'].includes(oldMessages())
+  return { choice, finish: result => { saveHistory(result, chosenSince) } }
+}
+
+export function saveHistory(choice, keep) {
+  const lock = processLock('history.lock', 5000)
+  check(lock, 'history_busy', 'Another freebubbles command is saving this choice. Try again.')
+  try {
+    if (!keep?.()) writeFileSync(historyPath(), choice + '\n', { mode: 0o600 })
+    return historyChoice()
+  } finally {
+    lock.close()
+  }
 }
 
 // Imports old messages, and then what Apple did not deliver live, such as messages sent while this machine was off.
@@ -54,16 +70,16 @@ export async function followHistory(provider) {
       continue
     }
     const { engine } = provider
-    const choice = oldMessages()
+    const { choice, finish } = historyChoice()
     let synced = false, waited = 0
     try {
       if (['wanted', 'imported'].includes(choice)) {
         await provider.syncHistory({ changes: choice === 'imported', patience: choice === 'wanted' ? 420000 : 0 })
         synced = true
-        if (choice === 'wanted') saveHistory('imported')
+        if (choice === 'wanted') finish('imported')
       }
     } catch (error) {
-      if (choice === 'wanted' && error.code === 'history_empty') saveHistory('empty')
+      if (choice === 'wanted' && error.code === 'history_empty') finish('empty')
       waited = error.waited ?? 0
     }
     try { await provider.refreshContacts() } catch {}
@@ -368,7 +384,7 @@ export async function setup(v, { json, track }) {
     return { next: `freebubbles connects on Linux. On this Mac, run ${macCommand}, then run freebubbles setup on Linux.` }
   }
   if (v.access) saveAccess(live, v.access)
-  if (v.history || v['no-history']) saveHistory(v.history ? 'wanted' : 'skipped')
+  let saved = (v.history || v['no-history']) && saveHistory(v.history ? 'wanted' : 'skipped')
   if (v['no-contacts'] && configured()) {
     const store = new OpenBubbles()
     await store.setContactRefresh(false)
@@ -419,7 +435,7 @@ export async function setup(v, { json, track }) {
   let keychain = await provider.keychain()
   if (interactive && keychain.keychain === 'needs_unlock' && !['skipped', 'imported'].includes(oldMessages())) {
     try {
-      await openHistory(provider)
+      saved = await openHistory(provider) ?? saved
     } catch (error) {
       if (!error.interrupted) throw error
       await release(provider)
@@ -453,7 +469,7 @@ export async function setup(v, { json, track }) {
   let imported = {}
   if (v.history && !(interactive && keychain.history === 'locked')) {
     imported = await provider.syncHistory()
-    saveHistory('imported')
+    saved.finish('imported')
   }
   const status = { ...provider.status(), ...await provider.sms() }
   await release(provider)

@@ -122,6 +122,7 @@ for await (const line of requestLines()) {
   const { id, ...request } = JSON.parse(line)
   const { method, event, token } = request
   if (FAKE_REQUESTS) appendFileSync(FAKE_REQUESTS, JSON.stringify(request) + '\n')
+  if (method === 'history-chats') await passGate(process.env.FAKE_HISTORY_GATE)
   if (method === 'ack') {
     const index = state.pending.findIndex(frame => frame.ack === event)
     if (index !== -1) {
@@ -173,8 +174,8 @@ for await (const line of requestLines()) {
     await passGate(process.env.FAKE_CONTACTS_GATE)
     emit({ id, ...(contacts.error ? contacts : { result: { contacts } }) })
   } else if (method === 'history-chats') {
-    if (process.env.FAKE_FAILURE === 'history_locked') {
-      emit({ id, error: 'history_locked' })
+    if (['history_locked', 'history_empty'].includes(process.env.FAKE_FAILURE)) {
+      emit({ id, error: process.env.FAKE_FAILURE })
     } else {
       const items = process.env.FAKE_ICLOUD ? icloud().chats : process.env.FAKE_EMPTY ? [] : [
         { id: message.sender, keys: ['direct'], members: message.members },

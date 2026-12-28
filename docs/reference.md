@@ -64,6 +64,7 @@ Apple delivers some messages live once the connection is back. Those are unread 
 
 - Old messages import in the background after setup. `freebubbles status` shows the state.
 - Later, the background service also fetches what Apple did not deliver live, such as messages from while this machine was offline. It does so after each reconnect and at least once an hour. This needs Messages in iCloud, so while old messages are locked or skipped, such messages can be missing.
+- `freebubbles setup --no-history` stops both. `freebubbles setup --history` or `freebubbles history import` turns them on again. The last choice counts, also after a restart. An import that is already running can still finish, and messages that were imported stay.
 - `catch_up` in `freebubbles status` says how that goes: `done`, `running`, `waiting` for the first one, `failed`, or `stale` if none worked for three hours. `last_catch_up` is when the last one that worked began, and `catch_up_failing_since` when they began to fail. `history` stays `imported` meanwhile, because it only says that old messages came once. While `catch_up` is `failed` or `stale`, `chats --unread` has it too.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
