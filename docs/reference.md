@@ -39,6 +39,7 @@ By default, `wait` starts from now. The terminal shows `Cursor: N` even if no me
 
 - `problem` says what keeps new messages from arriving: no connection to Apple, an ended sign-in, a full disk, or nothing that receives. Without it, freebubbles knows of nothing wrong, so an empty result most likely means that nobody wrote.
 - `problem_since` is when that began. It stays the same through retries, restarts and a changed reason until messages can arrive again, so an agent can tell its owner once. It is left out if nobody recorded the start.
+- When the connection to Apple is down, `wait_for_messages` and `wait --json` include `next` on an empty result: check the machine's network if the outage lasts more than a few minutes. No new setup is needed.
 - On Linux, freebubbles looks every 15 seconds for the connection of the engine to Apple's push service (port 5223). It counts as lost once it is missing for a minute. A connection that hangs can take the engine over a minute more to notice. An open connection does not prove that a message was delivered.
 
 freebubbles sends no warning by itself, and does not start the `on-message` command for an outage or for the old messages that come back after it.
