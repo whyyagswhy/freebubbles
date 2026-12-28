@@ -151,7 +151,9 @@ Only a real reply counts. An answer that somebody just typed below is not in `re
 
 ## Wake a command on new messages
 
-`freebubbles on-message -- COMMAND ARGS` stores one command. The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
+`freebubbles on-message -- COMMAND ARGS` stores one command. Setting it again keeps waiting messages and retries if the executable path, arguments, working directory, and `PATH` are unchanged.
+
+The background service runs it with `{"messages": [...], "cursor": N}` on stdin. Messages that arrive during a run wait for the next one. A run that exits with an error is tried three times. `freebubbles on-message` shows the command and its last error, and `--off` removes it. Only the owner can set it. After a restart, the command can get the same messages again, so check their `id`.
 
 `wait` and this command leave out what freebubbles sent. They include what the owner sends from another device, with `from: "me"`, even if the words are the same. While an SMS from freebubbles is `unconfirmed`, another SMS from the owner with the same words in that chat can be left out. A distinct iMessage still appears. `read CHAT` shows both.
 
