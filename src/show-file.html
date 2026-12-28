@@ -163,7 +163,7 @@ async function save() {
   }
   if (stopped()) return
   end('Confirm in the app', 'The app asks where to save it, or whether to download it.')
-  const resource = { uri: `file:///${file.name}`, mimeType: file.type, blob: encode(bytes) }
+  const resource = { uri: `file:///${encodeURIComponent(file.name)}`, mimeType: file.type, blob: encode(bytes) }
   try {
     const { isError } = await call('ui/download-file', { contents: [{ type: 'resource', resource }] }, 600000)
     if (stopped()) return
