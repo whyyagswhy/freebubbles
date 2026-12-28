@@ -14,14 +14,15 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | See recent chats, and who still waits for an answer | `freebubbles chats` | `list_chats` |
 | Read a chat | `freebubbles read "Sam Lee" --limit 30` | `read_chat` |
 | Find something | `freebubbles search "pears" --from "Sam Lee"` | `search_messages` |
-| Find a photo or file | `freebubbles search --has file --from "Sam Lee" --since 7d` | `search_messages` |
+| Find a photo | `freebubbles search --has photo --from "Sam Lee" --since 7d` | `search_messages` |
+| Find a non-image file | `freebubbles search --has file --from "Sam Lee" --since 7d` | `search_messages` |
 | See what came before and after a message | `freebubbles read CHAT --around ID` | `read_chat` |
 | Find a person | `freebubbles contacts Sam` | `find_contact` |
 | See one message in full, and who replied to it | `freebubbles message ID` | `get_message` |
 | See if a send was delivered or read | `freebubbles request ID` | `get_request` |
 | Send | `freebubbles send "Sam Lee" "On my way"` | `send_message` |
 | Reply to a message | `freebubbles send "Sam Lee" "Yes" --reply-to ID` | `send_message` |
-| Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | `send_message`, or `attach_file` in a remote app |
+| Send a file | `freebubbles send "Sam Lee" --file ./map.pdf` | Locally, `send_message` with `files`. In a remote app, use `attach_file` only if the app offers it |
 | Send a file of this machine when freebubbles runs on another one | `freebubbles send "Sam Lee" --file ./map.pdf --remote ADDRESS` | None: [use the shell](https://github.com/whyyagswhy/freebubbles/blob/main/docs/remote.md#send-a-file-from-another-machine) |
 | React | `freebubbles react ID love` | `react` |
 | React to one of several photos | `freebubbles react ID love --part 1` | `react` |
@@ -30,7 +31,9 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment`. In remote apps, use `show_file` if available. The owner can save up to 25 MiB if the app supports downloads from cards. For Live Photos, the card saves only the still image. |
 | Wait for a message | `freebubbles wait --timeout 45` | `wait_for_messages` |
 
-**Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous name returns an error with `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. Someone the owner just saved on a phone is here only after a refresh. For that, the owner runs `freebubbles setup --contacts` on the Linux machine once, or `freebubbles contacts --auto` in a terminal there for every day. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
+**Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous recipient stops the send and returns `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. Someone the owner just saved on a phone is here only after a refresh. For that, the owner runs `freebubbles setup --contacts` on the Linux machine once, or `freebubbles contacts --auto` in a terminal there for every day. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
+
+**Search by sender.** `search --from` combines numbers and emails under the same name, even for different people. To narrow the search, use `find_contact` or `freebubbles contacts "Sam Lee"`. Ask the owner which number or email to use as `from`.
 
 **Catch up.** One `chats --unread` has the unread messages of every chat, so you need no `read` per chat. It marks nothing read. `left_out` counts older messages of a chat that did not fit: get them with `read CHAT --before OLDER --limit 500`, with the `older` value of that chat. An `older` value outside the chats means that there are more chats: `chats --unread --before OLDER`. Each message is `[time, from, text, details]`. `details` has the `id` to react or reply to, and `quote` if it replies to something. You need no other lookup.
 
@@ -70,9 +73,9 @@ If a `send --remote` was killed or timed out before it answered, do not just run
 
 **SMS** goes through the owner's iPhone. A chat that came by SMS is answered by SMS. For someone without iMessage, add `--sms` (`sms: true` in MCP) and use their phone number. If `sms` in `status` is not `on`, give the owner the steps in `sms_next`.
 
-**Wait.** Pass the returned `cursor` as `--after` in the next call, so you miss nothing.
+**Wait.** Without `after`, `wait` starts from now. To resume, pass the saved `cursor` as `after` or run `freebubbles wait --after CURSOR --timeout 45`. Without a saved cursor, catch up with `chats --unread` first and use the `cursor` from the first page. Save each new `wait` cursor, even after an empty result.
 
-**Nothing new, or no connection?** An empty `wait` or `chats --unread` without `problem` most likely means that nobody wrote. With `problem`, messages may not be arriving. `problem_since` stays the same for the whole outage, also through retries and restarts. So tell the owner once for each `problem_since`, and once more when `problem` is gone. If `chats --unread` has `catch_up`, messages from an earlier outage can still be missing: say so, with `last_catch_up`. You can only notice this while you run, so freebubbles cannot warn anyone when this machine is off.
+**Nothing new, or no connection?** Check an empty `wait` or `chats --unread` for `problem`. With `problem`, messages may not be arriving. `problem_since` stays the same for the whole outage, also through retries and restarts. So tell the owner once for each `problem_since`, and once more when `problem` is gone. If `chats --unread` has `catch_up`, messages from an earlier outage can still be missing: say so, with `last_catch_up`. You can only notice this while you run, so freebubbles cannot warn anyone when this machine is off.
 
 **After an outage.** When `problem` is gone, run `chats --unread` again. `outages` lists what only came back later through iCloud, with a count per chat. `since` is the `problem_since` that you know. Look at `recovery`:
 
