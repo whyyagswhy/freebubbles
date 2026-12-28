@@ -21,6 +21,7 @@ const version = ({ name, source, digest }) => sha256(JSON.stringify([name, sourc
 // A name can hold marks that show it in another order, which would hide what kind of file it is.
 const nameFor = file => portableName(nameOf({ ...file, name: file.name?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '') }))
 const typeFor = file => file.mime || typeOf(nameFor(file)).mime
+const livePhoto = (files, part) => files.find(item => item.part === part)?.live_photo
 const downloading = new Map()
 
 function find({ provider: { db }, connection }, draft) {
@@ -48,6 +49,7 @@ async function current(provider, row) {
 export async function openOriginal({ provider, people, connection }, { message, part }) {
   const { chat, target } = provider.locate(message)
   const file = provider.attachment({ chat, target, part }, { size: Infinity })
+  const { sender, files } = provider.message({ chat, target })
   const draft = randomBytes(24).toString('base64url')
   await change(provider, () => {
     for (const old of provider.db.prepare('SELECT id FROM originals WHERE connection=? ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET ?').all(connection, openCards - 1)) {
@@ -57,8 +59,12 @@ export async function openOriginal({ provider, people, connection }, { message, 
     provider.db.prepare('INSERT INTO originals (id,connection,chat,message,part,created,touched) VALUES (?,?,?,?,?,?,?)')
       .run(sha256(draft), connection, chat, target, file.part, Date.now(), Date.now())
   })
-  return { name: nameFor(file), size: file.size, from: people.name(provider.message({ chat, target }).sender),
-    next: 'The owner sees it in the card. If this app can save files, the card has a button for the original. If not, the card says so: do not offer a link or a path instead.', card: { draft } }
+  const original = livePhoto(files, file.part) ? 'the still image of this Live Photo without its video' : 'the original'
+  const next = file.size > most
+    ? `This file is too large to save from the card. The limit is ${most / 1024 ** 2} MiB.`
+    : `The owner can save ${original} only if this app supports downloads from cards.`
+  return { name: nameFor(file), size: file.size, from: people.name(sender),
+    next: `${next} Do not offer a link or a path instead.`, card: { draft } }
 }
 
 export async function describeOriginal({ provider, people, connection }, { draft }) {
@@ -66,7 +72,7 @@ export async function describeOriginal({ provider, people, connection }, { draft
   const file = await current(provider, row)
   const { sender, time, files } = provider.message({ chat: row.chat, target: row.message })
   return { name: nameFor(file), type: typeFor(file), size: file.size, photo: kindOf(file) === 'photo' || undefined,
-    live_photo: files.find(item => item.part === file.part)?.live_photo, from: sender === 'me' ? undefined : people.name(sender), time: isoSeconds(time),
+    live_photo: livePhoto(files, file.part), from: sender === 'me' ? undefined : people.name(sender), time: isoSeconds(time),
     version: version(file), most, part_size: partSize }
 }
 

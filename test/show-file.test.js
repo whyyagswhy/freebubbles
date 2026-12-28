@@ -10,8 +10,9 @@ import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promi
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { changeAccess, createKey, findConnection } from '../src/grants.js'
 import { readOriginal, sweepOriginals } from '../src/originals.js'
-import { openProvider } from '../src/provider.js'
+import { OpenBubbles, openProvider } from '../src/provider.js'
 import { remoteApplication } from '../src/server.js'
+import { invoke, tools } from '../src/tools.js'
 import { cli, isolate, liveFixture } from './support.js'
 
 const friend = 'mailto:friend@example.invalid'
@@ -121,6 +122,23 @@ test('an app that shows cards can show a file with read access, and other apps k
     assert.equal((await plain.call('show_file', { message: 'm1' })).error.code, 'unknown_tool')
     assert.doesNotMatch(plain.client.getInstructions(), /show_file/)
   }
+})
+
+test('show_file tells the model when the card can save the selected file', async t => {
+  isolate(t)
+  const provider = new OpenBubbles()
+  t.after(() => provider.db.close())
+  const video = { ...file(4, 'IMG_1.MOV', 'video/quicktime', 1000), iris: true }
+  provider.record(frame('message', 'files', { service: 'imessage', parts: [...parts.slice(0, 5), video] }))
+  const tool = tools.find(tool => tool.name === 'show_file')
+  const show = part => invoke(provider, tool, { message: 'files', part }, { connection: 'app' })
+  const large = await show(3)
+  assert.match(large.next, /too large to save.*25 MiB/i)
+  assert.doesNotMatch(large.next, /button/i)
+  const exact = await show(2)
+  assert.match(exact.next, /if .*app .*download/i)
+  assert.doesNotMatch(exact.next, /too large|Live Photo/i)
+  assert.match((await show(4)).next, /Live Photo.*without.*video/i)
 })
 
 test('a photo, a PDF and a 25 MiB file arrive byte for byte, and the model gets only a name and a size', { timeout: 300000 }, async t => {
