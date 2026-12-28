@@ -4,6 +4,13 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 
 ## Published releases
 
+### [v0.6.7](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.7)
+
+- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/f98d193f94929e0970e561635eb271989e9d8e17): `f98d193`
+- [freebubbles-0.6.7.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.7/freebubbles-0.6.7.tar.gz) SHA-256: `a04af344e959cc3c0077fb082f8f48e2fc7aa4128b68651be6ba1601ee46dc17`
+- [npm: freebubbles@0.6.7](https://www.npmjs.com/package/freebubbles/v/0.6.7), published by [publish.yml](https://github.com/whyyagswhy/freebubbles/actions/runs/52256686640), tarball SHA-256: `b9814ce1debfa94badef1865d3289009f0ef9d2a9c291f93c4d542b196db8c15`
+- [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/main/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
+
 ### [v0.6.6](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.6)
 
 - [Release commit](https://github.com/whyyagswhy/freebubbles/commit/9fec794dcadf72e341995d55a0482cc938bc2fac): `9fec794`
@@ -73,11 +80,6 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 - [freebubbles-0.5.0.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.5.0/freebubbles-0.5.0.tar.gz) SHA-256: `60a7766e38ec798d2e3e67672991066705646697044c645787e90bf34ead13cb`
 - [npm: freebubbles@0.5.0](https://www.npmjs.com/package/freebubbles/v/0.5.0) tarball SHA-256: `68ad0b48b02046ab4834d5179d6c2145609fccb0dd9f6a8125ec37caa5b4fa15`
 - [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/1ba132218ebaf259a4d08a0db82d8cf0a2313de4/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
-
-### [v0.6.7](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.7)
-
-- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/f98d193f94929e0970e561635eb271989e9d8e17): `f98d193`
-- [freebubbles-0.6.7.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.7/freebubbles-0.6.7.tar.gz) SHA-256: `a04af344e959cc3c0077fb082f8f48e2fc7aa4128b68651be6ba1601ee46dc17`
 
 ## Check the release
 
