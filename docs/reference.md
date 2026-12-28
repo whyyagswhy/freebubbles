@@ -103,7 +103,7 @@ Setup imports the names from iCloud Contacts once. After that, freebubbles does 
 | `from` | Who wrote it. `me` is always you. A contact that you saved as "me" shows as a phone number or email |
 | `my_reaction` | Your reaction to it. It goes away when you remove the reaction, or when a newer message comes. Reactions of other people do not count |
 | `read` | On a message from someone else, when you opened it or marked it read |
-| `failed` | An SMS from you that your iPhone could not send. It does not count as a reply, so messages before it stay unread |
+| `failed` | Your iPhone reported that it could not send this SMS, even if the message appeared in history first. It does not count as a reply, so messages before it stay unread |
 
 - These are facts about one message. If `last` is from you, that does not show that it answers the question before it. In a group, someone else may have replied.
 - What you do on another device counts once this machine gets it. An archive from `import-db` does not connect reactions to messages, so `my_reaction` is missing there.

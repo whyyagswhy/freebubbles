@@ -247,8 +247,8 @@ const takenBack = part => `EXISTS (SELECT 1 FROM events e WHERE e.target=h.id AN
 // iCloud does not say which part the text is. textPart in parts.js follows the same rule.
 const textPart = `(SELECT CASE WHEN min(part) IS NOT 0 THEN 0 WHEN max(part) < count(DISTINCT part) THEN count(DISTINCT part) END
   FROM (SELECT json_extract(value,'$.part') part FROM json_each(h.files)))`
-// Only an import leaves `content` empty in an unsent message. The files that it left out stay out.
-const droppedFile = `(m.content IS NULL AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
+const imported = "(m.content IS NULL OR json_extract(m.content,'$.imported') IS NOT NULL)"
+const droppedFile = `(${imported} AND m.unsent IS NOT NULL AND json_extract(j.value,'$.part') NOT IN (SELECT json_extract(k.value,'$.part') FROM json_each(m.files) k))`
 const unsentFile = `json_extract(j.value,'$.part') IN (SELECT value FROM json_each(m.content,'$.unsent_parts'))`
 
 // An outage is only done once the list of messages was read to its end after it ended, and if this import goes back far enough.

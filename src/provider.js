@@ -1064,18 +1064,22 @@ function recordSmsActivation(db, event) {
   return { enabled, ...(verification_failed && { verification_failed }) }
 }
 
+function setSmsSent(db, message, ok, requested) {
+  return db.prepare(`UPDATE messages SET content=json_set(coalesce(content,'{"imported":true}'),'$.sms.sent',json(?))
+    WHERE id=? AND sender='me' AND service='sms' AND (? OR json_type(content,'$.sms') IS NOT NULL)`)
+    .run(String(ok), message, Number(requested)).changes
+}
+
 function recordSmsConfirm(db, event) {
   const { ok, verification_failed } = payloads.sms_confirm_sent.parse(event.data)
   if (verification_failed) return { ok, verification_failed }
   if (ok) noteForwarding(db, true, event.time)
   const message = event.target ?? event.id
   recordConfirm(db, { uuid: message, ok: true })
-  const { changes } = db.prepare(`UPDATE messages SET content=json_set(content,'$.sms.sent',json(?))
-    WHERE id=? AND sender='me' AND json_type(content,'$.sms') IS NOT NULL`).run(String(ok), message)
-  event.target = changes ? message : null
-  db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
+  const { changes } = db.prepare(`UPDATE proposals SET state=?, result=json_set(result,'$.sms',?)
     WHERE state='accepted' AND json_extract(result,'$.sms') IS NOT NULL AND json_extract(result,'$.message')=?`)
     .run(ok ? 'accepted' : 'failed', ok ? 'sent' : 'failed', message)
+  event.target = setSmsSent(db, message, ok, changes) ? message : null
   return { ok }
 }
 
@@ -1451,16 +1455,17 @@ export class OpenBubbles extends Reviewed {
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
   takeImported(id) {
     return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived})
-      RETURNING chat, read, delivered, reaction`).get(id)
+      RETURNING chat, read, delivered, reaction, json_extract(content,'$.sms.sent') smsSent`).get(id)
   }
 
-  replaceImported(id, { read, delivered, reaction }) {
+  replaceImported(id, { read, delivered, reaction, smsSent }) {
     const sameTapback = reaction && this.db.prepare(`SELECT old.seq FROM messages old JOIN messages m ON m.id=?
       WHERE old.id=? || ' (imported)' AND old.sender='me' AND m.sender=old.sender
         AND m.chat=old.chat AND m.reply_to=old.reply_to AND m.reaction=old.reaction
         AND coalesce(json_extract(m.content,'$.part'),0)=coalesce(json_extract(old.content,'$.part'),0)
         AND unixepoch(m.time,'subsec')=unixepoch(old.time,'subsec')`).get(id, id)
     if (sameTapback) this.db.prepare("UPDATE messages SET content=json_set(content,'$.reaction_seq',?) WHERE id=?").run(sameTapback.seq, id)
+    if (smsSent != null) setSmsSent(this.db, id, Boolean(smsSent), true)
     this.db.prepare('UPDATE messages SET read=?, delivered=? WHERE id=?').run(read, delivered, id)
     this.db.prepare("DELETE FROM messages WHERE id=? || ' (imported)'").run(id)
   }
