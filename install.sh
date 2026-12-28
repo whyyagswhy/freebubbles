@@ -242,7 +242,7 @@ path_line() {
 
 next_step() {
   local command=freebubbles
-  [[ $(command -v freebubbles 2>/dev/null) == "$link" ]] || command=$link
+  [[ $(command -v freebubbles 2>/dev/null) == "$link" ]] || printf -v command '%q' "$link"
   say "Installed freebubbles $1."
   if [[ $(uname -s) != Linux ]]; then
     say "Next: $command mac-code"
