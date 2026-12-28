@@ -2,6 +2,8 @@
 
 Give your AI agent iMessage on Linux. It can read your chats, find old messages and send texts for you.
 
+[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
   <img src="docs/assets/overview-light.png" alt="Your agent runs on a Linux machine that is always on. It reads and sends iMessages from there. A Mac is needed for one setup step." width="640">
