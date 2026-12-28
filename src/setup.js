@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { homedir, hostname } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -7,7 +7,7 @@ import { accessChoices, accessChosen, readAccess, saveAccess } from './access.js
 import { connect, installedClients } from './connect.js'
 import { accountName, check, dataPath, directory, Problem } from './data.js'
 import { configured, engineReady, install, problem, saveSession, sessionPath } from './engine.js'
-import { keepRunning, manageService, restartService, stopService } from './maintenance.js'
+import { hasSetsid, keepRunning, manageService, restartService, stopService } from './maintenance.js'
 import { printable } from './output.js'
 import { askHidden, askLine } from './prompt.js'
 import { importRunning, OpenBubbles, receiverRunning, waitForInterval } from './provider.js'
@@ -116,17 +116,6 @@ If setup stops, run it again. It continues from there. This Linux machine has to
 }
 
 export const offlineStep = 'If this lasts longer than a few minutes, check the network of this machine. A new setup is not needed.'
-
-function hasSetsid() {
-  return process.env.PATH?.split(delimiter).some(dir => {
-    if (!dir) return false
-    const path = join(dir, 'setsid')
-    try {
-      accessSync(path, constants.X_OK)
-      return statSync(path).isFile()
-    } catch { return false }
-  })
-}
 
 // What to do if nothing receives messages after this command.
 function startReceiving({ unavailable, active, other_store }, run, owner) {

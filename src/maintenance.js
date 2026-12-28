@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, release } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +21,17 @@ const timer = 'freebubbles-update.timer'
 const updater = 'freebubbles-update.service'
 const unavailable = 'A running Linux systemd user manager is required. On Windows use Ubuntu on WSL2 with systemd. Otherwise run freebubbles wait --follow and update manually.'
 const marker = '[Unit]\nX-Freebubbles-Managed=yes\n'
+
+export function hasSetsid() {
+  return process.env.PATH?.split(delimiter).some(dir => {
+    if (!dir) return false
+    const path = join(dir, 'setsid')
+    try {
+      accessSync(path, constants.X_OK)
+      return statSync(path).isFile()
+    } catch { return false }
+  })
+}
 
 function systemctl(...args) {
   const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 120000, env: { ...process.env, TZ: 'UTC' } })
