@@ -29,7 +29,7 @@ Use the MCP tools if you have them. Otherwise run the same commands in the shell
 | Mark read | `freebubbles mark-read "Sam Lee"` | `mark_read` |
 | Show typing | `freebubbles typing "Sam Lee"` | `set_typing` |
 | Save an attachment | `freebubbles download ID --out ./photo.jpg` | `save_attachment`. In a remote app that shows cards, `show_file`: the owner saves it from the card |
-| Wait for a message | `freebubbles wait --after CURSOR --timeout 45` | `wait_for_messages` |
+| Wait for a message | `freebubbles wait --timeout 45` | `wait_for_messages` |
 
 **Chats and people.** Use a contact name, phone number, email or chat ID. An ambiguous recipient stops the send and returns `candidates`. Ask the owner which one. If nobody matches, ask for the phone number or email. Someone the owner just saved on a phone is here only after a refresh. For that, the owner runs `freebubbles setup --contacts` on the Linux machine once, or `freebubbles contacts --auto` in a terminal there for every day. For a group, name the people: `freebubbles send "Sam Lee, Jo Park" "Lunch?"`. Dates can be `2026-12-01`, `2h` or `7d`.
 
@@ -73,7 +73,7 @@ If a `send --remote` was killed or timed out before it answered, do not just run
 
 **SMS** goes through the owner's iPhone. A chat that came by SMS is answered by SMS. For someone without iMessage, add `--sms` (`sms: true` in MCP) and use their phone number. If `sms` in `status` is not `on`, give the owner the steps in `sms_next`.
 
-**Wait.** Resume with the saved `cursor` as `after` (`--after` in the CLI). Without a saved cursor, catch up with `chats --unread` first and use the `cursor` from the first page. Save each new `wait` cursor, even after an empty result. Without `after`, `wait` starts from now.
+**Wait.** Without `after`, `wait` starts from now. To resume, pass the saved `cursor` as `after` or run `freebubbles wait --after CURSOR --timeout 45`. Without a saved cursor, catch up with `chats --unread` first and use the `cursor` from the first page. Save each new `wait` cursor, even after an empty result.
 
 **Nothing new, or no connection?** Check an empty `wait` or `chats --unread` for `problem`. With `problem`, messages may not be arriving. `problem_since` stays the same for the whole outage, also through retries and restarts. So tell the owner once for each `problem_since`, and once more when `problem` is gone. If `chats --unread` has `catch_up`, messages from an earlier outage can still be missing: say so, with `last_catch_up`. You can only notice this while you run, so freebubbles cannot warn anyone when this machine is off.
 
