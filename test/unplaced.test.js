@@ -539,11 +539,15 @@ test('a message that arrives after its own edit or unsend does not bring the old
     await provider.syncHistory()
     provider.record(live('change', 1, 19, { event: kind, target: 'original', part: 0, parts }))
     const first = provider.arrivals({ after, limit: 10 })
+    assert.deepEqual(first.messages, [])
     provider.record(live('original', 1, 20))
+    const arrival = provider.arrivals({ after: first.cursor, limit: 10 })
+    assert.deepEqual(arrival.messages.map(m => [m.id, m.text]), [['original', text]])
     await update(provider)
     await provider.syncHistory()
     assert.equal(provider.message(provider.locate('original')).text, text)
-    assert.deepEqual([first, provider.arrivals({ after: first.cursor, limit: 10 })].map(({ messages }) => messages.map(({ id }) => id)), [['original'], []])
+    provider.record(live('original', 1, 20))
+    assert.deepEqual(provider.arrivals({ after: arrival.cursor, limit: 10 }).messages, [])
   }
 })
 
