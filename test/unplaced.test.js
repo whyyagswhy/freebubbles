@@ -582,11 +582,15 @@ test('a message that arrives after its own edit or unsend does not bring the old
     await provider.syncHistory()
     provider.record(live('change', 1, 19, { event: kind, target: 'original', part: 0, parts }))
     const first = provider.arrivals({ after, limit: 10 })
+    assert.deepEqual(first.messages, [])
     provider.record(live('original', 1, 20))
+    const arrival = provider.arrivals({ after: first.cursor, limit: 10 })
+    assert.deepEqual(arrival.messages.map(m => [m.id, m.text]), [['original', text]])
     await update(provider)
     await provider.syncHistory()
     assert.equal(provider.message(provider.locate('original')).text, text)
-    assert.deepEqual([first, provider.arrivals({ after: first.cursor, limit: 10 })].map(({ messages }) => messages.map(({ id }) => id)), [['original'], []])
+    provider.record(live('original', 1, 20))
+    assert.deepEqual(provider.arrivals({ after: arrival.cursor, limit: 10 }).messages, [])
   }
 })
 
@@ -823,6 +827,26 @@ test('an imported text that is edited or unsent stays out of the unread ones unt
   assert.equal(provider.message(provider.locate('edited')).from_import, undefined)
   provider.record(direct('edited', 50))
   assert.deepEqual(unreadIn(provider), ['waiting', 'edited'])
+})
+
+test('wait returns an edited import once, when the original arrives live', { timeout: 40000 }, async t => {
+  const provider = await open(t)
+  const wait = after => invoke(provider, tools.find(tool => tool.name === 'wait_for_messages'), { chat: ann, after, timeout: 0 })
+  inDirect(fromCloud('older', 90), fromCloud('original', 50))
+  await provider.syncHistory()
+  const history = await wait(0)
+  assert.deepEqual(history.messages, [])
+  for (const n of [1, 2]) provider.record(direct(`revision ${n}`, 50 - n, { event: 'edit', target: 'original', part: 0 }))
+  assert.deepEqual(unreadIn(provider), [])
+  assert.deepEqual((await wait(0)).messages, [])
+  const original = direct('original', 50)
+  provider.record(original)
+  assert.deepEqual(unreadIn(provider), ['original'])
+  const arrival = await wait(history.cursor)
+  assert.deepEqual(arrival.messages.map(({ id, text, edited }) => [id, text, edited]), [['original', 'text revision 2', true]])
+  provider.record(original)
+  assert.deepEqual((await wait(arrival.cursor)).messages, [])
+  assert.deepEqual(cli('search', 'revision 2').messages.map(m => m.id), ['original'])
 })
 
 test('a leave that came before the chat record does not let an old record bring back who left', { timeout: 40000 }, async t => {

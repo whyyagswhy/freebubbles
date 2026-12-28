@@ -165,6 +165,8 @@ The background service runs it with `{"messages": [...], "cursor": N}` on stdin.
 
 `wait` and this command leave out what freebubbles sent. They include what the owner sends from another device, with `from: "me"`, even if the words are the same. While an SMS from freebubbles is `unconfirmed`, another SMS from the owner with the same words in that chat can be left out. A distinct iMessage still appears. `read CHAT` shows both.
 
+An edit to an imported text does not wake `wait` or `on-message`. If the original later arrives live, `wait` returns the latest edit once as you continue from its cursor.
+
 A message that got three tries without success is skipped, so that later ones can go on. It is then on the list of missed messages, together with messages that were still waiting when the command was changed or removed. `missed` in `freebubbles status`, in `freebubbles on-message` and in the input of the next run counts them. freebubbles never runs a command for them again, because a command that failed may have answered already.
 
 1. `freebubbles on-message --missed` returns up to 20 of them, oldest first, with `tries` and `error`. `left` counts the ones that did not fit, and `cursor` never goes past the last one shown. `unfinished` means that the service stopped during the run. `not_started` means that no command got the message.

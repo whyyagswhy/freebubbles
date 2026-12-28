@@ -1133,7 +1133,7 @@ export class OpenBubbles extends Reviewed {
   get mode() { return 'live' }
   get storage() { return 'openbubbles' }
   get fileLimit() { return sendLimit }
-  get arrived() { return "m.content IS NOT NULL AND json_extract(m.content,'$.imported') IS NULL" }
+  get arrived() { return `NOT ${fromImport} AND json_extract(m.content,'$.imported') IS NULL` }
   #stopping = new AbortController()
   #sending = new Map()
   #saves = new Map()
@@ -1466,6 +1466,13 @@ export class OpenBubbles extends Reviewed {
     if (event.ack) engine.ack(event.ack)
   }
 
+  arriveModified(event, chat) {
+    openChat(this.db, chat, event)
+    this.db.prepare(`INSERT INTO messages (id, chat, sender, time, text, reply_to, files, reaction, service, content, edited, unsent)
+      SELECT ?, ?, sender, time, text, reply_to, files, reaction, service, json_remove(content,'$.from_import'), edited, unsent
+      FROM messages WHERE id=? || ' (imported)'`).run(event.id, chat.id, event.id)
+  }
+
   // An import can bring a message before the engine delivers it. It still has to reach whoever waits for new messages.
   takeImported(id) {
     return this.db.prepare(`UPDATE messages AS m SET id=id || ' (imported)' WHERE id=? AND NOT (${this.arrived})
@@ -1504,17 +1511,18 @@ export class OpenBubbles extends Reviewed {
     const [apply, table] = Object.hasOwn(intake, event.kind) ? intake[event.kind] : generic
     return within(this.db, () => {
       if (!table) return apply(this.db, event, null, this.handles ?? [])
-      const known = this.db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)
+      const known = this.db.prepare(table === 'messages'
+        ? "SELECT json_extract(content,'$.from_import') modified FROM messages WHERE id=?"
+        : 'SELECT 1 FROM events WHERE id=?').get(id)
       const loose = known && looseItem(this.db, id, table)
       const waiting = loose && !loose.live
       const imported = known && table === 'messages' && this.takeImported(id)
-      if (known && !imported && table === 'messages') this.db.prepare("UPDATE messages SET content=json_remove(content,'$.from_import') WHERE id=? AND json_extract(content,'$.from_import')").run(id)
       if (known && !imported && !waiting) return false
       const found = resolveChat(this.db, { members, title, conversation, isGroup, own: data.service === 'sms' ? null : own })
       if (waiting && !imported && (table === 'messages' || isHash(found.id))) return this.settleWaiting(event, table, apply, loose, found)
       if (waiting && !imported) this.db.prepare('DELETE FROM events WHERE id=?').run(id)
       const chat = imported && !loose && imported.chat !== found.id ? { ...this.chat(imported.chat), own: found.own } : found
-      const result = apply(this.db, event, chat, this.handles ?? [])
+      const result = imported && known.modified ? this.arriveModified(event, chat) : apply(this.db, event, chat, this.handles ?? [])
       if (table === 'events') this.db.prepare('INSERT INTO events (id,kind,chat,sender,time,target,data) VALUES (?,?,?,?,?,?,?)')
         .run(id, event.kind, chat.id, sender, time, event.target, eventJSON(result))
       if (imported) this.replaceImported(id, imported)
