@@ -74,6 +74,11 @@ Get the owner's approval before changing visibility, pushing a tag, creating a t
 - [npm: freebubbles@0.5.0](https://www.npmjs.com/package/freebubbles/v/0.5.0) tarball SHA-256: `68ad0b48b02046ab4834d5179d6c2145609fccb0dd9f6a8125ec37caa5b4fa15`
 - [Homebrew formula](https://github.com/whyyagswhy/homebrew-tap/blob/1ba132218ebaf259a4d08a0db82d8cf0a2313de4/Formula/freebubbles.rb): `brew install --formula whyyagswhy/tap/freebubbles`
 
+### [v0.6.7](https://github.com/whyyagswhy/freebubbles/releases/tag/v0.6.7)
+
+- [Release commit](https://github.com/whyyagswhy/freebubbles/commit/f98d193f94929e0970e561635eb271989e9d8e17): `f98d193`
+- [freebubbles-0.6.7.tar.gz](https://github.com/whyyagswhy/freebubbles/releases/download/v0.6.7/freebubbles-0.6.7.tar.gz) SHA-256: `a04af344e959cc3c0077fb082f8f48e2fc7aa4128b68651be6ba1601ee46dc17`
+
 ## Check the release
 
 1. Merge approved changes into `main`. Confirm that CI passed on the release commit. Review Git history, release files, and third-party redistribution rights. The repository ships no Mac binaries. The Mac step uses our own reader in `src/mac-hardware.mjs`. Keep private-only instructions out of the public docs.
