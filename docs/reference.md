@@ -137,6 +137,7 @@ A message with several photos, or a photo and text, has parts. In iMessage, a re
 - If the part was taken back in the meantime, nothing is sent: `unknown_part`, or `unsent_message` if nothing is left.
 - iCloud does not say where the text is in an imported message with files on both sides of it. Then the text is not one of the `candidates`. The files are.
 - SMS has no replies and no reactions. A chat can have both services, so the message that you reply to decides.
+- If you repeat an unconfirmed tapback with a new ID, `react` does not send it again. `request_id` is the original ID and `alias_request_id` is the new one. Check either ID with `get_request` or `freebubbles request ID` for the same outcome.
 
 `message ID` also shows what is linked:
 

@@ -191,6 +191,7 @@ export function formatOutput(command, result) {
     case 'approve':
     case 'deny':
       return [`${clean(result.state)}${result.to ? `: ${clean(result.to)}` : ''}`, ...(result.request_id ? [`request_id: ${clean(result.request_id)}`] : []),
+        ...(result.alias_request_id ? [`alias_request_id: ${clean(result.alias_request_id)}`] : []),
         ...(result.message ? [`message: ${clean(result.message)}`] : []),
         ...(result.delivered ? [`delivered: ${clean(result.delivered)}`] : []), ...(result.read ? [`read: ${clean(result.read)}`] : []),
         ...(result.next ? [clean(result.next)] : [])].join('\n')

@@ -142,10 +142,16 @@ export const checkNamed = (named, { members }) => check(!named || members.toSort
 export const fingerprint = (command, args, loaded) =>
   createHash('sha256').update(JSON.stringify([command, args, loaded?.map(file => file.digest)])).digest('hex')
 
+export async function requestOutcome({ provider, people, signal }, item) {
+  const outcome = await provider.sendOutcome?.(item, signal) ?? item
+  const view = requestView(outcome, people, provider)
+  return outcome.id === item.id ? view : { ...view, alias_request_id: item.id }
+}
+
 // A file from a card is already loaded, and its recipient was resolved when the card was made: `draft` returns both.
 // It comes without bytes if the card keeps them.
 export async function act(context, command, { request_id, ...args }) {
-  const { provider, people, signal } = context
+  const { provider } = context
   const { loaded = args.files?.map(path => provider.load(path)), draft = drafts[command] } = context
   const input = fingerprint(command, args, loaded)
   const resolve = !request_id && destinations[command]
@@ -193,8 +199,7 @@ export async function act(context, command, { request_id, ...args }) {
         throw error
       }
     }
-    item = await provider.sendOutcome?.(item, signal) ?? item
-    const view = requestView(item, people, provider)
+    const view = await requestOutcome(context, item)
     if (repeated && command === 'react') return { ...view, repeated, next: view.next ?? 'This tapback was already sent. Nothing new was sent.' }
     return { ...view, ...(repeated && { repeated,
       next: view.next ?? 'You sent this same message in the last 5 minutes, so it was not sent again. To repeat it, pass a new request_id.' }) }

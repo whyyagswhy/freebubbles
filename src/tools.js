@@ -3,13 +3,13 @@ import { check, id, lastReceived, Problem } from './data.js'
 import { configured } from './engine.js'
 import { partSize } from './attachments.js'
 import { describeOriginal, openOriginal, readOriginal } from './originals.js'
-import { act, checkAccess } from './send.js'
+import { act, checkAccess, requestOutcome } from './send.js'
 import { People } from './people.js'
 import { countMissed } from './on-message.js'
 import { catchesUp, catchUp, nextStep, offlineStep } from './setup.js'
 import { shrink } from './photo.js'
 import { cardStatus, followCard, openCard, sendStaged, takePart } from './transfers.js'
-import { chatView, contactView, isoSeconds, messageDetail, messageView, replyView, requestView, unreadView } from './view.js'
+import { chatView, contactView, isoSeconds, messageDetail, messageView, replyView, unreadView } from './view.js'
 
 const reactions = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']
 const emoji = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)$/v
@@ -398,11 +398,11 @@ export const tools = [
     title: 'Check a request',
     description: `Check a send or action by request_id after needs_approval or an uncertain result, or to see whether it was delivered and read. A missing delivered or read means unknown: do not send again.`,
     schema: { request_id: request_id.describe('request_id from the result of the action') },
-    async call({ provider, people, local, signal }, input) {
+    async call(context, input) {
+      const { provider, local } = context
       const { id, waiting } = followCard(provider, input.request_id)
       if (waiting) return waiting
-      const item = provider.proposal(id)
-      const { to, ...status } = requestView(await provider.sendOutcome?.(item, signal) ?? item, people, provider)
+      const { to, ...status } = await requestOutcome(context, provider.proposal(id))
       return local ? { ...status, to } : status
     }
   }
