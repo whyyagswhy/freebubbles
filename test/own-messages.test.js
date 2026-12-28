@@ -179,6 +179,22 @@ test('an unconfirmed SMS hides the same words in its own chat, but not in anothe
   assert.deepEqual((await follow(call, start)).seen, ['other-chat', 'other-words'])
 })
 
+test('an unconfirmed SMS does not hide an iMessage or a forwarded reply with the same words in that chat', { timeout: 30000 }, async t => {
+  const { live } = await box(t, { FAKE_FAILURE: 'send_failed' })
+  const { call } = await agent(t)
+  const start = live.latest()
+  await call('send_message', { to: ann, text: words, sms: true, request_id: 'sms-direct' })
+  assert.equal((await call('get_request', { request_id: 'sms-direct' })).state, 'unconfirmed')
+  await live.receive(typed('unknown-service', ann, { service: undefined, parts: undefined, text: words }))
+  await live.receive(typed('own-imessage', ann))
+  const sms = { is_phone: false, using_number: process.env.FAKE_PHONE, from_handle: ann.slice(4) }
+  await live.receive(typed('forwarded', ann, { service: 'sms', sms }))
+  const { seen, cursor } = await follow(call, start, ann)
+  assert.deepEqual(seen, ['own-imessage', 'forwarded'])
+  await live.receive(typed(pushes()[0].uuid, ann))
+  assert.deepEqual((await follow(call, cursor, ann)).seen, [])
+})
+
 test('the on-message command gets the message from the phone, and one left over is listed as missed', { timeout: 30000 }, async t => {
   const { home, live } = await box(t, { FAKE_FAILURE: 'send_failed' })
   const { call } = await agent(t)
