@@ -3,6 +3,7 @@
 Give your AI agent iMessage on Linux. It can read your chats, find old messages and send texts for you.
 
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/whyyagswhy/freebubbles?utm_source=oss&utm_medium=github&utm_campaign=whyyagswhy%2Ffreebubbles&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
