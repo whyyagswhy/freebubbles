@@ -33,6 +33,8 @@ freebubbles wait --timeout 45
 
 For `read` and `search`, a date without a time uses the time zone of the machine running freebubbles. `--since` starts at local midnight. In `search`, `--until` includes the whole day, so the example above covers January 3 only. The same rules apply to `read_chat` and `search_messages`.
 
+Unlike `search`, `history import --since 2026-01-03` starts at midnight UTC. That's 09:00 in Tokyo. To start at midnight in Tokyo, use `--since 2026-01-03T00:00:00+09:00`.
+
 ## Connection
 
 `status`, an empty `wait` and `chats --unread` tell a quiet time from an outage:
@@ -67,8 +69,7 @@ Apple delivers some messages live once the connection is back. Those are unread 
 - `catch_up` in `freebubbles status` says how that goes: `done`, `running`, `waiting` for the first one, `failed`, or `stale` if none worked for three hours. `last_catch_up` is when the last one that worked began, and `catch_up_failing_since` when they began to fail. `history` stays `imported` meanwhile, because it only says that old messages came once. While `catch_up` is `failed` or `stale`, `chats --unread` has it too.
 - `freebubbles history unlock` lets this machine read Messages in iCloud, if setup could not. It asks for the passcode that unlocks one of your Apple devices, not your Apple ID password or a verification code. Only you can run it.
 - `freebubbles history import` downloads Messages in iCloud now. It resumes after an interruption.
-- Unlike `search`, `history import --since 2026-01-03` starts at midnight UTC. That's 09:00 in Tokyo. To start at midnight in Tokyo, use `--since 2026-01-03T00:00:00+09:00`.
-- `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again. If iCloud lists a checksum, the file must match it. Older imports get their checksums with the next `freebubbles history import`. A saved file opens from disk later, unless it was changed. If iCloud lists the same file again as a new record, `download` and the next import with `--attachments` also try that one, and keep the record that worked.
+- `--since 2024-01-31` skips older messages. `--attachments` also downloads files. A file that fails does not stop the others, and the next import tries it again. If iCloud lists a checksum, the file must match it. Older imports get their checksums with the next `freebubbles history import`. A saved file opens from disk later, unless it was changed. If iCloud lists the same file again as a new record, `download` and the next import with `--attachments` also try that one, and keep the record that worked.
 - If an import is killed after a file arrived but before that was recorded, the file on disk is used if it matches the checksum that iCloud lists for it. If iCloud lists none, a complete file cannot be told from a partial one, so it is downloaded again. The same photo can also arrive live after the import saved it. Then the saved file opens without a download if it gives exactly the signature in the live message. If it does not, the live copy has to download.
 - `freebubbles setup --contacts` imports your iCloud Contacts again, for example after you add someone. It replaces the local contact list. Do not add `--no-history`: it also stops the import of old and missed messages.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
