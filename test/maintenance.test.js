@@ -89,26 +89,47 @@ test('service preserves the install symlink, stable node path and absolute data 
   assert.ok(unit.includes(`FREEBUBBLES_ENGINE=${realpathSync(work)}/runtime`))
 })
 
-test('an nvm receiver follows the default node instead of the current version directory', t => {
+function nvmReceiver(t, version) {
   const { home } = fixture(t)
   const nvm = join(home, '.nvm')
   const bin = join(nvm, 'versions/node/v24.13.0/bin')
   mkdirSync(bin, { recursive: true })
   mkdirSync(join(home, 'openbubbles'))
   writeFileSync(join(home, 'openbubbles/session.json'), '{}')
-  writeFileSync(join(nvm, 'nvm-exec'), '', { mode: 0o700 })
+  writeFileSync(join(nvm, 'default.mjs'), `Object.defineProperty(process.versions, 'node', { value: '${version}' })`)
+  writeFileSync(join(nvm, 'nvm-exec'), `#!/bin/sh
+[ "$NODE_VERSION" = default ] && [ "$1" = node ] || exit 127
+shift
+exec "${process.execPath}" --import "$NVM_DIR/default.mjs" "$@"
+`, { mode: 0o700 })
   symlinkSync(process.execPath, join(bin, 'node'))
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process.versions, 'node', { value: '24.13.0' })
     Object.defineProperty(process, 'platform', { value: 'linux' })
     await import('./bin/freebubbles')
   `, 'bin/freebubbles', '--json', 'service', 'install'], {
-    encoding: 'utf8', env: { HOME: home, PATH: `${bin}:${home}:${process.env.PATH}`, NVM_DIR: nvm, FREEBUBBLES_HOME: home }
+    encoding: 'utf8', timeout: 10000, env: { HOME: home, PATH: `${bin}:${home}:${process.env.PATH}`, NVM_DIR: nvm, FREEBUBBLES_HOME: home }
   })
+  return { nvm, child, file: join(home, '.config/systemd/user/freebubbles.service') }
+}
+
+test('an nvm receiver follows the default node instead of the current version directory', t => {
+  const { nvm, child, file } = nvmReceiver(t, '24.14.0')
   assert.equal(child.status, 0)
-  const unit = readFileSync(join(home, '.config/systemd/user/freebubbles.service'), 'utf8')
+  const unit = readFileSync(file, 'utf8')
   assert.ok(unit.includes(join(nvm, 'nvm-exec')))
   assert.match(unit, /NODE_VERSION=default/)
   assert.doesNotMatch(unit, /versions\/node\/v24/)
+})
+
+test('service install catches an old nvm default even when the shell runs supported Node', t => {
+  const { child, file } = nvmReceiver(t, '22.0.0')
+  assert.equal(child.status, 1, child.stdout)
+  const { error } = JSON.parse(child.stdout)
+  assert.equal(error.code, 'nvm_default')
+  assert.match(error.message, /nvm default/)
+  assert.match(error.message, /24\.13/)
+  assert.equal(existsSync(file), false)
 })
 
 test('service install uses a private user unit and never sends message text to the journal', t => {

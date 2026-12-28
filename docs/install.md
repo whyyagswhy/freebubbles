@@ -67,6 +67,7 @@ Run `freebubbles status` first. It names the next step.
 | An update stopped halfway and `freebubbles` no longer runs | Run the install command in [step 1](#install) again. Your messages and sign-in stay. |
 | Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
 | Setup or `status` says that no messages arrive | Do what it says. Without systemd, run the `setsid` command it prints, and run it again after each restart of the machine. |
+| The service cannot start with the nvm default | The service follows the `nvm` default, not `nvm use` in your shell. Check `nvm exec default node --version` (24.13 or newer). For npm installs, install freebubbles under that version too. Then retry `freebubbles service install`. |
 | Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
 | A send stopped before it went out | Run `freebubbles request ID` before you send it again. |
 

@@ -71,6 +71,14 @@ export function executablePaths() {
 
 function command(args, previous) {
   const { environment, argv } = executablePaths()
+  if (environment.NVM_DIR) {
+    const [launcher, ...prefix] = argv
+    const probe = spawnSync(launcher, [...prefix, '--version'], {
+      cwd: home, env: { HOME: home, ...environment }, stdio: 'ignore', timeout: 10000
+    })
+    check(probe.status === 0, 'nvm_default',
+      'The service cannot start freebubbles with the nvm default. Run "nvm exec default node --version". The default needs Node.js 24.13 or newer and, for npm installs, freebubbles installed under it.')
+  }
   const lines = Object.entries(environment).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`)
   if (previous) {
     lines.push(...previous.split('\n').filter(line => /^Environment="(FREEBUBBLES_HOME|FREEBUBBLES_ENGINE|XDG_CONFIG_HOME)=/.test(line)))
