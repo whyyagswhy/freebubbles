@@ -83,6 +83,21 @@ test('terminal reads show rows and cursors, escaping controls without altering J
   assert.equal(row.id, id)
 })
 
+test('empty terminal waits show the cursor to resume from, including zero', t => {
+  isolate(t)
+  assert.equal(runTerminal('', 'wait', '--timeout', '0').stdout, 'No messages.\nCursor: 0\n')
+  const args = ['--mode', 'demo', 'wait', '--chat', 'picnic', '--timeout', '0']
+  const { stdout } = runTerminal('', ...args)
+  assert.equal(stdout, 'No messages in Synthetic picnic.\nCursor: 2\n')
+  const writer = openDatabase('demo')
+  t.after(() => writer.close())
+  append(writer, { chats: [], messages: [
+    { id: 'next', chat: 'picnic', sender: 'sam', time: '2026-01-01T12:02:00Z', text: 'See you there!' }
+  ] })
+  const resumed = cli(...args, '--after', stdout.match(/Cursor: (\d+)/)[1])
+  assert.deepEqual(resumed.messages.map(m => m.id), ['next'])
+})
+
 test('follow waits for drain before it reads the next page', t => {
   isolate(t)
   const writer = openDatabase('demo')
