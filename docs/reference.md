@@ -151,7 +151,7 @@ Only a real reply counts. An answer that somebody just typed below is not in `re
 
 ## Large results
 
-- `chats --unread` returns the unread messages of all chats as `[time, from, text, details]`, oldest first. `details` has the message ID, its files, and `reply_to` with a short `quote` if it replies to a message in that chat. It has `truncated` if the text is cut. `message ID` shows such a message in full.
+- `chats --unread` returns the unread messages of all chats as `[time, from, text, details]`, oldest first. `details` has the message ID, its files, and `reply_to` with a short `quote` if it replies to a message in that chat. A reply to one part quotes only that part. If the sender took it back, `quote.unsent` is true and `quote.text` says `[unsent]`. `details` has `truncated` if the text is cut. `message ID` shows such a message in full.
 - `chats`, `read` and `search` stop before 45,000 characters of `--json`, because agent apps refuse or hide larger results. `older` then leads to the rest (`--before`), or `next_offset` (`--offset`) for `chats` without `--unread`. In a chat, `older` leads to earlier messages (`read CHAT --before`), and `left_out` counts them.
 - Messages imported from iCloud, such as those from while this machine was offline, are not in `chats --unread`. They leave earlier unread messages unread. `outages` counts the ones from [after an outage](#after-an-outage), and `read CHAT` shows both.
 - If a chat gets a new message while you page through `chats --unread`, it moves to the top. Start again without `--before` to see it.
