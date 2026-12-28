@@ -64,8 +64,9 @@ Run `freebubbles status` first. It names the next step.
 | `freebubbles: command not found` | Open a new terminal. |
 | The Mac asks for Command Line Tools | Choose **Install**, wait, then run the same command again. |
 | An update stopped halfway and `freebubbles` no longer runs | Run the install command in [step 1](#install) again. Your messages and sign-in stay. |
+| Setup or `status` prints `wait --follow` without `setsid` | Run the command in a separate terminal and keep it open. Messages stop when the command exits. Run it again when you start a new session. |
 | Setup stopped halfway | Run `freebubbles setup` again. It continues from there. |
-| Setup or `status` says that no messages arrive | Run the command it prints. If it starts with `setsid`, run it again after each restart. Otherwise, keep the terminal open. Messages stop when `wait --follow` exits. |
+| Setup or `status` says that no messages arrive | Do what it says. Without systemd, run the `setsid` command it prints, and run it again after each restart of the machine. |
 | Old messages are missing | They can take hours. `history_next` in `freebubbles status` says if you need to do something. |
 | A send stopped before it went out | Run `freebubbles request ID` before you send it again. |
 
