@@ -205,6 +205,14 @@ function routeFromCloud(db, missed) {
     const row = cloud.get(chat)
     if (row) use(row)
   }
+  db.exec(`UPDATE chats AS c SET title=i.title FROM import_chats i JOIN routes r ON r.chat=i.id
+    WHERE c.id=i.id AND i.id GLOB 'group:*' AND c.members=i.members AND i.members<>'[]'
+      AND c.title<>i.title AND trim(i.title)<>'' AND EXISTS (
+        SELECT 1 FROM events e WHERE e.chat=i.id AND e.kind='rename_message'
+          AND e.id NOT IN (SELECT id FROM import_loose) AND json_extract(e.data,'$.name')=i.title
+          AND (r.seen IS NULL OR julianday(e.time)>julianday(r.seen))
+          AND NOT EXISTS (SELECT 1 FROM events other WHERE other.chat=e.chat AND other.kind='rename_message'
+            AND other.id<>e.id AND julianday(other.time)>=julianday(e.time)))`)
 }
 
 const currentTapbacks = `SELECT h.id message, h.chat, h.reply_to target, h.reaction,

@@ -72,6 +72,7 @@ Apple delivers some messages live once the connection is back. Those are unread 
 - If an import is killed after a file arrived but before that was recorded, the file on disk is used if it matches the checksum that iCloud lists for it. If iCloud lists none, a complete file cannot be told from a partial one, so it is downloaded again. The same photo can also arrive live after the import saved it. Then the saved file opens without a download if it gives exactly the signature in the live message. If it does not, the live copy has to download.
 - `freebubbles setup --contacts` imports your iCloud Contacts again, for example after you add someone. It replaces the local contact list. Do not add `--no-history`: it also stops the import of old and missed messages.
 - For some old messages iCloud does not say which group they are from. They are in chats of their own, marked "old messages, members unknown" (`history_only` in JSON). You can read and search them, but nothing can be sent there. `unplaced_items` and `unplaced_chats` in `freebubbles status` count them. They move to their group by themselves once iCloud or a new message shows which one it is.
+- If someone renamed a group while you were offline, the import uses the new name when the group record and the latest rename agree. An older rename cannot replace a newer live name.
 - Setup joins this machine to iCloud Keychain, because Apple encrypts Messages in iCloud with it. freebubbles does not read your saved passwords.
 
 | Error | Fix |
